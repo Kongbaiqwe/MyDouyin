@@ -1212,7 +1212,9 @@ func TestSharePanel(t *testing.T) {
 	p.list[0].v = dy.Video{ID: "42", Author: "作者"}
 	ready(t, p.list[0])
 	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8),
-		follows: []dy.User{{ID: "a", Name: "甲"}, {ID: "b", Name: "乙 丙", Remark: "同事 Alice"}}})
+		follows: []dy.User{{ID: "a", Name: "甲", Remark: "同事"}, {ID: "b", Name: "乙 丙", Remark: "同事 Alice"}}})
+	file := filepath.Join(t.TempDir(), "dy-share-history.json")
+	a.shareHistory = loadShareHistory(file)
 	answer := make(chan error)
 	var sent []string
 	a.sendShare = func(id, name string) error { sent = append(sent, id+" "+name); return <-answer }
@@ -1224,6 +1226,13 @@ func TestSharePanel(t *testing.T) {
 	if !tt.HasText("甲") || !tt.HasText("乙 丙") || !tt.HasText("分享给朋友") {
 		t.Fatalf("panel shows %q", tt.Texts())
 	}
+	a.shareOpen = false
+	tt.Frame()
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) || len(sent) != 0 {
+		t.Fatalf("closing the panel wrote history or sent a share: %v, %v", err, sent)
+	}
+	a.shareOpen = true
+	tt.Frame()
 	tt.Click("搜索朋友")
 	tt.Frame()
 	tt.Type("乙 ")
@@ -1243,8 +1252,18 @@ func TestSharePanel(t *testing.T) {
 	if !tt.HasText("发送中…") {
 		t.Fatalf("sending shows %q", tt.Texts())
 	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pending share wrote history: %v", err)
+	}
 	answer <- nil
 	waitFor(t, a, tt, func() bool { return tt.HasText("已分享") })
+	a.shareQuery = "同事"
+	tt.Frame()
+	texts := tt.Texts()
+	first, second := slices.Index(texts, "乙 丙"), slices.Index(texts, "甲")
+	if first < 0 || second <= first {
+		t.Fatalf("filtered recipient order: %q", texts)
+	}
 	a.shareQuery = ""
 	tt.Frame()
 	if err := tt.Click("分享给甲"); err != nil {
@@ -1255,6 +1274,9 @@ func TestSharePanel(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("没分享给甲：对方没回复，只能发一条") || len(sent) != 2 || sent[0] != "42 乙 丙" || sent[1] != "42 甲" {
 		t.Fatalf("after a refusal: %q, sent %q", tt.Texts(), sent)
+	}
+	if events := loadShareHistory(file).events; len(events) != 1 || events[0].ID != "b" || events[0].At.IsZero() {
+		t.Fatalf("saved share history: %v", events)
 	}
 }
 

@@ -2236,6 +2236,7 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 			share := action("share", iconShare, "分享", shares, onOff(a.shareOpen, vid.accent, white))
 			if share.Clicked() {
 				a.shareOpen, a.shareQuery = !a.shareOpen, ""
+				a.shareOrder = nil
 			}
 			a.sharePanel(c, share, s)
 		}
@@ -2275,7 +2276,10 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 			ui.Scroll(c.Key("share-list")).Grow(1).Children(func() {
 				q := strings.ToLower(strings.TrimSpace(a.shareQuery))
 				shown := 0
-				for _, u := range a.follows {
+				if a.shareOrder == nil {
+					a.shareOrder = a.shareHistory.rank(a.follows, time.Now())
+				}
+				for _, u := range a.shareOrder {
 					if q != "" && !strings.Contains(strings.ToLower(u.Name), q) && !strings.Contains(strings.ToLower(u.Remark), q) {
 						continue
 					}

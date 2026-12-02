@@ -361,10 +361,12 @@ type app struct {
 
 	// The rail's share panel: open, its search, and how sending a video to an
 	// account went, by video and account ID: "sending", "done".
-	shareOpen  bool
-	shareQuery string
-	shareBox   ui.Handle
-	shared     map[string]string
+	shareOpen    bool
+	shareQuery   string
+	shareBox     ui.Handle
+	shared       map[string]string
+	shareHistory shareHistory
+	shareOrder   []dy.User
 	// sendShare sends a video to an account by name; a test puts its own.
 	sendShare func(videoID, name string) error
 
@@ -810,6 +812,7 @@ func (a *app) shareTo(v dy.Video, u dy.User) {
 	a.shared[key] = "sending"
 	go func() {
 		err := a.sendShare(v.ID, u.Name)
+		sentAt := time.Now()
 		a.post(func() {
 			if err != nil {
 				delete(a.shared, key)
@@ -817,6 +820,10 @@ func (a *app) shareTo(v dy.Video, u dy.User) {
 				return
 			}
 			a.shared[key] = "done"
+			if err := a.shareHistory.record(u.ID, sentAt); err != nil {
+				log.Printf("douyin: save share history: %v", err)
+			}
+			a.shareOrder = nil
 		})
 	}()
 }
@@ -2237,6 +2244,7 @@ func (a *app) loadAccount() {
 				return
 			}
 			a.me, a.follows, a.unread = me, us, unread
+			a.shareOrder = nil
 			if me.ID != "" {
 				a.resumeWatched(me.ID)
 			}
@@ -3241,6 +3249,9 @@ func Run() error {
 	a.ytWeb.a = a
 	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
+	if a.settingsFile != "" {
+		a.shareHistory = loadShareHistory(filepath.Join(filepath.Dir(a.settingsFile), "dy-share-history.json"))
+	}
 	hgTracef("stage=start mode=%s settings=%s appdata=%q localappdata=%q",
 		a.mode, settingsFile(), os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA"))
 	a.openHubLog()
