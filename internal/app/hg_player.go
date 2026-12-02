@@ -1853,19 +1853,19 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) bool {
 			c.After(500 * time.Millisecond)
 		}
 
-		if wantControls && !a.clear {
-			a.danmakuLayer(c, "hg-danmaku-layer", !hp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-				if py >= bounds.H-72 || px >= bounds.W-80 || py < 74 {
-					pt = dmPointer{}
-				}
-				at := hp.at() - time.Duration(float64(late)*a.rate())
-				flying, next := flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, pt)
-				if next > 0 {
-					next = time.Duration(float64(next) / a.rate())
-				}
-				return flying, next
-			})
-		}
+		// Bullet comments are content, not chrome: the HUD auto-hiding and 清屏
+		// take away the buttons and text but leave the comments flying.
+		a.danmakuLayer(c, "hg-danmaku-layer", !hp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+			if py >= bounds.H-72 || px >= bounds.W-80 || py < 74 {
+				pt = dmPointer{}
+			}
+			at := hp.at() - time.Duration(float64(late)*a.rate())
+			flying, next := flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, pt)
+			if next > 0 {
+				next = time.Duration(float64(next) / a.rate())
+			}
+			return flying, next
+		})
 		a.hgStageStatusOverlay(c, hp, wantControls)
 		if hp.pl.vp != nil && !hp.paused {
 			c.After(500 * time.Millisecond)

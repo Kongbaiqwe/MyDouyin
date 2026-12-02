@@ -912,6 +912,127 @@ func TestHGPlayerDanmakuRenderAndToggle(t *testing.T) {
 	}
 }
 
+// Bullet comments are content, not chrome: hiding the HUD (the pointer
+// leaving the stage, or three seconds of no movement) and 清屏 take away the
+// buttons and text but leave the comments flying over the video.
+func TestHGPlayerDanmakuStaysWhenHUDHidden(t *testing.T) {
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{
+				EpisodeID: epID,
+				Duration:  90 * time.Second,
+				ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams:   []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+			}, nil
+		},
+		danmakuFn: func(_ context.Context, _, _ string, _ int64, _ string) (hg.DanmakuPage, error) {
+			return hg.DanmakuPage{Items: []hg.Danmaku{
+				{At: 0, Text: "高能预警弹幕"},
+				{At: 100 * time.Millisecond, Text: "太爽了吧"},
+			}}, nil
+		},
+	}
+
+	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+
+	a.hgOpenPlayer(hg.Series{ID: "ser-dm-hud", Title: "弹幕剧"}, []hg.Episode{{ID: "ep-dm-hud", Index: 1, Duration: 90 * time.Second}}, 0)
+	tt.Frame()
+	waitUntil(t, a, tt, "stream and danmaku loaded", func() bool {
+		return a.hg.player != nil && a.hg.player.pl.vp != nil && a.hg.player.dmLoaded
+	})
+	mu.Lock()
+	vp := (*opened)[0].player
+	mu.Unlock()
+	vp.setPos(2 * time.Second)
+	tt.Frame()
+
+	// bullets is how many pixels in the upper half of the stage change when
+	// the screen bullets are switched off, i.e. the comments' own pixels.
+	bullets := func() int {
+		t.Helper()
+		on := slices.Clone(tt.Image().Pix)
+		a.dmOff = true
+		tt.Frame()
+		off := tt.Image()
+		a.dmOff = false
+		tt.Frame()
+		n := 0
+		for y := off.Rect.Min.Y; y < off.Rect.Dy()/2; y++ {
+			for x := off.Rect.Min.X; x < off.Rect.Max.X; x++ {
+				i := off.PixOffset(x, y)
+				if on[i] != off.Pix[i] || on[i+1] != off.Pix[i+1] || on[i+2] != off.Pix[i+2] {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	if _, ok := tt.Find("进度"); !ok {
+		t.Fatal("controls should show initially")
+	}
+	if n := bullets(); n < 1000 {
+		t.Fatalf("comments should paint with the HUD up, %d pixels changed", n)
+	}
+
+	// The bottom bar's existing 弹幕 switch still turns the comments on and off
+	// and reads as the action it offers.
+	if err := tt.Click("关闭弹幕"); err != nil || !a.dmOff {
+		t.Fatalf("click 关闭弹幕: err=%v dmOff=%v", err, a.dmOff)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("开启弹幕"); !ok {
+		t.Fatal("switch should read 开启弹幕 while the comments are off")
+	}
+	if err := tt.Click("开启弹幕"); err != nil || a.dmOff {
+		t.Fatalf("click 开启弹幕: err=%v dmOff=%v", err, a.dmOff)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("关闭弹幕"); !ok {
+		t.Fatal("switch should read 关闭弹幕 while the comments are on")
+	}
+
+	// Pointer leaving the stage hides the HUD at once; the comments stay.
+	tt.Move(300, 200)
+	tt.Frame()
+	tt.Move(-10, -10)
+	tt.Frame()
+	if _, ok := tt.Find("进度"); ok {
+		t.Fatal("controls should hide when the pointer leaves the stage")
+	}
+	if n := bullets(); n < 1000 {
+		t.Fatalf("comments should stay when the HUD hides, %d pixels changed", n)
+	}
+
+	// Idle over the video hides the HUD after three seconds; the comments stay.
+	tt.Move(300, 200)
+	tt.Frame()
+	if _, ok := tt.Find("进度"); !ok {
+		t.Fatal("moving over the video should reveal the controls")
+	}
+	tt.Advance(hgHUDIdle + 300*time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find("进度"); ok {
+		t.Fatal("controls should auto-hide after three idle seconds")
+	}
+	if n := bullets(); n < 1000 {
+		t.Fatalf("comments should stay when the HUD auto-hides, %d pixels changed", n)
+	}
+
+	// 清屏 hides the caption, rail and text but not the comments; the bar stays.
+	a.clear = true
+	tt.Move(310, 200)
+	tt.Frame()
+	if _, ok := tt.Find("进度"); !ok {
+		t.Fatal("清屏 should keep the controls reachable")
+	}
+	if n := bullets(); n < 1000 {
+		t.Fatalf("comments should stay when 清屏 is on, %d pixels changed", n)
+	}
+}
+
 func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
