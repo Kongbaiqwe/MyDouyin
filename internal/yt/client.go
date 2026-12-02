@@ -757,10 +757,10 @@ func (c *Client) WatchDetail(ctx context.Context, videoID, channelID string, nee
 	}
 
 	var (
-		wg       sync.WaitGroup
-		pageDoc  map[string]any
-		pageErr  error
-		tvDoc    map[string]any
+		wg      sync.WaitGroup
+		pageDoc map[string]any
+		pageErr error
+		tvDoc   map[string]any
 	)
 	if needPage {
 		wg.Add(1)
@@ -1295,24 +1295,35 @@ func (c *Client) Account(ctx context.Context) (Account, error) {
 	if !c.HasSession() {
 		return Account{}, ErrNeedLogin
 	}
-	var acc Account
-	if c.hasOAuth() {
-		if doc, err := c.postTVInnerTube(ctx, "account/accounts_list", map[string]any{}); err == nil {
-			acc = parseAccountFromDoc(doc)
-		}
+	c.mu.RLock()
+	token := c.session.OAuth
+	c.mu.RUnlock()
+	doc, err := c.postTVInnerTube(ctx, "account/accounts_list", map[string]any{})
+	if errors.Is(err, ErrNeedLogin) {
+		return Account{}, err
 	}
-	if acc.Name == "" {
-		if doc, err := c.postAuthInnerTube(ctx, "account/account_menu", map[string]any{"deviceTheme": "DEVICE_THEME_SUPPORTED"}); err == nil {
-			acc = parseAccountFromDoc(doc)
+	acc := parseAccountFromDoc(doc)
+	if err == nil && acc.Name == "" {
+		doc, err = c.postTVInnerTube(ctx, "account/account_menu", map[string]any{"deviceTheme": "DEVICE_THEME_SUPPORTED"})
+		if errors.Is(err, ErrNeedLogin) {
+			return Account{}, err
 		}
+		acc = parseAccountFromDoc(doc)
 	}
 	if acc.Name == "" {
 		if cached := c.CurrentAccount(); cached.Name != "" {
 			return cached, nil
 		}
-		return Account{}, ErrNeedLogin
+		if err != nil {
+			return Account{}, err
+		}
+		return Account{}, errors.New("yt: account response did not identify a user")
 	}
 	c.mu.Lock()
+	if current := c.session.OAuth; token == nil || current == nil || current.DeviceID != token.DeviceID {
+		c.mu.Unlock()
+		return Account{}, errors.New("yt: session changed during account lookup")
+	}
 	c.session.Account = acc
 	c.mu.Unlock()
 	_ = c.saveSession()

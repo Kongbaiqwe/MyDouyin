@@ -58,9 +58,9 @@ func (c *Client) saveSession() error {
 	if path == "" {
 		return nil
 	}
-	c.mu.RLock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	s := c.session
-	c.mu.RUnlock()
 	if !hasOAuthSession(s.OAuth) {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err

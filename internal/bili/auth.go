@@ -306,11 +306,14 @@ func extractSessionCookies(cookies []*http.Cookie, callbackURL string) Session {
 // NavAccount fetches /x/web-interface/nav to verify the stored login state,
 // populate the signed-in Account profile, and refresh cached WBI keys.
 func (c *Client) NavAccount(ctx context.Context) (Account, bool, error) {
+	c.mu.RLock()
+	session := c.session
+	c.mu.RUnlock()
 	cookie := c.cookieHeader(ctx)
 	var resp struct {
 		Code int `json:"code"`
 		Data struct {
-			IsLogin   bool      `json:"isLogin"`
+			IsLogin   *bool     `json:"isLogin"`
 			MID       flexInt64 `json:"mid"`
 			Uname     string    `json:"uname"`
 			Face      string    `json:"face"`
@@ -349,11 +352,18 @@ func (c *Client) NavAccount(ctx context.Context) (Account, bool, error) {
 		}
 	}
 
-	if resp.Code != 0 || !resp.Data.IsLogin || resp.Data.MID <= 0 {
-		if c.LoggedIn() {
-			c.clearSession()
-		}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.session.SESSDATA != session.SESSDATA || c.session.BiliJCT != session.BiliJCT {
+		return c.session.Account, c.session.SESSDATA != "" && c.session.BiliJCT != "", nil
+	}
+	if resp.Code == -101 || (resp.Code == 0 && resp.Data.IsLogin != nil && !*resp.Data.IsLogin) {
+		c.session = Session{}
+		c.saveSessionLocked()
 		return Account{}, false, nil
+	}
+	if resp.Code != 0 || resp.Data.IsLogin == nil || resp.Data.MID <= 0 {
+		return Account{}, false, fmt.Errorf("bili: could not verify account (nav code %d)", resp.Code)
 	}
 
 	vipType := 0
@@ -379,10 +389,8 @@ func (c *Client) NavAccount(ctx context.Context) (Account, bool, error) {
 		VIPLabel: vipLabel,
 		Coins:    resp.Data.Money,
 	}
-	c.mu.Lock()
 	c.session.Account = acc
 	c.saveSessionLocked()
-	c.mu.Unlock()
 	return acc, true, nil
 }
 

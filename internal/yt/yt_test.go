@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,7 +14,7 @@ import (
 
 func TestExtractVideoID(t *testing.T) {
 	cases := map[string]string{
-		"M7lc1UVf-VE":                                 "M7lc1UVf-VE",
+		"M7lc1UVf-VE": "M7lc1UVf-VE",
 		"https://www.youtube.com/watch?v=LXb3EKWsInQ": "LXb3EKWsInQ",
 		"https://youtu.be/dQw4w9WgXcQ?t=42":           "dQw4w9WgXcQ",
 		"https://www.youtube.com/shorts/abcdefghijk":  "abcdefghijk",
@@ -132,6 +133,40 @@ var ytInitialData = {"contents":{"twoColumnWatchNextResults":{"results":{"result
 	cues, err := c.FetchSubtitles(context.Background(), ws.Subtitles[0])
 	if err != nil || len(cues) != 1 || cues[0].Text != "Hello world" {
 		t.Fatalf("unexpected Subtitles: err=%v cues=%+v", err, cues)
+	}
+}
+
+func TestSavedOAuthSessionSurvivesRefreshFailure(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		status  int
+		body    string
+		expired bool
+	}{
+		{"client rejected", http.StatusUnauthorized, `{"error":"unauthorized_client"}`, false},
+		{"gateway failure", http.StatusBadGateway, `{"error":"invalid_grant"}`, false},
+		{"revoked", http.StatusBadRequest, `{"error":"invalid_grant"}`, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(test.status)
+				_, _ = w.Write([]byte(test.body))
+			}))
+			defer srv.Close()
+			cfg := Config{ProfileDir: t.TempDir(), HTTPClient: srv.Client(), BaseURL: srv.URL}
+			client := New(cfg)
+			client.session.OAuth = &oauthToken{AccessToken: "access", RefreshToken: "refresh", ExpiresAt: time.Unix(1, 0)}
+			if err := client.saveSession(); err != nil {
+				t.Fatal(err)
+			}
+			reopened := New(cfg)
+			if _, err := reopened.Account(context.Background()); err == nil || errors.Is(err, ErrNeedLogin) != test.expired {
+				t.Fatalf("Account error = %v, expired = %t", err, test.expired)
+			}
+			if reopened.HasSession() == test.expired || New(cfg).HasSession() == test.expired {
+				t.Fatalf("incorrect saved session status, expired = %t", test.expired)
+			}
+		})
 	}
 }
 

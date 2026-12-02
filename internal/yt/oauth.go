@@ -340,21 +340,26 @@ func (c *Client) ensureAccessToken(ctx context.Context, forceRefresh bool) (stri
 		return "", err
 	}
 	var res struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int    `json:"expires_in"`
-		Error       string `json:"error"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int    `json:"expires_in"`
+		Error        string `json:"error"`
 	}
 	if err := json.Unmarshal(body, &res); err != nil {
 		return "", fmt.Errorf("yt: 刷新登录态失败：%w", err)
 	}
-	if res.Error == "invalid_grant" || res.Error == "unauthorized_client" {
+	if resp.StatusCode == http.StatusBadRequest && res.Error == "invalid_grant" {
 		c.mu.Lock()
+		if c.session.OAuth != tok {
+			c.mu.Unlock()
+			return "", errors.New("yt: session changed during token refresh")
+		}
 		c.session.OAuth = nil
 		c.mu.Unlock()
 		_ = c.saveSession()
 		return "", ErrNeedLogin
 	}
-	if res.AccessToken == "" {
+	if resp.StatusCode != http.StatusOK || res.Error != "" || res.AccessToken == "" {
 		return "", fmt.Errorf("yt: 刷新登录态失败 (%s HTTP %d)", res.Error, resp.StatusCode)
 	}
 	expSec := res.ExpiresIn
@@ -363,8 +368,15 @@ func (c *Client) ensureAccessToken(ctx context.Context, forceRefresh bool) (stri
 	}
 	updated := *tok
 	updated.AccessToken = res.AccessToken
+	if res.RefreshToken != "" {
+		updated.RefreshToken = res.RefreshToken
+	}
 	updated.ExpiresAt = c.now().Add(time.Duration(expSec) * time.Second)
 	c.mu.Lock()
+	if c.session.OAuth != tok {
+		c.mu.Unlock()
+		return "", errors.New("yt: session changed during token refresh")
+	}
 	c.session.OAuth = &updated
 	c.mu.Unlock()
 	_ = c.saveSession()

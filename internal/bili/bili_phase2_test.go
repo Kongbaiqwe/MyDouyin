@@ -14,6 +14,30 @@ import (
 	"time"
 )
 
+func TestSavedSessionSurvivesInconclusiveNav(t *testing.T) {
+	for _, response := range []string{`{"code":-352}`, `{}`, `{"code":0,"data":{"isLogin":true}}`} {
+		t.Run(response, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/x/web-interface/nav" {
+					_, _ = w.Write([]byte(response))
+					return
+				}
+				_, _ = w.Write([]byte(`{"code":0,"data":{"b_3":"test","b_4":"test"}}`))
+			}))
+			defer srv.Close()
+			cfg := Config{ProfileDir: t.TempDir(), HTTPClient: srv.Client(), BaseURL: srv.URL}
+			New(cfg).SetSession(Session{SESSDATA: "test", BiliJCT: "test", Account: Account{MID: 42}})
+			client := New(cfg)
+			if _, _, err := client.NavAccount(context.Background()); err == nil {
+				t.Fatal("inconclusive nav returned a definite auth state")
+			}
+			if !client.LoggedIn() || !New(cfg).LoggedIn() {
+				t.Fatal("inconclusive nav discarded the session")
+			}
+		})
+	}
+}
+
 func TestQRLoginSessionPersistAndLogout(t *testing.T) {
 	var (
 		mu         sync.Mutex

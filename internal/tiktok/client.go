@@ -226,10 +226,17 @@ func (c *Client) ReloadCookies() error {
 // SaveCookies updates in-memory credentials immediately and persists cs to
 // TikTok/cookies.json so playback headers see fresh tokens even if disk write fails.
 func (c *Client) SaveCookies(cs []dy.Cookie) error {
+	return c.saveCookies(cs, false)
+}
+
+func (c *Client) saveCookies(cs []dy.Cookie, preserveSession bool) error {
 	l := loginFromCookies(cs)
 	b, _ := json.Marshal(cs)
 	c.cookieSaveMu.Lock()
 	defer c.cookieSaveMu.Unlock()
+	if preserveSession && l.sessionID == "" && c.HasSession() {
+		return nil
+	}
 	c.login.Store(&l)
 	if bytes.Equal(b, c.savedCookies) {
 		return nil
@@ -254,8 +261,8 @@ func (c *Client) SaveCookies(cs []dy.Cookie) error {
 // Logout clears saved TikTok cookies and resets the session to anonymous.
 func (c *Client) Logout() error {
 	c.cookieSaveMu.Lock()
+	defer c.cookieSaveMu.Unlock()
 	c.savedCookies = nil
-	c.cookieSaveMu.Unlock()
 	c.login.Store(&login{})
 	if p, err := cookieFile(); err == nil {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -279,7 +286,7 @@ func (c *Client) SyncCookies() {
 		return
 	}
 	if cs, err := w.Cookies(); err == nil && len(cs) > 0 {
-		_ = c.SaveCookies(cs)
+		_ = c.saveCookies(cs, true)
 	}
 }
 
@@ -1222,6 +1229,9 @@ func (c *Client) Video(id string) (dy.Video, error) {
 // (~150ms, no WebView startup race) and falls back to the attached WebView.
 func (c *Client) Self() (dy.User, error) {
 	parseSelf := func(b []byte) (dy.User, error) {
+		if err := checkTikTokStatus(b); err != nil {
+			return dy.User{}, err
+		}
 		var r struct {
 			Message string `json:"message"`
 			Data    struct {
@@ -1236,7 +1246,7 @@ func (c *Client) Self() (dy.User, error) {
 			return dy.User{}, err
 		}
 		if r.Message != "success" || r.Data.UserIDStr == "" {
-			return dy.User{}, ErrNeedLogin
+			return dy.User{}, errors.New("tiktok: account response did not identify a user")
 		}
 		return dy.User{
 			ID:     firstNonEmpty(r.Data.SecUserID, r.Data.Username),
@@ -1249,27 +1259,32 @@ func (c *Client) Self() (dy.User, error) {
 
 	relURL := "/passport/web/account/info/?" + c.commonQuery("")
 	fullURL := strings.TrimRight(c.baseURL, "/") + relURL
-	if c.HasSession() || c.getWeb() == nil {
-		if b, err := c.callDirect(http.MethodGet, fullURL, ""); err == nil {
-			if u, perr := parseSelf(b); perr == nil {
-				return u, nil
-			} else if errors.Is(perr, ErrNeedLogin) && c.getWeb() == nil {
-				return dy.User{}, ErrNeedLogin
+	w := c.getWeb()
+	hasSession := c.HasSession()
+	var directErr error
+	if hasSession || w == nil {
+		var b []byte
+		b, directErr = c.callDirect(http.MethodGet, fullURL, "")
+		if directErr == nil {
+			var user dy.User
+			user, directErr = parseSelf(b)
+			if directErr == nil {
+				return user, nil
 			}
 		}
-	}
-	if w := c.getWeb(); w != nil {
-		b, err := c.callViaWeb(w, http.MethodGet, relURL, "")
-		if err != nil {
-			return dy.User{}, err
+		if w == nil {
+			return dy.User{}, directErr
 		}
-		return parseSelf(b)
 	}
-	b, err := c.callDirect(http.MethodGet, fullURL, "")
-	if err != nil {
-		return dy.User{}, err
+	b, err := c.callViaWeb(w, http.MethodGet, relURL, "")
+	var user dy.User
+	if err == nil {
+		user, err = parseSelf(b)
 	}
-	return parseSelf(b)
+	if hasSession && errors.Is(err, ErrNeedLogin) {
+		return dy.User{}, directErr
+	}
+	return user, err
 }
 
 // CheckLogin reports whether cs represents a live TikTok session.

@@ -261,6 +261,44 @@ func TestRegionParametersPreservedInWebCall(t *testing.T) {
 	}
 }
 
+func TestSavedSessionSurvivesIncompleteWebView(t *testing.T) {
+	for _, key := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME"} {
+		t.Setenv(key, t.TempDir())
+	}
+	client, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SaveCookies([]dy.Cookie{{Name: "sessionid", Value: "test-session"}}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := r.Cookie("sessionid"); err != nil {
+			t.Error("direct account request omitted the saved cookie")
+		}
+		_, _ = w.Write([]byte(`{"message":"error","data":{}}`))
+	}))
+	defer srv.Close()
+	reopened, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened.baseURL, reopened.http = srv.URL, srv.Client()
+	reopened.SetWeb(&stubWeb{
+		cookies: []dy.Cookie{{Name: "msToken", Value: "anonymous"}},
+		reply: func(string) ([]byte, error) {
+			return []byte(`{"status":200,"text":"{\"status_code\":8}"}`), nil
+		},
+	})
+	if _, err := reopened.Self(); err == nil || errors.Is(err, ErrNeedLogin) {
+		t.Fatalf("Self error = %v, want inconclusive error", err)
+	}
+	after, err := New()
+	if err != nil || !reopened.HasSession() || !after.HasSession() {
+		t.Fatalf("saved session did not survive incomplete WebView read: %v", err)
+	}
+}
+
 func TestAccountListsCommentLikeAndNeedLogin(t *testing.T) {
 	c, err := New()
 	if err != nil {
