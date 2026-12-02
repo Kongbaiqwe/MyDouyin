@@ -40,13 +40,23 @@ func hgFeedWait(t *testing.T, a *app, done func() bool) {
 func TestHGFeedRestoresPositionThenRefreshesFromEmptyCursor(t *testing.T) {
 	channel := hgDiscoverChannels[0]
 	cursors := make(chan string, 8)
+	type discoverResult struct {
+		items []hg.Series
+		err   error
+	}
+	refreshResults := make(chan discoverResult, 1)
 	svc := &playerStubHGService{stubHGService: stubHGService{
-		discoverFn: func(_ context.Context, _, cursor string) (hg.Page[hg.Series], error) {
+		discoverFn: func(ctx context.Context, _, cursor string) (hg.Page[hg.Series], error) {
 			cursors <- cursor
 			if cursor == "next" {
 				return hg.Page[hg.Series]{Items: []hg.Series{{ID: "third"}, {ID: "fourth"}}}, nil
 			}
-			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "fresh"}}}, nil
+			select {
+			case result := <-refreshResults:
+				return hg.Page[hg.Series]{Items: result.items}, result.err
+			case <-ctx.Done():
+				return hg.Page[hg.Series]{}, ctx.Err()
+			}
 		},
 		episodesFn: func(ctx context.Context, _ string) ([]hg.Episode, error) {
 			<-ctx.Done()
@@ -88,14 +98,49 @@ func TestHGFeedRestoresPositionThenRefreshesFromEmptyCursor(t *testing.T) {
 	if cursor := <-cursors; cursor != "next" || !slices.Equal(hgFeedIDs(f.items), []string{"first", "second", "third", "fourth"}) {
 		t.Fatalf("continuation cursor=%q queue=%v", cursor, hgFeedIDs(f.items))
 	}
-	a.hgRefreshRecommendation()
-	fresh := a.hgActiveFeed()
-	if fresh == f || f.ctx.Err() == nil || len(fresh.items) != 0 || a.hg.player.series.ID != "" {
-		t.Fatal("refresh should cancel the old generation and bypass both caches")
+	oldPlayer := a.hg.player
+	oldPlayerCtx := oldPlayer.seriesCtx
+	oldIndex := f.index
+	oldQueue := hgFeedIDs(f.items)
+	assertRetained := func() {
+		t.Helper()
+		if a.hgActiveFeed() != f || f.ctx.Err() != nil || f.index != oldIndex || !slices.Equal(hgFeedIDs(f.items), oldQueue) ||
+			a.hg.player != oldPlayer || oldPlayerCtx.Err() != nil || oldPlayer.series.ID != "fourth" {
+			t.Fatal("refresh should retain the current player and queue until a different series is available")
+		}
 	}
-	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "fresh" })
-	if cursor := <-cursors; cursor != "" {
-		t.Fatalf("refresh cursor = %q", cursor)
+	startRefresh := func() {
+		t.Helper()
+		a.hgRefreshRecommendation()
+		select {
+		case cursor := <-cursors:
+			if cursor != "" {
+				t.Fatalf("refresh cursor = %q", cursor)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("refresh request did not start")
+		}
+		if f.refresh == nil || !f.refresh.loading {
+			t.Fatal("refresh should stay pending while Discover is blocked")
+		}
+		assertRetained()
+	}
+	for _, result := range []discoverResult{
+		{items: []hg.Series{{ID: "fourth"}}},
+		{err: errors.New("Discover failed")},
+	} {
+		startRefresh()
+		refreshResults <- result
+		hgFeedWait(t, a, func() bool { return f.refresh == nil })
+		assertRetained()
+	}
+	startRefresh()
+	refreshResults <- discoverResult{items: []hg.Series{{ID: "fourth"}, {ID: "fresh"}}}
+	hgFeedWait(t, a, func() bool { return f.refresh == nil })
+	fresh := a.hgActiveFeed()
+	if fresh == f || f.ctx.Err() == nil || oldPlayerCtx.Err() == nil || fresh.index != 0 || !slices.Equal(hgFeedIDs(fresh.items), []string{"fresh"}) ||
+		a.hg.player == oldPlayer || a.hg.player.series.ID != "fresh" || !a.hg.player.listLoading {
+		t.Fatal("a different candidate should replace the old queue and start loading its episodes")
 	}
 	reopened := newHGFeedTest(t, svc)
 	reopened.cacheDir = a.cacheDir
