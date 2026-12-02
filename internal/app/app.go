@@ -3227,6 +3227,8 @@ func Run() error {
 	a.ytWeb.a = a
 	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
+	hgTracef("stage=start mode=%s settings=%s appdata=%q localappdata=%q",
+		a.mode, settingsFile(), os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA"))
 	a.openHubLog()
 	os.RemoveAll(a.dir) // leftovers of a crashed run
 	if os.Getenv("DY_LIVE_WRITE") != "" {
@@ -3246,10 +3248,12 @@ func Run() error {
 		}
 	})
 	mygo.App.WhenReady(func() {
+		hgTracef("stage=app-ready mode=%s", a.mode)
 		// Resolve a launch notification before the first recommendation frame.
 		if launchNotice != "" {
 			a.hgOpenReleaseNotice(launchNotice)
 		}
+		hgTracef("stage=window-new-before")
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     a.windowTitle(),
 			Hidden:    os.Getenv("DY_LIVE_WRITE") != "",
@@ -3265,6 +3269,7 @@ func Run() error {
 			BackgroundColor:      onOff(a.orbit.theme == "dark" || a.orbit.theme == "" && mygo.Theme.IsDark(), darkPal.bgHex, lightPal.bgHex),
 			Content:              ui.View(a.view),
 		})
+		hgTracef("stage=window-new-after")
 		a.applyThemeSource()
 		stopReleases := a.hgWatchReleases()
 		a.win.OnClosed(func() {
@@ -3301,8 +3306,12 @@ func Run() error {
 		})
 		switch a.mode {
 		case modeHongguo:
+			hgTracef("stage=hg-init-before")
 			a.ensureHG()
+			hgTracef("stage=hg-init-after")
+			hgTracef("stage=hg-load-before")
 			a.hgEnsureActiveLoaded()
+			hgTracef("stage=hg-load-after")
 		case modeBili:
 			a.ensureBili()
 			a.biliEnsureActiveLoaded()
