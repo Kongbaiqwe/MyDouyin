@@ -1840,7 +1840,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) bool {
 			a.slideIn(c, epKey, hp.coverOf(hp.epIdx), h.img, bounds.H)
 			if wantControls && hp.paused && hp.pl.vp != nil && hp.errInfo.Kind == hg.ErrKindNone {
 				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
-					ui.Icon(c, iconPlay).Size(60, 60).TextColor(white).Opacity(0.85)
+					hgStageIcon(c, iconPlay, 60, white.Alpha(0.85))
 				})
 			}
 		})
@@ -1896,6 +1896,42 @@ func (a *app) hgPlaybackCover(c *ui.Context, h *hgApp, url string) {
 	})
 }
 
+const hgStageStrokeWidth = 2.5 // Half of the stroke shows outside the glyphs.
+
+var hgStageOutline = ui.RGB(0, 0, 0)
+
+func hgStageIcon(c *ui.Context, icon *ui.SVG, size float32, color ui.Color) ui.Element {
+	return ui.Box(c).Size(size, size).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
+		// Paint the SVG mask around its foreground to follow both filled and line icons.
+		for _, d := range [...]ui.Point{
+			{X: -1}, {X: 1}, {Y: -1}, {Y: 1},
+			{X: -0.75, Y: -0.75}, {X: 0.75, Y: -0.75},
+			{X: -0.75, Y: 0.75}, {X: 0.75, Y: 0.75},
+		} {
+			edge := r
+			edge.X += d.X
+			edge.Y += d.Y
+			p.Icon(icon, edge, hgStageOutline)
+		}
+		p.Icon(icon, r, color)
+	})
+}
+
+func hgStageIconButton(c *ui.Context, icon *ui.SVG, size float32, color ui.Color, label string) ui.Element {
+	b := ui.ButtonBase(c).Size(size+16, size+16).Center().Radius(999).Label(label).FocusRing(false)
+	return b.Children(func() {
+		pose := ui.Pose{Scale: onOff(b.Pressed(), float32(0.88), 1)}
+		hgStageIcon(c, icon, size, color).AnimatePose(pose, ui.Snappy)
+	})
+}
+
+func hgStageChip(c *ui.Context, label string, on bool) ui.Element {
+	b := ui.ButtonBase(c).Height(28).PaddingX(10).Radius(8).Center().FocusRing(false).Label(label)
+	return b.Children(func() {
+		ui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(onOff(on, white, white.Alpha(0.55)))
+	})
+}
+
 func (a *app) hgStageCounter(c *ui.Context, hp *hgPlayer, showHUD bool) {
 	index, total := hp.episodeNumber(hp.epIdx), max(len(hp.episodes), hp.series.EpisodeCount)
 	more := ""
@@ -1907,7 +1943,7 @@ func (a *app) hgStageCounter(c *ui.Context, hp *hgPlayer, showHUD bool) {
 	}
 	_, right := a.windowButtonsInset(c, 12)
 	ui.Column(c.Key("hg-stage-counter")).Absolute().Top(10).Right(right).Padding(4, 8).Gap(3).Radius(8).
-		AlignItems(ui.End).Background(ui.RGBA(0, 0, 0, 0.46)).PassThrough().Children(func() {
+		AlignItems(ui.End).TextStroke(hgStageStrokeWidth, hgStageOutline).PassThrough().Children(func() {
 		if total > 0 {
 			ui.Text(c, fmt.Sprintf("%d / %d%s", index, total, more)).FontSize(12).TextColor(vid.text).PassThrough()
 		}
@@ -1928,11 +1964,10 @@ func (a *app) hgStageCounter(c *ui.Context, hp *hgPlayer, showHUD bool) {
 func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, w float32) {
 	left, right := a.windowButtonsInset(c, 12)
 	stacked := w > 0 && w-left-right < 680
-	ui.Box(c.Key("hg-stage-shade")).Absolute().Top(0).Left(0).Right(0).Height(onOff(stacked, float32(106), 76)).PassThrough().
-		Gradient(ui.RGBA(0, 0, 0, 0.72), ui.Transparent, 180)
-	ui.Column(c.Key("hg-stage-top")).Absolute().Top(10).Left(left).Right(right).Gap(6).PassThrough().Children(func() {
+	ui.Column(c.Key("hg-stage-top")).Absolute().Top(10).Left(left).Right(right).Gap(6).
+		TextStroke(hgStageStrokeWidth, hgStageOutline).PassThrough().Children(func() {
 		ui.Row(c).PaddingEnd(104).Gap(8).AlignItems(ui.Center).PassThrough().Children(func() {
-			if a.theater && iconButton(c.Key("hg-theater-back"), iconBack, 18, white, "退出沉浸播放").Clicked() {
+			if a.theater && hgStageIconButton(c.Key("hg-theater-back"), iconBack, 18, white, "退出沉浸播放").Clicked() {
 				a.setFullScreen(false)
 			}
 			ui.Column(c).Grow(1).MinWidth(0).MaxWidth(onOff(stacked, w, max(120, w/2-190-left))).Gap(2).PassThrough().Children(func() {
@@ -1962,7 +1997,7 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, w float32
 func (a *app) hgStageIntro(c *ui.Context, hp *hgPlayer, w, height float32) {
 	s := hp.series
 	ui.Column(c.Key("hg-stage-intro")).Absolute().Left(12).Bottom(66).MaxWidth(min(540, max(120, w-105))).
-		Padding(8, 10).Gap(4).Radius(10).Background(ui.RGBA(0, 0, 0, 0.52)).PassThrough().Children(func() {
+		Padding(8, 10).Gap(4).Radius(10).TextStroke(hgStageStrokeWidth, hgStageOutline).PassThrough().Children(func() {
 		if s.Title != "" {
 			ui.Text(c, s.Title).FontSize(15).FontWeight(700).TextColor(white).SingleLine().PassThrough()
 		}
@@ -2008,18 +2043,14 @@ func (a *app) hgStageActions(c *ui.Context, h *hgApp, hp *hgPlayer, height float
 		buttonH = min(40, max(18, (height-118)/5))
 	}
 	bottom := min(110, max(64, height-110-5*buttonH))
-	ui.Column(c.Key("hg-stage-actions")).Absolute().Right(8).Bottom(bottom).Gap(2).PassThrough().Children(func() {
+	ui.Column(c.Key("hg-stage-actions")).Absolute().Right(8).Bottom(bottom).Gap(2).
+		TextStroke(hgStageStrokeWidth, hgStageOutline).PassThrough().Children(func() {
 		action := func(key, label, text string, icon *ui.SVG, color ui.Color, available bool) bool {
 			button := ui.ButtonBase(c.Key("hg-action:"+key)).Column().Size(62, buttonH).Center().Gap(2).Radius(12).
 				FocusRing(false).Label(label).Tooltip(label).Disabled(!available)
-			if button.Hovered() && available {
-				button.Background(ui.RGBA(0, 0, 0, 0.72))
-			} else {
-				button.Background(ui.RGBA(0, 0, 0, 0.38))
-			}
 			button.Children(func() {
 				size := onOff(compact, float32(15), 22)
-				ui.Icon(c, icon).Size(size, size).TextColor(color)
+				hgStageIcon(c, icon, size, color)
 				if buttonH >= 32 {
 					ui.Text(c, text).FontSize(11).FontWeight(700).TextColor(onOff(available, white, vid.muted)).SingleLine()
 				}
@@ -2155,9 +2186,9 @@ func (a *app) hgStageStatusOverlay(c *ui.Context, hp *hgPlayer, showHUD bool) {
 	if len(hp.episodes) == 0 && (hp.series.IsUpcoming() || (hp.listLoaded && !hp.listLoading)) {
 		msg := hgEmptyEpisodesNotice(hp.series, len(hp.seasons) > 1)
 		ui.Column(c.Key("hg-player-empty")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(24).Children(func() {
-			ui.Column(c).MaxWidth(420).Padding(20, 24).Gap(12).Radius(14).AlignItems(ui.Center).
-				Background(ui.RGBA(20, 22, 30, 0.9)).Border(1, ui.RGBA(255, 255, 255, 0.16)).Children(func() {
-				ui.Text(c, msg).FontSize(14).FontWeight(600).TextColor(white).TextAlign(ui.Center)
+			ui.Column(c).MaxWidth(420).Padding(20, 24).Gap(12).Radius(14).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg).FontSize(14).FontWeight(600).TextColor(white).TextAlign(ui.Center).
+					TextStroke(hgStageStrokeWidth, hgStageOutline)
 				if ui.Button(c.Key("hg-empty-back"), "返回").Clicked() {
 					a.hgPop()
 				}
@@ -2175,8 +2206,8 @@ func (a *app) hgStageStatusOverlay(c *ui.Context, hp *hgPlayer, showHUD bool) {
 			msg = "正在加载剧集列表…"
 		}
 		ui.Column(c.Key("hg-player-loading")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
-			ui.Row(c).Padding(10, 16).Radius(10).Background(ui.RGBA(0, 0, 0, 0.62)).PassThrough().Children(func() {
-				ui.Text(c, msg).FontSize(13).TextColor(white).PassThrough()
+			ui.Row(c).Padding(10, 16).Radius(10).PassThrough().Children(func() {
+				ui.Text(c, msg).FontSize(13).TextColor(white).TextStroke(hgStageStrokeWidth, hgStageOutline).PassThrough()
 			})
 		})
 	}
@@ -2394,9 +2425,9 @@ func (a *app) hgProgress(c *ui.Context, hp *hgPlayer, at, dur time.Duration) {
 		bar.Children(func() {
 			const tipW = 56
 			x := max(0, min(w-tipW, w*pointer-tipW/2))
-			ui.Box(c.Key("hg-tip")).Absolute().Bottom(20).Left(x).Width(tipW).Height(22).Radius(6).Center().
-				Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
-				ui.Text(c, clock(time.Duration(float64(dur)*float64(pointer)))).FontSize(11.5).FontWeight(600).TextColor(white)
+			ui.Box(c.Key("hg-tip")).Absolute().Bottom(20).Left(x).Width(tipW).Height(22).Radius(6).Center().PassThrough().Children(func() {
+				ui.Text(c, clock(time.Duration(float64(dur)*float64(pointer)))).FontSize(11.5).FontWeight(600).TextColor(white).
+					TextStroke(hgStageStrokeWidth, hgStageOutline)
 			})
 		})
 	}

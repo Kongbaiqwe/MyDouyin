@@ -89,8 +89,9 @@ func (a *app) hgPlaybackDiscoverView(c *ui.Context, h *hgApp) {
 }
 
 func (a *app) hgStageChannels(c *ui.Context, h *hgApp, f *hgFeedState) {
-	ui.Row(c.Key("hg-stage-channels")).Padding(3, 4).Gap(2).Radius(18).Background(ui.RGBA(18, 18, 23, 0.86)).Children(func() {
-		if chip(c.Key("hg-stage-follow"), "关注", false).Tooltip("查看我的追剧").Clicked() {
+	ui.Row(c.Key("hg-stage-channels")).Padding(3, 4).Gap(2).Radius(18).
+		TextStroke(hgStageStrokeWidth, hgStageOutline).Children(func() {
+		if hgStageChip(c.Key("hg-stage-follow"), "关注", false).Tooltip("查看我的追剧").Clicked() {
 			h.trackTab, h.trackPicked = 0, true
 			a.hgSelectRoot(hgRootTrack)
 		}
@@ -100,7 +101,7 @@ func (a *app) hgStageChannels(c *ui.Context, h *hgApp, f *hgFeedState) {
 			if selected && channel == hgDiscoverChannels[0] {
 				label += " ↻"
 			}
-			if chip(c.Key("hg-stage-channel:"+channel), label, selected).Label(channel).Clicked() {
+			if hgStageChip(c.Key("hg-stage-channel:"+channel), label, selected).Label(channel).Clicked() {
 				switch {
 				case f == nil:
 					a.hgSelectRoot(hgRootDiscover)
@@ -114,7 +115,7 @@ func (a *app) hgStageChannels(c *ui.Context, h *hgApp, f *hgFeedState) {
 				}
 			}
 		}
-		if chip(c.Key("hg-stage-for-you"), "猜你喜欢", h.forYouOpen).Clicked() {
+		if hgStageChip(c.Key("hg-stage-for-you"), "猜你喜欢", h.forYouOpen).Clicked() {
 			if f == nil {
 				a.hgSelectRoot(hgRootDiscover)
 				a.hgEnsureFeed("")
