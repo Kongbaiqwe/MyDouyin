@@ -43,6 +43,7 @@ type hgFeedState struct {
 	seeded                             bool
 	retained                           int
 	resumeSeries                       hg.Series
+	refresh                            *hgFeedState
 }
 
 type hgFeedWarm struct {
@@ -86,6 +87,10 @@ func (a *app) hgStartFeed(channel string, refresh bool) {
 	h := a.ensureHG()
 	old := a.hgActiveFeed()
 	if old != nil && old.channel == channel && !refresh {
+		return
+	}
+	if refresh && old != nil && h.top() == old.page && h.player.series.ID != "" {
+		a.hgRefreshFeed(old, channel)
 		return
 	}
 	var page *hgPage
@@ -133,7 +138,38 @@ func (a *app) hgStartFeed(channel string, refresh bool) {
 }
 
 func (a *app) hgFetchFeedPage() {
-	f := a.hgActiveFeed()
+	a.hgFetchFeed(a.hgActiveFeed(), nil, nil)
+}
+
+func (a *app) hgRefreshFeed(old *hgFeedState, channel string) {
+	if a.hg.svc == nil {
+		a.toast = "红果服务不可用"
+		return
+	}
+	if old.refresh != nil {
+		old.refresh.cancel()
+	}
+	old.clearWarm()
+	ctx, cancel := context.WithCancel(context.Background())
+	detach := context.AfterFunc(old.ctx, cancel)
+	f := &hgFeedState{channel: channel, generation: old.generation + 1, page: old.page, ctx: ctx,
+		cancel: func() { detach(); cancel() }, seen: make(map[string]bool),
+		cursors: map[string]bool{"": true}, reasons: make(map[string]string),
+		index: -1, shown: -1, hasMore: true, advance: true, traceStart: time.Now()}
+	f.seen[a.hg.player.series.ID] = true
+	if old.index >= 0 && old.index < len(old.items) {
+		f.seen[old.items[old.index].ID] = true
+	}
+	if old.channel == channel && old.hasMore && old.cursor != "" {
+		f.cursor = old.cursor
+		f.cursors = map[string]bool{f.cursor: true}
+	}
+	old.refresh = f
+	hgTracef("stage=feed-refresh-start channel=%s continuation=%v", channel, f.cursor != "")
+	a.hgFetchFeed(f, old, detach)
+}
+
+func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
 	if f == nil || f.loading || !f.hasMore || f.stopped {
 		return
 	}
@@ -155,13 +191,24 @@ func (a *app) hgFetchFeedPage() {
 		discoverDur := hgTraceDur(discoverStart)
 		hgTracef("stage=feed-discover channel=%s dur=%s items=%d err=%v", f.channel, discoverDur, len(page.Items), err)
 		a.post(func() {
-			if a.hgActiveFeed() != f || f.ctx.Err() != nil {
+			active := a.hgActiveFeed()
+			if f.ctx.Err() != nil || (old == nil && active != f) ||
+				(old != nil && (active != old || old.refresh != f || h.top() != old.page)) {
 				return
 			}
 			f.loading = false
 			hgTracef("stage=feed-page channel=%s elapsed=%s discovered=%s enriched=async items=%d",
 				f.channel, hgTraceDur(f.traceStart), discoverDur, len(page.Items))
 			if err != nil {
+				if old != nil {
+					if !hgFeedTerminal(err) && a.hgRefreshFirstPage(f, old, detach) {
+						return
+					}
+					old.refresh = nil
+					f.cancel()
+					a.toast = hgFeedError(err).Message
+					return
+				}
 				// A live refresh failure must not interrupt cached playback or
 				// the queued items already available from that cache.
 				if f.seeded && f.shown >= 0 && f.index+1 < len(f.items) {
@@ -180,14 +227,41 @@ func (a *app) hgFetchFeedPage() {
 					current.metadata[id] = metadata
 				}
 			}
+			if old != nil {
+				f.seen[h.player.series.ID] = true
+				if old.index >= 0 && old.index < len(old.items) {
+					f.seen[old.items[old.index].ID] = true
+				}
+			}
 			added := a.hgMergeFeedPage(f, page.Items, current, f.seeded && cursor == "")
-			f.hasMore = page.HasMore && !f.cursors[page.Cursor]
+			f.hasMore = page.HasMore && page.Cursor != "" && !f.cursors[page.Cursor]
 			if f.hasMore {
 				f.cursor = page.Cursor
 				f.cursors[page.Cursor] = true
 			}
 			if cursor == "" {
 				a.saveHGDiscoverCache(f.channel, page.Items)
+			}
+			if old != nil {
+				if added == 0 {
+					f.emptyPages++
+					if f.hasMore && f.emptyPages < hgFeedMaxEmpty {
+						a.hgFetchFeed(f, old, detach)
+						return
+					}
+					if a.hgRefreshFirstPage(f, old, detach) {
+						return
+					}
+					old.refresh = nil
+					f.cancel()
+					a.toast = "没有找到其他可推荐的剧"
+					return
+				}
+				detach()
+				old.refresh = nil
+				old.cancel()
+				old.clearWarm()
+				h.player.feed = f
 			}
 			if added == 0 {
 				f.emptyPages++
@@ -216,6 +290,16 @@ func (a *app) hgFetchFeedPage() {
 			a.hgApplyFeedEnrichment(f, enrichItems, enrichSignals)
 		})
 	}()
+}
+
+func (a *app) hgRefreshFirstPage(f, old *hgFeedState, detach func() bool) bool {
+	if f.cursors[""] {
+		return false
+	}
+	f.cursor, f.hasMore, f.emptyPages = "", true, 0
+	f.cursors = map[string]bool{"": true}
+	a.hgFetchFeed(f, old, detach)
+	return true
 }
 
 // hgSeedFeed primes the recommendation feed from the local discover snapshot
@@ -467,7 +551,7 @@ func hgFeedResumeIndex(h *hgApp, series string, eps []hg.Episode) int {
 }
 
 func (a *app) hgPrewarmFeed(f *hgFeedState) {
-	if f.stopped || f.err.Kind != hg.ErrKindNone || f.index < 0 || f.index+1 >= len(f.items) || a.hg.top() != f.page || a.hg.player.feedWatch == 0 || a.hg.svc == nil {
+	if f.refresh != nil || f.stopped || f.err.Kind != hg.ErrKindNone || f.index < 0 || f.index+1 >= len(f.items) || a.hg.top() != f.page || a.hg.player.feedWatch == 0 || a.hg.svc == nil {
 		return
 	}
 	h := a.hg

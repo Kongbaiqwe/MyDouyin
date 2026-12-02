@@ -21,6 +21,7 @@ func (a *app) hgParkRecommendation() {
 	h.parkedFeed = h.player
 	f.cancel()
 	f.clearWarm()
+	f.refresh = nil
 	f.loading = false
 	// A canceled page has not committed its cursor; resume may fetch it again.
 	a.hgReleaseActivePlayer()
@@ -93,6 +94,9 @@ func (a *app) hgDiscoverView(c *ui.Context, h *hgApp) {
 						}
 					}
 				})
+				if f.refresh != nil {
+					ui.Text(c, "正在刷新…").FontSize(12).TextColor(pal.muted).SingleLine()
+				}
 				if a.hgPill(c, "hg-feed-for-you", "猜你喜欢", h.forYouOpen) {
 					h.forYouOpen = !h.forYouOpen
 				}
