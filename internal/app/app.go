@@ -176,7 +176,7 @@ type page struct {
 	list         []*slot
 	grid         bool
 	playing      bool // a grid page playing its idx
-	liveOnly     bool // dedicated 直播 page: never filtered by skipLive
+	liveOnly     bool // dedicated live tab or room page: never filtered by skipLive
 	gridList     ui.ListState
 	idx          int
 	fetching     bool
@@ -1808,7 +1808,7 @@ func (a *app) cur() *page { return a.pages[len(a.pages)-1] }
 // plays reports whether p shows a video rather than its covers.
 func (p *page) plays() bool { return !p.grid || p.playing }
 
-// isLiveOnly reports whether p (or its orbit source) is a dedicated live tab.
+// isLiveOnly reports whether p (or its orbit source) is dedicated to live rooms.
 func (p *page) isLiveOnly() bool {
 	return p != nil && (p.liveOnly || (p.from != nil && p.from.liveOnly))
 }
@@ -2058,7 +2058,7 @@ func (a *app) fill() {
 			return
 		}
 		for i, s := range p.list {
-			if i == 0 && p == a.picks {
+			if i == 0 && p == a.picks && !a.isLivePreview(p, s) {
 				a.prepare(s)
 			} else if s != a.held {
 				a.release(s)
@@ -2080,7 +2080,9 @@ func (a *app) fill() {
 		if a.held == s {
 			a.held = nil
 		}
-		a.prepare(s)
+		if !a.isLivePreview(p, s) {
+			a.prepare(s)
+		}
 	}
 	if len(p.list)-p.idx <= ahead+2 {
 		a.more(p)

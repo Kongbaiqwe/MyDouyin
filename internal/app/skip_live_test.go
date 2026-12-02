@@ -170,15 +170,14 @@ func TestSkipLiveFeedFilteringAndLiveTabUnaffected(t *testing.T) {
 	}
 }
 
-// Clicking "跳过直播" on a live room's bottom bar in a mixed feed immediately
-// skips to the next non-live video, closes live chat & comment sheet, shows the
-// guidance toast, and never renders on a dedicated liveOnly page.
-func TestSkipLiveBarChipAndImmediateSkip(t *testing.T) {
+// The mixed-feed preview's skip button advances immediately, clears the old
+// comment sheet, and saves the setting. The dedicated live tab has no skip button.
+func TestSkipLivePreviewAndImmediateSkip(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	feed := stub("推荐", 2)
 	feed.list[0].v = testLiveVideo("live-cur", "主播A")
 	feed.list[1].v = testNormalVideo("v-next", "下一条普通视频")
-	ready(t, feed.list[0])
+	feed.list[0].loading = false
 	ready(t, feed.list[1])
 
 	liveTab := stub("直播", 1)
@@ -199,7 +198,7 @@ func TestSkipLiveBarChipAndImmediateSkip(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 	if !tt.HasText("跳过直播") {
-		t.Fatalf("mixed-feed live room bar missing 跳过直播 chip: %q", tt.Texts())
+		t.Fatalf("mixed-feed preview missing 跳过直播 button: %q", tt.Texts())
 	}
 
 	if err := tt.Click("跳过直播"); err != nil {

@@ -16,6 +16,7 @@ import (
 
 func TestLiveRoomCommentsGiftsAndControls(t *testing.T) {
 	p := stub("直播", 2)
+	p.liveOnly = true
 	s := p.list[0]
 	s.v.Live = &dy.Live{WebRID: "123", Viewers: "19"}
 	a := withRoots(&app{pages: []*page{p}})
@@ -59,6 +60,7 @@ func TestLiveRoomCommentsGiftsAndControls(t *testing.T) {
 
 func TestLiveCommentSendRetainsDraftAndDeduplicatesEcho(t *testing.T) {
 	p := stub("直播", 2)
+	p.liveOnly = true
 	s := p.list[0]
 	s.v.Live = &dy.Live{WebRID: "123"}
 	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 1), signedIn: true})
@@ -181,6 +183,7 @@ func TestLiveCandidatesOrderAndDedup(t *testing.T) {
 
 func TestLiveQualityMenuAndSwitch(t *testing.T) {
 	p := stub("直播", 1)
+	p.liveOnly = true
 	s := p.list[0]
 	s.liveFreshAt = time.Now()
 	s.v.Live = &dy.Live{
@@ -264,6 +267,7 @@ func TestLiveQualityMenuAndSwitch(t *testing.T) {
 
 func TestLiveRoomRefreshFailoverEndedAndRetry(t *testing.T) {
 	p := stub("直播", 1)
+	p.liveOnly = true
 	s := p.list[0]
 	s.loading = false
 	origLive := &dy.Live{RoomID: "1", WebRID: "9001", Viewers: "10", HLS: "https://stale.test/old.m3u8"}
@@ -388,6 +392,7 @@ func TestLiveRoomSwitchesStreamWithoutPicture(t *testing.T) {
 	}
 	const first, second = "https://cdn.test/origin.m3u8", "https://cdn.test/hd.m3u8"
 	p := stub("直播", 1)
+	p.liveOnly = true
 	s := p.list[0]
 	s.loading = false
 	s.v.Live = &dy.Live{Streams: []dy.LiveStream{

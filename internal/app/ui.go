@@ -73,8 +73,10 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.syncMinSize(c)
 	var p *page
+	var livePreview bool
 	if a.isShortVideo() {
 		p = a.cur()
+		livePreview = p.plays() && p.idx < len(p.list) && a.isLivePreview(p, p.list[p.idx])
 		a.syncLiveRoom(p)
 	}
 	giftOpen := a.isShortVideo() && a.liveChat != nil && a.liveChat.gifts.open
@@ -136,7 +138,7 @@ func (a *app) view(c *ui.Context) {
 		onArrow(c, ui.KeyUp, true, func() { a.biliStepPart(-1) })
 	}
 	c.OnShortcut(0, ui.KeyEscape, a.escape)
-	a.playerKeys(c, modalOpen || textFocused)
+	a.playerKeys(c, modalOpen || textFocused || livePreview)
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
 		if !c.ShortcutRepeated() {
 			a.toggleAlwaysOnTop()
@@ -145,7 +147,7 @@ func (a *app) view(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.pickSeeThrough(a.seeThrough - 0.1) })
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.pickSeeThrough(a.seeThrough + 0.1) })
 	root := ui.Box(c).Fill()
-	if a.isShortVideo() && !giftOpen && !a.picViewer.open && !liveInputFocused && !commentInputFocused && !c.Focused(a.searchBox) && !c.Focused(a.shareBox) && !c.Focused(a.dmBox) {
+	if a.isShortVideo() && !livePreview && !giftOpen && !a.picViewer.open && !liveInputFocused && !commentInputFocused && !c.Focused(a.searchBox) && !c.Focused(a.shareBox) && !c.Focused(a.dmBox) {
 		// Space pauses wherever the focus is, as in MySpotify: on the box
 		// around everything it comes before a button the pointer focused,
 		// which would take it as a click; on the window, as nothing has
@@ -957,6 +959,9 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 			Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.6), 180).Children(func() {
 			ui.Text(c, byline(v)).FontSize(15).FontWeight(700).TextColor(white)
 			ui.Text(c, v.Desc).FontSize(13.5).TextColor(ui.RGBA(255, 255, 255, 0.85)).MaxLines(2)
+			if a.isLivePreview(p, s) {
+				ui.Text(c, livePreviewViewers(s)).FontSize(12).TextColor(vid.muted).SingleLine()
+			}
 		})
 	})
 	if b.Clicked() {
@@ -999,6 +1004,10 @@ func (a *app) stage(c *ui.Context, p *page) {
 		return true
 	})
 	box.Children(func() {
+		if p.idx < len(p.list) && a.isLivePreview(p, p.list[p.idx]) {
+			a.livePreview(c, p, p.list[p.idx])
+			return
+		}
 		picture := ui.Box(c.Key("picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
 			switch {
 			case ev.Kind == ui.InputPointerDown && ev.Button == 0:
@@ -1437,8 +1446,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 				}
 			}
 			if canSkipLive && show[barSkipLive] && chip(c.Key("skip-live"), "跳过直播", false).Clicked() {
-				a.setSkipLive(true)
-				a.toast = "已开启跳过直播，可在「设置 → 播放」关闭"
+				a.enableSkipLive()
 			}
 			if show[barClear] && toggleChip(c.Key("clear"), "清屏", a.clear).Clicked() {
 				a.clear = !a.clear

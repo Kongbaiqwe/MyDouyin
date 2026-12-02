@@ -10,6 +10,7 @@ import (
 
 func TestLiveGiftRequiresNativeConfirmation(t *testing.T) {
 	p := stub("直播", 1)
+	p.liveOnly = true
 	p.list[0].v.Author = "主播甲"
 	room := &dy.Live{WebRID: "123"}
 	p.list[0].v.Live = room

@@ -1103,6 +1103,8 @@ func TestRootsKeepWhatWasOpen(t *testing.T) {
 // share that copies the room's link, and nothing to download.
 func TestLiveRoomUI(t *testing.T) {
 	var copied []string
+	prevCopyText := copyText
+	t.Cleanup(func() { copyText = prevCopyText })
 	copyText = func(s string) error { copied = append(copied, s); return nil }
 	room := dy.Video{ID: "live:1", Desc: "房间标题", Author: "主播", Live: &dy.Live{RoomID: "1", WebRID: "777", Viewers: "41"}}
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
@@ -1114,11 +1116,19 @@ func TestLiveRoomUI(t *testing.T) {
 	if !tt.HasText("直播中") || !tt.HasText("41 人在看") || !tt.HasText("@主播") {
 		t.Fatalf("card: %q", tt.Texts())
 	}
-	p := stub("推荐", 1)
+	p := stub("直播", 1)
+	p.grid, p.liveOnly = true, true
 	p.list[0].v = room
 	ready(t, p.list[0])
-	a.pages = []*page{p}
+	t.Cleanup(func() { a.release(p.list[0]) })
+	a.pages, a.skipLive = []*page{p}, true
 	tt.Frame()
+	if err := tt.Click("房间标题"); err != nil {
+		t.Fatal(err)
+	}
+	if !p.playing || !p.list[0].vp.Playing() || tt.HasText("进入直播间") {
+		t.Fatal("clicking a room in the dedicated live tab must play it directly")
+	}
 	if !tt.HasText("直播中 · 41 人在看") || tt.HasText("倍速") || tt.HasText("连播") || tt.HasText("00:00 / 00:00") || tt.HasText("评论") {
 		t.Fatalf("playing: %q", tt.Texts())
 	}
