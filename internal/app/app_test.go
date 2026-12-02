@@ -2319,14 +2319,13 @@ func TestVideoSourceFallbackFor4K(t *testing.T) {
 }
 
 // The top bar's search field keeps clear of whatever is beside it, at the
-// narrowest window too: a long title gives way, and the buttons at the right,
-// as many as a login and an update make them, are not covered.
+// narrowest window too: a long title gives way and the buttons at the right
+// remain accessible when signed in.
 func TestTopBarNoOverlap(t *testing.T) {
 	for _, sub := range []bool{false, true} {
 		for _, w := range []int{960, 1100, 1280} {
 			a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 			a.signedIn, a.me = true, dy.User{Name: "一个名字特别长的抖音用户呀"}
-			a.upd.found = &release{Version: "0.2.42"}
 			if sub {
 				a.pages = append(a.pages, &page{title: "一个相当长的页面标题，比如某个合集的名字", done: true, grid: true})
 			}

@@ -391,7 +391,6 @@ type app struct {
 
 	listen   bool    // 听抖音: the cover in the picture's place, the sound on
 	moreOpen bool    // the rail's 更多 menu
-	upd      updates // checking for new versions and installing them (update.go)
 
 	// sendWatched tells Douyin a video was watched; a test puts its own (watched.go).
 	sendWatched  func(id, authorUID string) error
@@ -1677,10 +1676,6 @@ func (a *app) escape() {
 	}
 	if a.picViewer.open {
 		a.picViewer.open = false
-		return
-	}
-	if a.upd.dialogOpen {
-		a.upd.dialogOpen = false
 		return
 	}
 	if a.settingsOpen {
@@ -3337,7 +3332,6 @@ func Run() error {
 		if launchNotice != "" {
 			a.hgOpenReleaseNotice(launchNotice)
 		}
-		a.watchUpdates()
 		if f := settingsFile(); f != "" {
 			stalls := filepath.Join(filepath.Dir(f), "main-thread-stall.txt")
 			go watchMainThread(context.Background(), func(fn func()) { go mygo.RunOnMain(fn) }, stalls, mainStallAfter)

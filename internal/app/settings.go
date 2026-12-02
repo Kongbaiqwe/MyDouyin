@@ -37,7 +37,6 @@ type settings struct {
 	Volume         float64  `json:"volume"`
 	PlaybackSpeed  float64  `json:"playbackSpeed"`
 	Muted          bool     `json:"muted"`
-	AutoUpdate     bool     `json:"autoUpdate"`
 	Theme          string   `json:"theme,omitempty"` // "", "light", or "dark"
 	Mode           string   `json:"mode,omitempty"`
 	HGDirect       *bool    `json:"hgDirect,omitempty"`
@@ -85,7 +84,6 @@ func (s settings) equal(other settings) bool {
 		s.Volume == other.Volume &&
 		s.PlaybackSpeed == other.PlaybackSpeed &&
 		s.Muted == other.Muted &&
-		s.AutoUpdate == other.AutoUpdate &&
 		s.Theme == other.Theme &&
 		s.Mode == other.Mode &&
 		d1 == d2 &&
@@ -100,7 +98,7 @@ func (s settings) equal(other settings) bool {
 
 // defaultSettings are a first launch's. HGDirect stays nil so unmarshaling
 // cannot mutate a shared pointer and absent values default to true.
-var defaultSettings = settings{Danmaku: true, Volume: 1, PlaybackSpeed: 1, AutoUpdate: true}
+var defaultSettings = settings{Danmaku: true, Volume: 1, PlaybackSpeed: 1}
 
 // settingsFile is where they are kept; "" without a configuration
 // directory, as in a test.
@@ -125,7 +123,7 @@ func (a *app) loadSettings(file string) {
 	if s.HGDirect != nil {
 		hgDirect = *s.HGDirect
 	}
-	a.autoNext, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality, s.AutoUpdate
+	a.autoNext, a.dmOff, a.quality, a.liveQuality = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality
 	a.setSkipLive(s.SkipLive)
 	a.setDanmakuStyle(danmakuStyle{
 		Speed:   s.DanmakuSpeed,
@@ -198,7 +196,6 @@ func (a *app) current() settings {
 		Volume:         a.volume,
 		PlaybackSpeed:  a.playSpeed(),
 		Muted:          a.muted,
-		AutoUpdate:     a.upd.auto,
 		Theme:          a.orbit.theme,
 		Mode:           a.mode.String(),
 		HGDirect:       &hgDirect,
@@ -246,10 +243,10 @@ const (
 	settingsTV
 	settingsKeys
 	settingsAccount
-	settingsUpdate
+	settingsAbout
 )
 
-var settingsPageNames = [...]string{"播放", "弹幕", "红果短剧", "MyTV", "快捷键", "账号", "更新"}
+var settingsPageNames = [...]string{"播放", "弹幕", "红果短剧", "MyTV", "快捷键", "账号", "关于"}
 
 // openSettings opens the settings on page p rather than the mode's own.
 func (a *app) openSettings(p settingsPage) {
@@ -694,50 +691,11 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 			})
 		})
-	case settingsUpdate:
+	case settingsAbout:
 		version := "开发版"
 		if v := mygo.App.Version(); v != "" {
 			version = "版本 " + v
 		}
-		u := &a.upd
-		if u.check == nil {
-			group("", func() { row(version, "这个版本不是正式打包的，不能自动更新", nil) })
-			return
-		}
-		status := ""
-		switch {
-		case u.checking:
-			status = "正在检查…"
-		case u.busy && u.progress < 1:
-			status = "正在下载 " + percent(u.progress)
-		case u.busy:
-			status = "正在安装，装好后自动重启"
-		case u.err != "":
-			status = u.err
-		case u.found != nil:
-			status = "发现新版本 v" + u.found.Version
-		case u.checkErr != "":
-			status = u.checkErr
-		case u.latest:
-			status = "已是最新版本"
-		}
-		group("", func() {
-			row(version, status, func() {
-				if u.found != nil && !u.busy {
-					if ui.Button(c.Key("install"), "查看更新").Clicked() {
-						a.settingsOpen = false
-						u.dialogOpen = true
-					}
-					return
-				}
-				b := ui.Button(c.Key("check"), "检查更新")
-				if u.checking || u.busy {
-					b.Disabled(true)
-				} else if b.Clicked() {
-					a.checkUpdate(true)
-				}
-			})
-			row("自动检查更新", "启动时及每 6 小时", func() { ui.Switch(c.Key("autoUpdate"), &u.auto).Label("自动检查更新") })
-		})
+		group("", func() { row(version, "", nil) })
 	}
 }

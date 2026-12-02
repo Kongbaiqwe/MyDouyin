@@ -701,7 +701,6 @@ func (a *app) topRight(c *ui.Context) {
 	w, _ := c.Size()
 	nameW := onOff(w < 1100, float32(56), 100) // the search field's, in a narrow window
 	row.Children(func() {
-		a.updatePill(c)
 		themeIcon := onOff(pal.dark, iconSun, iconMoon)
 		themeLabel := onOff(pal.dark, "切换浅色主题", "切换深色主题")
 		if iconButton(c.Key("theme"), themeIcon, 16, pal.muted, themeLabel).Clicked() {
@@ -858,15 +857,9 @@ func (a *app) topRight(c *ui.Context) {
 				a.tvOpenSubDialog()
 			}
 		}
-		ui.Box(c.Key("settings-wrap")).Children(func() {
-			if iconButton(c.Key("settings"), iconSettings, 16, onOff(a.settingsOpen, pal.strong, pal.muted), "设置").Clicked() {
-				a.settingsOpen = true
-			}
-			if a.upd.found != nil && a.upd.dismissed && !a.upd.busy {
-				ui.Box(c).Absolute().Top(5).Right(5).Size(7, 7).Radius(4).Background(pal.accent).
-					HitTest(func(float32, float32, ui.Rect) bool { return false })
-			}
-		})
+		if iconButton(c.Key("settings"), iconSettings, 16, onOff(a.settingsOpen, pal.strong, pal.muted), "设置").Clicked() {
+			a.settingsOpen = true
+		}
 	})
 }
 
