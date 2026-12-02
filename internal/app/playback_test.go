@@ -8,13 +8,33 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/media"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestShortVideoTriesAlternatesAfterCDNRejection(t *testing.T) {
+	video := dy.Video{
+		PlayURL: "default", Qualities: []dy.Quality{{Name: "720P", URL: "selected"}},
+		PlayAlternates: []string{"selected", "mirror"},
+	}
+	var attempts []string
+	_, err := openShortVideo(t.Context(), video, "720P", func(_ context.Context, source string) (*media.Live, error) {
+		attempts = append(attempts, source)
+		if source == "mirror" {
+			return nil, nil
+		}
+		return nil, media.HTTPStatusError(403)
+	})
+	if err != nil || !slices.Equal(attempts, []string{"selected", "default", "mirror"}) {
+		t.Fatalf("attempts %v, error %v", attempts, err)
+	}
+}
 
 func TestDanmakuWindowAndLoop(t *testing.T) {
 	a := &app{}

@@ -2,11 +2,48 @@ package app
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 
 	"douyin/internal/dy"
 	"douyin/internal/media"
 )
+
+func shortVideoURLRejected(err error) bool {
+	var status media.HTTPStatusError
+	return errors.As(err, &status) && (status == http.StatusForbidden || status == http.StatusNotFound)
+}
+
+func openShortVideo(ctx context.Context, video dy.Video, quality string, open func(context.Context, string) (*media.Live, error)) (*media.Live, error) {
+	primary := videoQuality(video, quality).URL
+	stream, err := open(ctx, primary)
+	if !shortVideoURLRejected(err) {
+		return stream, err
+	}
+	candidates := []string{video.PlayURL}
+	for _, alternative := range video.Qualities {
+		candidates = append(candidates, alternative.URL)
+	}
+	candidates = append(candidates, video.PlayAlternates...)
+	seen := map[string]bool{"": true, primary: true}
+	for _, candidate := range candidates {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		if stream, candidateErr := open(ctx, candidate); candidateErr == nil {
+			return stream, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, err
+}
 
 var videoHeaders = map[string]string{
 	"Referer":    "https://www.douyin.com/",

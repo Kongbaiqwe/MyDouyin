@@ -2303,6 +2303,12 @@ func (a *app) prepare(s *slot) {
 	s.loadGen++
 	gen, v, quality, resume, from, cached := s.loadGen, s.v, a.quality, s.resume, s.liveFrom, s.cached
 	var fetchLive func(context.Context, string) (dy.Video, error)
+	var fetchVideo func(string) (dy.Video, error)
+	if a.isTikTok() && a.tt != nil {
+		fetchVideo = a.tt.Video
+	} else if !a.isTikTok() && a.c != nil {
+		fetchVideo = a.c.Video
+	}
 	if v.Live != nil {
 		quality = a.liveQuality
 		lv := *v.Live
@@ -2323,8 +2329,9 @@ func (a *app) prepare(s *slot) {
 		var fresh *dy.Video
 		var freshAt time.Time
 		var refreshedVideo *dy.Video
-		if cached && v.Live == nil && v.ID != "" && v.PlayURL == "" && a.c != nil {
-			if fv, ferr := a.c.Video(v.ID); ferr == nil && fv.PlayURL != "" {
+		needsURL := cached && v.PlayURL == ""
+		if needsURL && v.Live == nil && v.ID != "" && fetchVideo != nil && ctx.Err() == nil {
+			if fv, ferr := fetchVideo(v.ID); ferr == nil && fv.ID == v.ID && fv.PlayURL != "" {
 				v = fv
 				refreshedVideo = &fv
 			}
@@ -2358,8 +2365,8 @@ func (a *app) prepare(s *slot) {
 			}
 		}
 		pl, err := a.build(ctx, v, quality, resume, from, preload)
-		if err != nil && cached && refreshedVideo == nil && v.Live == nil && v.ID != "" && a.c != nil && ctx.Err() == nil {
-			if fv, ferr := a.c.Video(v.ID); ferr == nil && fv.PlayURL != "" {
+		if err != nil && (cached || shortVideoURLRejected(err)) && !needsURL && v.Live == nil && v.ID != "" && fetchVideo != nil && ctx.Err() == nil {
+			if fv, ferr := fetchVideo(v.ID); ferr == nil && fv.ID == v.ID && fv.PlayURL != "" {
 				v = fv
 				refreshedVideo = &fv
 				pl, err = a.build(ctx, v, quality, resume, from, nil)
@@ -2635,23 +2642,27 @@ func (a *app) build(ctx context.Context, v dy.Video, quality string, resume time
 		}
 		return players{}, lastErr
 	}
-	url, opts := videoQuality(v, quality).URL, a.vodOptions(v)
-	useNative := native && !a.isTikTok()
+	tikTok := a.isTikTok()
+	useNative := native && !tikTok
+	opts := a.vodOptions(v)
+	open := func(ctx context.Context, source string) (*media.Live, error) {
+		if useNative {
+			return media.OpenNativeWithOptions(ctx, source, opts, true)
+		}
+		return media.OpenVideoWithOptions(ctx, source, opts)
+	}
 	switch {
 	case useNative:
 		if preload != nil {
 			pl.live, _ = preload.Open()
 		}
-		if pl.live == nil {
-			pl.live, err = media.OpenNativeWithOptions(ctx, url, opts, true)
-		}
 	default:
 		if preload != nil {
 			pl.live, _ = preload.OpenContext(ctx, false)
 		}
-		if pl.live == nil {
-			pl.live, err = media.OpenVideoWithOptions(ctx, url, opts)
-		}
+	}
+	if pl.live == nil {
+		pl.live, err = openShortVideo(ctx, v, quality, open)
 	}
 	if err != nil {
 		return players{}, err

@@ -991,6 +991,30 @@ func (c *Client) userDetail(secUID string) (dy.User, error) {
 	return r.UserInfo.toUser(), nil
 }
 
+func (c *Client) AccountProfile(account dy.User) (dy.User, error) {
+	matches := func(profile dy.User) bool {
+		return profile.UID != "" && profile.UID == account.UID
+	}
+	if strings.HasPrefix(account.ID, "MS4w") {
+		if profile, err := c.userDetail(account.ID); err == nil && matches(profile) {
+			return profile, nil
+		}
+	}
+	if account.Handle != "" {
+		profile, err := c.userDetail(account.Handle)
+		if err == nil && matches(profile) {
+			return profile, nil
+		}
+		if page, pageErr := c.profileFromPage(account.Handle); pageErr == nil && matches(page) {
+			return page, nil
+		}
+		if err != nil {
+			return dy.User{}, err
+		}
+	}
+	return dy.User{}, errors.New("TikTok: could not verify the signed-in account profile")
+}
+
 // profileFromPage reads the profile TikTok embeds in /@handle, which its own
 // profile header renders from; /api/user/detail/ can answer an empty body
 // where that page still has the data (#19).

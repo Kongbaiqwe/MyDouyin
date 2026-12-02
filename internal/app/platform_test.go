@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -277,11 +278,55 @@ func TestTikTokPhase3SubtitlesAndLive(t *testing.T) {
 	}
 }
 
+func TestTikTokPlaybackRefreshesRejectedURLsOnce(t *testing.T) {
+	calls := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls <- r.URL.Path
+		if r.URL.Path == "/api/item/detail/" {
+			fmt.Fprintf(w, `{"itemInfo":{"itemStruct":{"id":"123","video":{"playAddr":"http://%s/fresh"}}}}`, r.Host)
+			return
+		}
+		if got := r.Referer(); got != tiktok.BaseURL+"/" {
+			t.Errorf("media Referer = %q", got)
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	client, err := tiktok.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetBaseURLForTest(srv.URL)
+	a := &app{mode: modeTikTok, tt: client, posted: make(chan func(), 1)}
+	entry := &slot{v: dy.Video{ID: "123", PlayURL: srv.URL + "/old", PlayAlternates: []string{srv.URL + "/mirror"}}}
+	a.prepare(entry)
+	select {
+	case <-a.posted:
+		var paths []string
+		for len(calls) > 0 {
+			paths = append(paths, <-calls)
+		}
+		if want := "/old,/mirror,/api/item/detail/,/fresh"; strings.Join(paths, ",") != want {
+			t.Fatalf("got %v, want %s", paths, want)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("playback did not finish")
+	}
+}
+
 func TestTikTokAutoLoginRestoresSession(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/passport/web/account/info/" {
-			_, _ = w.Write([]byte(`{"message":"success","data":{"user_id_str":"998877","sec_user_id":"MS4w_me","username":"ikun","screen_name":"测试账号"}}`))
+			_, _ = w.Write([]byte(`{"message":"success","data":{"user_id_str":"998877","sec_user_id":"MS4w_me","username":"ikun","screen_name":"旧昵称","avatar_url":"https://example.com/old"}}`))
+			return
+		}
+		if r.URL.Query().Get("secUid") == "MS4w_me" {
+			_, _ = w.Write([]byte(`{"userInfo":{"user":{"id":"123","secUid":"MS4w_other","uniqueId":"other","nickname":"其他账号"}}}`))
+			return
+		}
+		if r.URL.Query().Get("uniqueId") == "ikun" {
+			_, _ = w.Write([]byte(`{"userInfo":{"user":{"id":"998877","secUid":"MS4w_me","uniqueId":"ikun","nickname":"测试账号","avatarMedium":"https://example.com/current"}}}`))
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -321,7 +366,7 @@ func TestTikTokAutoLoginRestoresSession(t *testing.T) {
 			t.Fatal("loadTikTokAccount did not populate a.me")
 		}
 	}
-	if a.me.Name != "测试账号" || a.me.ID != "MS4w_me" || a.mine["作品"] == nil {
+	if a.me.Name != "测试账号" || a.me.Avatar != "https://example.com/current" || a.me.ID != "MS4w_me" || a.mine["作品"] == nil {
 		t.Fatalf("unexpected TikTok auto-login account: me=%+v mine=%v", a.me, a.mine)
 	}
 }

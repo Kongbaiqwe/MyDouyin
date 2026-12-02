@@ -34,6 +34,10 @@ const (
 
 var m3u8URIAttr = regexp.MustCompile(`URI="([^"]+)"`)
 
+type HTTPStatusError int
+
+func (status HTTPStatusError) Error() string { return fmt.Sprintf("media: HTTP %d", status) }
+
 // StreamOptions configures custom HTTP headers and optional ISO-BMFF CENC
 // (AES-128-CTR) streaming decryption for a media stream. Client, when set,
 // fetches the stream instead of the loopback proxy's own (which follows the
@@ -521,7 +525,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			resp.Body.Close()
 			routeCancel()
-			return "", nil, fmt.Errorf("media: HTTP %d", resp.StatusCode)
+			return "", nil, HTTPStatusError(resp.StatusCode)
 		}
 		ct := resp.Header.Get("Content-Type")
 		if isDASHManifestResponse(resp.Request.URL.String(), ct) {

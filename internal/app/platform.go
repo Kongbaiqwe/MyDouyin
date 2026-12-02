@@ -237,36 +237,29 @@ func (a *app) loadTikTokAccount() {
 			})
 			return
 		}
-		// By handle, so a failed /api/user/detail/ can fall back to the
-		// profile page; the passport's name and zero counts otherwise stay.
-		key := me.Handle
-		if key == "" {
-			key = me.ID
+		full, perr := tt.AccountProfile(me)
+		me.Name, me.Avatar = "TikTok", ""
+		if me.Handle != "" {
+			me.Name = "@" + me.Handle
 		}
-		var perr error
-		if key != "" {
-			var full dy.User
-			if full, perr = tt.Profile(key); perr == nil {
-				if full.Name != "" {
-					me.Name = full.Name
-				}
-				if full.Avatar != "" {
-					me.Avatar = full.Avatar
-				}
-				if full.Handle != "" {
-					me.Handle = full.Handle
-				}
-				me.Signature = full.Signature
-				me.Following = full.Following
-				me.Followers = full.Followers
-				me.Liked = full.Liked
+		if perr == nil {
+			if full.Name != "" {
+				me.Name = full.Name
 			}
+			me.Avatar = full.Avatar
+			if full.Handle != "" {
+				me.Handle = full.Handle
+			}
+			me.Signature = full.Signature
+			me.Following = full.Following
+			me.Followers = full.Followers
+			me.Liked = full.Liked
 		}
 		a.post(func() {
 			mine := a.buildTikTokMine(me)
 			if a.isTikTok() {
 				if perr != nil {
-					a.toast = "TikTok 个人资料没取到，昵称和关注数可能不准：" + perr.Error()
+					a.toast = "TikTok 公开资料暂不可用：" + perr.Error()
 				}
 				a.signedIn = true
 				a.me = me

@@ -365,32 +365,48 @@ func parseItems(items []ttItem) []dy.Video {
 			loudness = media.NewLoudnessMeta(*vi.Loudness, peak)
 		}
 
+		var alternates []string
+		seen := map[string]bool{playURL: true}
+		add := func(raw string) {
+			if candidate := firstValidHTTPURL([]string{raw}); candidate != "" && !seen[candidate] {
+				seen[candidate] = true
+				alternates = append(alternates, candidate)
+			}
+		}
+		for _, bitrate := range it.Video.BitrateInfo {
+			for _, raw := range bitrate.PlayAddr.URLList {
+				add(raw)
+			}
+		}
+		add(it.Video.PlayAddr)
+		add(it.Video.DownloadAddr)
 		out = append(out, dy.Video{
-			ID:           it.ID,
-			Desc:         it.Desc,
-			Author:       authorName,
-			AuthorID:     firstNonEmpty(it.Author.SecUID, it.Author.UniqueID),
-			AuthorUID:    it.Author.ID,
-			AuthorFollow: it.Author.Relation,
-			Size:         size,
-			PlayURL:      playURL,
-			W:            w,
-			H:            h,
-			Duration:     time.Duration(it.Video.Duration) * time.Second,
-			Likes:        likes,
-			Comments:     comments,
-			Collects:     collects,
-			Shares:       shares,
-			Cover:        cover,
-			Poster:       originCover,
-			Avatar:       avatar,
-			Created:      time.Unix(int64(it.CreateTime), 0),
-			Pinned:       it.IsPinned,
-			Liked:        it.Digged,
-			Saved:        it.Collected,
-			Qualities:    qs,
-			Subtitles:    parseAllSubtitleTracks(it.Video.SubtitleInfos, it.Video.CLAInfo.CaptionInfos),
-			Loudness:     loudness,
+			PlayAlternates: alternates,
+			ID:             it.ID,
+			Desc:           it.Desc,
+			Author:         authorName,
+			AuthorID:       firstNonEmpty(it.Author.SecUID, it.Author.UniqueID),
+			AuthorUID:      it.Author.ID,
+			AuthorFollow:   it.Author.Relation,
+			Size:           size,
+			PlayURL:        playURL,
+			W:              w,
+			H:              h,
+			Duration:       time.Duration(it.Video.Duration) * time.Second,
+			Likes:          likes,
+			Comments:       comments,
+			Collects:       collects,
+			Shares:         shares,
+			Cover:          cover,
+			Poster:         originCover,
+			Avatar:         avatar,
+			Created:        time.Unix(int64(it.CreateTime), 0),
+			Pinned:         it.IsPinned,
+			Liked:          it.Digged,
+			Saved:          it.Collected,
+			Qualities:      qs,
+			Subtitles:      parseAllSubtitleTracks(it.Video.SubtitleInfos, it.Video.CLAInfo.CaptionInfos),
+			Loudness:       loudness,
 		})
 	}
 	return out

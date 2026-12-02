@@ -93,8 +93,9 @@ type Video struct {
 
 	Liked, Saved bool // whether the user logged in has liked it and saved it (收藏)
 
-	Qualities []Quality       // the definitions to choose from, finest first; PlayURL is Douyin's 智能 pick
-	Subtitles []SubtitleTrack // optional WebVTT caption tracks (e.g. TikTok subtitleInfos)
+	Qualities      []Quality       // the definitions to choose from, finest first; PlayURL is Douyin's 智能 pick
+	PlayAlternates []string        `json:"PlayAlternates,omitempty"`
+	Subtitles      []SubtitleTrack // optional WebVTT caption tracks (e.g. TikTok subtitleInfos)
 
 	CommentSearch SearchPrompt // the 大家都在搜 word Douyin shows atop the video's comments, if any
 
@@ -895,6 +896,14 @@ func videos(list []aweme) []Video {
 		if play == "" {
 			continue
 		}
+		var alternates []string
+		for _, address := range []addr{pa, a.Video.PlayAddr} {
+			for _, candidate := range address.URLs {
+				if candidate != play && strings.Contains(candidate, "aweme/v1/play") {
+					alternates = append(alternates, candidate)
+				}
+			}
+		}
 		var mix Mix
 		if a.Mix != nil {
 			mix = Mix{a.Mix.ID, a.Mix.Name, a.Mix.Statis.Episode, a.Mix.Statis.Updated}
@@ -905,7 +914,7 @@ func videos(list []aweme) []Video {
 			Cover: a.Video.Cover.first(), Poster: firstNonEmpty(a.Video.Origin.first(), a.Video.Cover.first()), WideCover: a.Video.Wide.first(),
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
 			Liked: a.Digged == 1, Saved: a.Saved == 1, Pinned: a.Top == 1, Qualities: qs, CommentSearch: a.commentSearchPrompt(),
-			Loudness: parseVideoMetaLoudness(a.Video.Meta)})
+			Loudness: parseVideoMetaLoudness(a.Video.Meta), PlayAlternates: alternates})
 	}
 	return out
 }
