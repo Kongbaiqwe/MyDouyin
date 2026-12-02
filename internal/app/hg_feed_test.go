@@ -37,6 +37,79 @@ func hgFeedWait(t *testing.T, a *app, done func() bool) {
 	}
 }
 
+func TestHGFeedRestoresPositionThenRefreshesFromEmptyCursor(t *testing.T) {
+	channel := hgDiscoverChannels[0]
+	cursors := make(chan string, 8)
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(_ context.Context, _, cursor string) (hg.Page[hg.Series], error) {
+			cursors <- cursor
+			if cursor == "next" {
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: "third"}, {ID: "fourth"}}}, nil
+			}
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "fresh"}}}, nil
+		},
+		episodesFn: func(ctx context.Context, _ string) ([]hg.Episode, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}}
+	a := newHGFeedTest(t, svc)
+	a.cacheDir = t.TempDir()
+	a.hg.root = hgRootDiscover
+	a.hg.discoverList(channel).appendUnique([]hg.Series{{ID: "cached-head"}})
+	path := filepath.Join(a.cacheDir, "hg-feed-position.json")
+	saved := hgFeedSnapshot{
+		SavedAt: time.Now(), Channel: channel, Cursor: "next", HasMore: true,
+		Items: []hg.Series{{ID: "first"}, {ID: "second"}, {ID: "third"}},
+		Index: 1, Shown: 1, Current: hg.Series{ID: "second-season"},
+		Seen:    map[string]bool{"first": true, "second": true, "second-season": true, "third": true},
+		Cursors: map[string]bool{"": true, "next": true}, Reasons: map[string]string{},
+	}
+	writeJSONAtomic(path, saved)
+	a.hgEnsureFeed("")
+	f := a.hgActiveFeed()
+	if f.index != 1 || a.hg.player.series.ID != "second-season" || f.loading {
+		t.Fatalf("restore: index=%d series=%q loading=%v", f.index, a.hg.player.series.ID, f.loading)
+	}
+	a.hgSelectRoot(hgRootTrack)
+	a.hgSelectRoot(hgRootDiscover)
+	a.hgEnsureFeed("")
+	f = a.hgActiveFeed()
+	if f.index != 1 || a.hg.player.series.ID != "second-season" || f.loading {
+		t.Fatal("returning from another root lost the position")
+	}
+	a.hgStepSeries(1)
+	if a.hg.player.series.ID != "third" || f.loading {
+		t.Fatal("the queued next item should play before pagination")
+	}
+	f.lastNav = time.Time{}
+	a.hgStepSeries(1)
+	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "fourth" })
+	if cursor := <-cursors; cursor != "next" || !slices.Equal(hgFeedIDs(f.items), []string{"first", "second", "third", "fourth"}) {
+		t.Fatalf("continuation cursor=%q queue=%v", cursor, hgFeedIDs(f.items))
+	}
+	a.hgRefreshRecommendation()
+	fresh := a.hgActiveFeed()
+	if fresh == f || f.ctx.Err() == nil || len(fresh.items) != 0 || a.hg.player.series.ID != "" {
+		t.Fatal("refresh should cancel the old generation and bypass both caches")
+	}
+	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "fresh" })
+	if cursor := <-cursors; cursor != "" {
+		t.Fatalf("refresh cursor = %q", cursor)
+	}
+	reopened := newHGFeedTest(t, svc)
+	reopened.cacheDir = a.cacheDir
+	reopened.hgEnsureFeed("")
+	if reopened.hg.player.series.ID != "fresh" || reopened.hgActiveFeed().loading {
+		t.Fatal("a fresh app should restore the replacement queue without Discover")
+	}
+	saved.SavedAt = time.Now().Add(-fastCacheTTL - time.Minute)
+	writeJSONAtomic(path, saved)
+	if expired := reopened.hgLoadFeedSnapshot(""); len(expired.Items) != 0 {
+		t.Fatal("expired queue was accepted")
+	}
+}
+
 func TestHGFeedPaginationRejectsLateChannelAndDeduplicates(t *testing.T) {
 	oldStarted := make(chan context.Context, 1)
 	releaseOld := make(chan struct{})

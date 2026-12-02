@@ -41,6 +41,8 @@ type hgFeedState struct {
 	traceStart                         time.Time
 	traceShown                         bool
 	seeded                             bool
+	retained                           int
+	resumeSeries                       hg.Series
 }
 
 type hgFeedWarm struct {
@@ -70,12 +72,20 @@ func (a *app) hgActiveFeed() *hgFeedState {
 }
 
 func (a *app) hgEnsureFeed(channel string) {
+	a.hgStartFeed(channel, false)
+}
+
+func (a *app) hgStartFeed(channel string, refresh bool) {
+	var saved hgFeedSnapshot
+	if !refresh {
+		saved = a.hgLoadFeedSnapshot(channel)
+	}
 	if channel == "" {
-		channel = "推荐"
+		channel = hgFirstNonEmpty(saved.Channel, hgDiscoverChannels[0])
 	}
 	h := a.ensureHG()
 	old := a.hgActiveFeed()
-	if old != nil && old.channel == channel {
+	if old != nil && old.channel == channel && !refresh {
 		return
 	}
 	var page *hgPage
@@ -101,13 +111,23 @@ func (a *app) hgEnsureFeed(channel string) {
 	hgTracef("stage=feed-start channel=%s direct=%v http_proxy=%q https_proxy=%q",
 		channel, a.hgDirect, os.Getenv("HTTP_PROXY"), os.Getenv("HTTPS_PROXY"))
 	h.player = &hgPlayer{feed: f, quality: quality, drawerInit: true}
-	if added := a.hgSeedFeed(f); added > 0 {
-		hgTracef("stage=feed-seed channel=%s items=%d elapsed=%s", channel, added, hgTraceDur(f.traceStart))
-		a.post(func() {
-			if a.hgActiveFeed() == f && f.index < 0 && f.ctx.Err() == nil {
-				a.hgContinueFeed(f)
-			}
-		})
+	if len(saved.Items) > 0 {
+		f.items, f.index, f.shown, f.offset = saved.Items, saved.Index-1, saved.Shown, saved.Offset
+		f.cursor, f.hasMore, f.cursors = saved.Cursor, saved.HasMore, saved.Cursors
+		f.seen, f.reasons = saved.Seen, saved.Reasons
+		f.retained, f.resumeSeries = len(f.items), saved.Current
+		a.hgContinueFeed(f)
+		return
+	}
+	if !refresh {
+		if added := a.hgSeedFeed(f); added > 0 {
+			hgTracef("stage=feed-seed channel=%s items=%d elapsed=%s", channel, added, hgTraceDur(f.traceStart))
+			a.post(func() {
+				if a.hgActiveFeed() == f && f.index < 0 && f.ctx.Err() == nil {
+					a.hgContinueFeed(f)
+				}
+			})
+		}
 	}
 	a.hgFetchFeedPage()
 }
@@ -177,8 +197,10 @@ func (a *app) hgFetchFeedPage() {
 				}
 			} else {
 				f.emptyPages = 0
-				current.rank(f.items[f.shown+1:], f.offset+f.shown+1, f.reasons)
+				start := max(f.shown+1, f.retained)
+				current.rank(f.items[start:], f.offset+start, f.reasons)
 			}
+			a.hgSaveFeedSnapshot(f)
 			a.hgContinueFeed(f)
 		})
 		if err != nil {
@@ -275,7 +297,7 @@ func (a *app) hgApplyFeedEnrichment(f *hgFeedState, items []hg.Series, signals h
 	if f == nil || a.hgActiveFeed() != f || f.ctx.Err() != nil {
 		return
 	}
-	start := max(f.shown+1, 0)
+	start := max(f.shown+1, f.retained)
 	if start >= len(f.items) {
 		return
 	}
@@ -301,9 +323,10 @@ func (a *app) hgApplyFeedEnrichment(f *hgFeedState, items []hg.Series, signals h
 		pending = append(pending, item)
 	}
 	f.items = append(kept, pending...)
-	if f.shown+1 < len(f.items) {
-		signals.rank(f.items[f.shown+1:], f.offset+f.shown+1, f.reasons)
+	if start < len(f.items) {
+		signals.rank(f.items[start:], f.offset+start, f.reasons)
 	}
+	a.hgSaveFeedSnapshot(f)
 }
 
 func (a *app) hgContinueFeed(f *hgFeedState) {
@@ -319,7 +342,8 @@ func (a *app) hgContinueFeed(f *hgFeedState) {
 			a.toast = "频道已无更多短剧"
 		}
 	}
-	if !f.stopped && f.err.Kind == hg.ErrKindNone && len(f.items)-f.index-1 < hgFeedLowWater {
+	if !f.stopped && f.err.Kind == hg.ErrKindNone && len(f.items)-f.index-1 < hgFeedLowWater &&
+		(f.retained == 0 || f.index+1 >= f.retained && f.advance) {
 		a.hgFetchFeedPage()
 	}
 	a.hgPrewarmFeed(f)
@@ -366,10 +390,17 @@ func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int) {
 	h := a.hg
 	outgoing := h.player
 	series := f.items[next]
+	restoring := f.resumeSeries.ID != ""
+	if restoring {
+		series, f.resumeSeries = f.resumeSeries, hg.Series{}
+	}
 	prefs := hgFeedSignalSnapshot{prefs: a.hgReadFeedPreferences()}
 	if next > f.shown && prefs.blocked(series) {
 		delete(f.reasons, series.ID)
 		f.items = append(f.items[:next], f.items[next+1:]...)
+		if next < f.retained {
+			f.retained--
+		}
 		f.advance = delta > 0
 		a.post(func() {
 			if a.hgActiveFeed() == f {
@@ -384,6 +415,9 @@ func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int) {
 	}
 	f.manualGeneration = 0
 	f.index = next
+	if next >= f.retained {
+		f.retained = 0
+	}
 	f.shown = max(next, f.shown)
 	if !f.traceShown {
 		f.traceShown = true
@@ -397,12 +431,16 @@ func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int) {
 		f.offset += drop
 		f.index -= drop
 		f.shown -= drop
+		f.retained = max(0, f.retained-drop)
 	}
 	quality := outgoing.quality
 	warm := f.warm
 	f.clearWarm()
 	a.hgReleaseActivePlayer()
 	hp := a.hgInitPlayer(f.page, series, nil, 0, quality, f)
+	if !restoring {
+		a.hgSaveFeedSnapshot(f)
+	}
 	hgTracef("stage=feed-player-init elapsed=%s series=%s", hgTraceDur(f.traceStart), series.ID)
 	hp.drawerInit = true
 	if warm != nil && warm.series == series.ID && warm.quality == quality && time.Now().Before(warm.expires) {
@@ -591,6 +629,9 @@ func (a *app) hgFinishFeedSeason(hp *hgPlayer) {
 				for index := f.shown + 1; index < len(f.items); index++ {
 					if f.items[index].ID == next.SeriesID {
 						f.items = slices.Delete(f.items, index, index+1)
+						if index < f.retained {
+							f.retained--
+						}
 						break
 					}
 				}

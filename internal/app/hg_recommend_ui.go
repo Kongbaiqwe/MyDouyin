@@ -48,10 +48,9 @@ func (a *app) hgRefreshRecommendation() {
 	channel := hgDiscoverChannels[0]
 	if f != nil && h.top() == f.page {
 		channel = f.channel
-		a.hgPop()
 	}
 	h.forYouOpen = false
-	a.hgEnsureFeed(channel)
+	a.hgStartFeed(channel, true)
 }
 
 func (a *app) hgRetryRecommendation() {
@@ -62,7 +61,7 @@ func (a *app) hgRetryRecommendation() {
 
 func (a *app) hgDiscoverView(c *ui.Context, h *hgApp) {
 	if a.hgActiveFeed() == nil {
-		a.hgEnsureFeed(hgDiscoverChannels[0])
+		a.hgEnsureFeed("")
 	}
 	f := a.hgActiveFeed()
 	if f == nil {
@@ -83,9 +82,14 @@ func (a *app) hgDiscoverView(c *ui.Context, h *hgApp) {
 				}
 				ui.ScrollHorizontal(c.Key("hg-feed-channels")).Height(30 + barGutter).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(6).Children(func() {
 					for _, ch := range hgDiscoverChannels {
-						if a.hgPill(c, "hg-feed-channel:"+ch, ch, f.channel == ch) && f.channel != ch {
-							h.forYouOpen = false
-							a.hgEnsureFeed(ch)
+						if a.hgPill(c, "hg-feed-channel:"+ch, ch, f.channel == ch) {
+							if ch == hgDiscoverChannels[0] {
+								h.forYouOpen = false
+								a.hgStartFeed(ch, true)
+							} else if f.channel != ch {
+								h.forYouOpen = false
+								a.hgEnsureFeed(ch)
+							}
 						}
 					}
 				})

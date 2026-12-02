@@ -954,6 +954,7 @@ func (a *app) hgPlayerSwitchSeason(sn hg.Season) {
 		top.episodes = nil
 		top.epIdx = 0
 	}
+	a.hgSaveFeedSnapshot(hp.feed)
 	a.hgFetchPlayerEpisodes(hp)
 }
 
