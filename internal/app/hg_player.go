@@ -83,6 +83,7 @@ type hgPlayer struct {
 	feedResultGen  int
 	feedPendingGen int
 	feedPlayingGen int
+	pictureTrace   bool
 	seriesCancel   context.CancelFunc
 	seriesCtx      context.Context
 	seasonsLoading bool
@@ -286,11 +287,32 @@ func hgStartPrewarm(pb hg.Playback, quality string, client *http.Client) (string
 	if len(candidates) == 0 {
 		return "", nil
 	}
+	start := time.Now()
 	warm := media.PreloadStream(context.Background(), candidates[0], opts)
+	hgTracef("stage=stream-prewarm dur=%s ok=%v url=%s", hgTraceDur(start), warm != nil, hgTraceTargetURL(candidates[0]))
 	if warm == nil {
 		return "", nil
 	}
 	return candidates[0], warm
+}
+
+func hgTraceTargetURL(raw string) string {
+	if i := strings.IndexByte(raw, '?'); i >= 0 {
+		return raw[:i]
+	}
+	return raw
+}
+
+func hgPlaybackTrace(pb hg.Playback, quality string) (kind, codec, definition string) {
+	if strings.TrimSpace(pb.AudioURL) != "" {
+		if candidates := hgDASHCandidates(pb, quality, media.PreferH264, nil); len(candidates) > 0 {
+			d := candidates[0]
+			return "dash", d.Video.Codecs, fmt.Sprintf("%dx%d", d.Video.Width, d.Video.Height)
+		}
+		return "dash", "", ""
+	}
+	chosen, _ := hg.SelectStream(pb, quality, media.PreferH264)
+	return "flat", chosen.Codec, chosen.Definition
 }
 
 func (hp *hgPlayer) clearDanmaku() {
@@ -677,11 +699,14 @@ func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
 	hp.listErr = hg.ErrorInfo{}
 	gen, id, svc := hp.listGen, hp.series.ID, h.svc
 	parent := hp.requestContext()
+	start := time.Now()
 	go func() {
 		ctx, cancel := context.WithTimeout(parent, hgRequestTimeout)
 		eps, err := svc.ListEpisodes(ctx, id)
 		cancel()
 		a.post(func() {
+			hgTracef("stage=player-episodes elapsed=%s series=%s dur=%s count=%d err=%v",
+				hgTraceElapsed(hp), hp.series.ID, hgTraceDur(start), len(eps), err)
 			if a.hg != h || h.player != hp || hp.listGen != gen || parent.Err() != nil {
 				return
 			}
@@ -1035,6 +1060,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 
 	go func() {
 		defer warm.Close()
+		streamStart := time.Now()
 		ctx := loadCtx
 		if feed {
 			var cancelBudget context.CancelFunc
@@ -1142,29 +1168,57 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			pl  players
 			err error
 		)
-		if cachedPB != nil && !hg.IsExpired(*cachedPB, time.Now()) {
+		cached := cachedPB != nil && !hg.IsExpired(*cachedPB, time.Now())
+		resolveStart := time.Now()
+		if cached {
 			pb = *cachedPB
 		} else {
 			pb, err = resolveFresh()
 		}
+		if cached {
+			hgTracef("stage=stream-resolve elapsed=%s series=%s episode=%s cached=true dur=%s err=%v",
+				hgTraceElapsed(hp), hp.series.ID, ep.ID, hgTraceDur(resolveStart), err)
+		} else {
+			hgTracef("stage=stream-resolve elapsed=%s series=%s episode=%s cached=false dur=%s err=%v",
+				hgTraceElapsed(hp), hp.series.ID, ep.ID, hgTraceDur(resolveStart), err)
+		}
 		stage := "resolve"
 		if err == nil {
 			stage = "open"
+			openStart := time.Now()
 			pl, err = openFromPlayback(pb)
+			kind, codec, definition := "", "", ""
+			if hgTraceEnabled() {
+				kind, codec, definition = hgPlaybackTrace(pb, quality)
+				hgTracef("stage=stream-open elapsed=%s series=%s episode=%s dur=%s source=%s codec=%s definition=%s err=%v",
+					hgTraceElapsed(hp), hp.series.ID, ep.ID, hgTraceDur(openStart), kind, codec, definition, err)
+			}
 			// If opening every candidate failed (e.g. cached or signed URL expired),
 			// do one fresh ResolvePlayback retry before surfacing the error.
 			if err != nil && ctx.Err() == nil && (!feed || !hgFeedTerminal(err)) {
+				retryStart := time.Now()
 				if freshPB, ferr := resolveFresh(); ferr == nil {
 					pb = freshPB
+					retryResolveDur := hgTraceDur(retryStart)
+					openStart = time.Now()
 					pl, err = openFromPlayback(pb)
+					if hgTraceEnabled() {
+						kind, codec, definition = hgPlaybackTrace(pb, quality)
+						hgTracef("stage=stream-retry elapsed=%s series=%s episode=%s resolve=%s open=%s source=%s codec=%s definition=%s err=%v",
+							hgTraceElapsed(hp), hp.series.ID, ep.ID, retryResolveDur, hgTraceDur(openStart), kind, codec, definition, err)
+					}
 				} else {
 					err = ferr
 					stage = "resolve"
+					hgTracef("stage=stream-retry elapsed=%s series=%s episode=%s dur=%s err=%v",
+						hgTraceElapsed(hp), hp.series.ID, ep.ID, hgTraceDur(retryStart), err)
 				}
 			}
 		}
 
 		a.post(func() {
+			hgTracef("stage=stream-ready elapsed=%s series=%s episode=%s worker=%s stage=%s err=%v",
+				hgTraceElapsed(hp), hp.series.ID, ep.ID, hgTraceDur(streamStart), stage, err)
 			if a.hg != h || h.player != hp || hp.loadGen != gen || loadCtx.Err() != nil {
 				pl.close()
 				cancel()
@@ -1382,7 +1436,10 @@ func (a *app) hgPrefetchEpisode(hp *hgPlayer, ep hg.Episode) {
 	ctx, cancel := context.WithTimeout(hp.requestContext(), hgRequestTimeout)
 	hp.prefetchCancel = cancel
 	go func() {
+		start := time.Now()
+		resolveDur := time.Duration(0)
 		pb, err := svc.ResolvePlayback(ctx, epID)
+		resolveDur = hgTraceDur(start)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -1391,9 +1448,16 @@ func (a *app) hgPrefetchEpisode(hp *hgPlayer, ep hg.Episode) {
 			warmURL string
 			warm    *media.WarmVideo
 		)
+		warmStart := time.Now()
 		if err == nil && prewarm {
 			warmURL, warm = hgStartPrewarm(pb, quality, svc.MediaClient())
 		}
+		warmDur := time.Duration(0)
+		if !warmStart.IsZero() {
+			warmDur = hgTraceDur(warmStart)
+		}
+		hgTracef("stage=episode-prefetch episode=%s resolve=%s prewarm=%s total=%s err=%v warm=%v",
+			epID, resolveDur, warmDur, hgTraceDur(start), err, warm != nil)
 		a.post(func() {
 			if a.hg != h || h.player != hp || hp.prefetchGen != gen {
 				warm.Close()
@@ -1459,6 +1523,16 @@ func (a *app) hgTick(hp *hgPlayer, at, dur time.Duration) {
 			}
 			return
 		}
+	}
+	if hgTraceEnabled() && hp.feed != nil && !hp.pictureTrace && videoPictureReady(hp.pl.vp) {
+		hp.pictureTrace = true
+		kind, codec, definition := hgPlaybackTrace(hp.pb, hp.quality)
+		episode := ""
+		if ep, ok := hp.currentEpisode(); ok {
+			episode = ep.ID
+		}
+		hgTracef("stage=first-picture elapsed=%s series=%s episode=%s position=%s source=%s codec=%s definition=%s",
+			hgTraceElapsed(hp), hp.series.ID, episode, at, kind, codec, definition)
 	}
 	if hp.seeking {
 		if hp.isSeeking() {

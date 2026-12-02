@@ -2,9 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -250,4 +254,189 @@ func TestHGFeedPersonalizationRespectsBlocksAndShownPrefix(t *testing.T) {
 	if items[0].ID != "shown" || items[4].ID != "match" || reasons["shown"] != "old explanation" || reasons["match"] != "你喜欢的 动作" || reasons["blocked"] != "" {
 		t.Fatalf("unexpected insertion: %+v, reasons %v", items, reasons)
 	}
+}
+
+func writeHGFeedCache(t *testing.T, a *app, items []hg.Series) {
+	t.Helper()
+	a.cacheDir = filepath.Dir(a.settingsFile)
+	path := a.hgDiscoverCachePath(hgDiscoverChannels[0])
+	raw, err := json.Marshal(hgDiscoverSnapshot{SavedAt: time.Now(), Channel: hgDiscoverChannels[0], Items: items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hgFeedIDs(items []hg.Series) []string {
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ID)
+	}
+	return ids
+}
+
+func TestHGFeedSeedsCachedPageBeforeLiveDiscover(t *testing.T) {
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(ctx context.Context, channel, cursor string) (hg.Page[hg.Series], error) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return hg.Page[hg.Series]{}, ctx.Err()
+			}
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "cached-1"}, {ID: "live-2"}, {ID: "live-3"}}}, nil
+		},
+		episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+			return []hg.Episode{{ID: id + "-1", Index: 1}}, nil
+		},
+	}, resolveFn: hgFeedTestPlayback}
+	a, _, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	writeHGFeedCache(t, a, []hg.Series{{ID: "cached-1"}, {ID: "cached-2"}, {ID: "cached-3"}})
+	a.ensureHG()
+	t.Cleanup(a.hgStopPlayer)
+	a.hgEnsureFeed(hgDiscoverChannels[0])
+	hgFeedWait(t, a, func() bool {
+		return a.hg.player != nil && a.hg.player.series.ID == "cached-1" && a.hg.player.pl.vp != nil
+	})
+	f := a.hgActiveFeed()
+	if got := hgFeedIDs(f.items); !slices.Equal(got, []string{"cached-1", "cached-2", "cached-3"}) {
+		t.Fatalf("cached queue = %v", got)
+	}
+	unblock()
+	hgFeedWait(t, a, func() bool { return slices.Contains(hgFeedIDs(f.items), "live-3") })
+	if a.hg.player.series.ID != "cached-1" || f.index != 0 {
+		t.Fatalf("live page replaced visible series: %s index=%d", a.hg.player.series.ID, f.index)
+	}
+	if got := hgFeedIDs(f.items); !slices.Equal(got, []string{"cached-1", "live-2", "live-3"}) {
+		t.Fatalf("merged queue = %v", got)
+	}
+}
+
+func TestHGFeedSkipsBlockedCachedSeries(t *testing.T) {
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(ctx context.Context, channel, cursor string) (hg.Page[hg.Series], error) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return hg.Page[hg.Series]{}, ctx.Err()
+			}
+			return hg.Page[hg.Series]{}, nil
+		},
+		episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+			return []hg.Episode{{ID: id + "-1", Index: 1}}, nil
+		},
+	}, resolveFn: hgFeedTestPlayback}
+	a, _, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	prefs := hg.DefaultFeedPreferences()
+	prefs.BlockedSeries = []string{"blocked"}
+	if err := hg.WriteFeedPreferences(a.hgDir(), prefs); err != nil {
+		t.Fatal(err)
+	}
+	writeHGFeedCache(t, a, []hg.Series{{ID: "blocked"}, {ID: "ok"}})
+	a.ensureHG()
+	t.Cleanup(a.hgStopPlayer)
+	a.hgEnsureFeed(hgDiscoverChannels[0])
+	hgFeedWait(t, a, func() bool {
+		return a.hg.player != nil && a.hg.player.series.ID == "ok" && a.hg.player.pl.vp != nil
+	})
+	f := a.hgActiveFeed()
+	if got := hgFeedIDs(f.items); !slices.Equal(got, []string{"ok"}) {
+		t.Fatalf("blocked cached series was queued: %v", got)
+	}
+	unblock()
+}
+
+func TestHGFeedEnrichmentRunsAfterFirstPicture(t *testing.T) {
+	batchStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "live-1"}, {ID: "live-2"}}}, nil
+		},
+		episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+			return []hg.Episode{{ID: id + "-1", Index: 1}}, nil
+		},
+		batchFn: func(ctx context.Context, ids []string) ([]hg.Series, error) {
+			select {
+			case batchStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return []hg.Series{{ID: "live-2", Category: "action", Tags: []string{"war"}}}, nil
+		},
+	}, resolveFn: hgFeedTestPlayback}
+	a, _, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	prefs := hg.DefaultFeedPreferences()
+	prefs.Liked = []string{"action"}
+	prefs.Disliked = []string{"war"}
+	if err := hg.WriteFeedPreferences(a.hgDir(), prefs); err != nil {
+		t.Fatal(err)
+	}
+	a.ensureHG()
+	t.Cleanup(a.hgStopPlayer)
+	a.hgEnsureFeed(hgDiscoverChannels[0])
+	hgFeedWait(t, a, func() bool {
+		return a.hg.player != nil && a.hg.player.series.ID == "live-1" && a.hg.player.pl.vp != nil
+	})
+	select {
+	case <-batchStarted:
+	default:
+		t.Fatal("enrichment batch did not start")
+	}
+	f := a.hgActiveFeed()
+	if !slices.Contains(hgFeedIDs(f.items), "live-2") {
+		t.Fatal("pending candidate disappeared before enrichment returned")
+	}
+	unblock()
+	hgFeedWait(t, a, func() bool { return !slices.Contains(hgFeedIDs(f.items), "live-2") })
+	if a.hg.player.series.ID != "live-1" {
+		t.Fatalf("enriched blocking replaced visible series: %s", a.hg.player.series.ID)
+	}
+}
+
+func TestHGFeedKeepsCachedPlaybackWhenLiveRefreshFails(t *testing.T) {
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{}, errors.New("offline")
+		},
+		episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+			return []hg.Episode{{ID: id + "-1", Index: 1}}, nil
+		},
+	}, resolveFn: hgFeedTestPlayback}
+	a, _, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	writeHGFeedCache(t, a, []hg.Series{{ID: "cached-1"}, {ID: "cached-2"}})
+	a.ensureHG()
+	t.Cleanup(a.hgStopPlayer)
+	a.hgEnsureFeed(hgDiscoverChannels[0])
+	hgFeedWait(t, a, func() bool {
+		return a.hg.player != nil && a.hg.player.series.ID == "cached-1" && a.hg.player.pl.vp != nil
+	})
+	f := a.hgActiveFeed()
+	hgFeedWait(t, a, func() bool { return !f.loading })
+	if f.err.Kind != hg.ErrKindNone || !slices.Contains(hgFeedIDs(f.items), "cached-2") {
+		t.Fatalf("live failure interrupted the cached queue: err=%+v items=%v", f.err, hgFeedIDs(f.items))
+	}
+	a.hgStepSeries(1)
+	hgFeedWait(t, a, func() bool {
+		return a.hg.player.series.ID == "cached-2" && a.hg.player.pl.vp != nil
+	})
 }

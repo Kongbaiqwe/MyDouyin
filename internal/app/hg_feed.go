@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"time"
 
@@ -36,6 +37,9 @@ type hgFeedState struct {
 	manualGeneration                   uint64
 	warm                               *hgFeedWarm
 	reasons                            map[string]string
+	traceStart                         time.Time
+	traceShown                         bool
+	seeded                             bool
 }
 
 type hgFeedWarm struct {
@@ -92,8 +96,18 @@ func (a *app) hgEnsureFeed(channel string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &hgFeedState{channel: channel, generation: generation, page: page, ctx: ctx, cancel: cancel,
 		seen: make(map[string]bool), cursors: map[string]bool{"": true}, reasons: make(map[string]string),
-		index: -1, shown: -1, hasMore: true, advance: true}
+		index: -1, shown: -1, hasMore: true, advance: true, traceStart: time.Now()}
+	hgTracef("stage=feed-start channel=%s direct=%v http_proxy=%q https_proxy=%q",
+		channel, a.hgDirect, os.Getenv("HTTP_PROXY"), os.Getenv("HTTPS_PROXY"))
 	h.player = &hgPlayer{feed: f, quality: quality, drawerInit: true}
+	if added := a.hgSeedFeed(f); added > 0 {
+		hgTracef("stage=feed-seed channel=%s items=%d elapsed=%s", channel, added, hgTraceDur(f.traceStart))
+		a.post(func() {
+			if a.hgActiveFeed() == f && f.index < 0 && f.ctx.Err() == nil {
+				a.hgContinueFeed(f)
+			}
+		})
+	}
 	a.hgFetchFeedPage()
 }
 
@@ -113,16 +127,25 @@ func (a *app) hgFetchFeedPage() {
 	go func() {
 		ctx, cancel := context.WithTimeout(f.ctx, hgRequestTimeout)
 		defer cancel()
+		discoverStart := time.Now()
 		page, err := svc.Discover(ctx, f.channel, cursor)
-		if err == nil {
-			signals.enrich(ctx, svc, page.Items)
-		}
+		discoverDur := hgTraceDur(discoverStart)
+		hgTracef("stage=feed-discover channel=%s dur=%s items=%d err=%v", f.channel, discoverDur, len(page.Items), err)
 		a.post(func() {
 			if a.hgActiveFeed() != f || f.ctx.Err() != nil {
 				return
 			}
 			f.loading = false
+			hgTracef("stage=feed-page channel=%s elapsed=%s discovered=%s enriched=async items=%d",
+				f.channel, hgTraceDur(f.traceStart), discoverDur, len(page.Items))
 			if err != nil {
+				// A live refresh failure must not interrupt cached playback or
+				// the queued items already available from that cache.
+				if f.seeded && f.shown >= 0 && f.index+1 < len(f.items) {
+					hgTracef("stage=feed-live-error-deferred channel=%s elapsed=%s err=%v",
+						f.channel, hgTraceDur(f.traceStart), err)
+					return
+				}
 				f.err = hgFeedError(err)
 				f.emptyPages = 0
 				f.clearWarm()
@@ -134,22 +157,14 @@ func (a *app) hgFetchFeedPage() {
 					current.metadata[id] = metadata
 				}
 			}
-			added := 0
-			for _, series := range page.Items {
-				if series.ID == "" || f.seen[series.ID] {
-					continue
-				}
-				f.seen[series.ID] = true
-				if current.blocked(series) {
-					continue
-				}
-				f.items = append(f.items, series)
-				added++
-			}
+			added := a.hgMergeFeedPage(f, page.Items, current)
 			f.hasMore = page.HasMore && !f.cursors[page.Cursor]
 			if f.hasMore {
 				f.cursor = page.Cursor
 				f.cursors[page.Cursor] = true
+			}
+			if cursor == "" {
+				a.saveHGDiscoverCache(f.channel, page.Items)
 			}
 			if added == 0 {
 				f.emptyPages++
@@ -159,11 +174,138 @@ func (a *app) hgFetchFeedPage() {
 				}
 			} else {
 				f.emptyPages = 0
-				current.rank(f.items[f.shown+1:], f.offset+f.shown+1, f.reasons)
+				if !f.seeded {
+					current.rank(f.items, f.offset, f.reasons)
+				} else if f.shown >= 0 {
+					current.rank(f.items[f.shown+1:], f.offset+f.shown+1, f.reasons)
+				}
 			}
 			a.hgContinueFeed(f)
 		})
+		if err != nil {
+			return
+		}
+		// Enrichment only informs candidates the viewer has not reached yet.
+		// Keep it off the first-picture path and merge its metadata afterwards.
+		enrichItems := slices.Clone(page.Items)
+		enrichSignals := a.hgFeedSignals()
+		enrichStart := time.Now()
+		enrichSignals.enrich(f.ctx, svc, enrichItems)
+		hgTracef("stage=feed-enrich channel=%s dur=%s", f.channel, hgTraceDur(enrichStart))
+		a.post(func() {
+			a.hgApplyFeedEnrichment(f, enrichItems, enrichSignals)
+		})
 	}()
+}
+
+// hgSeedFeed primes the recommendation feed from the local discover snapshot
+// so the first card can start resolving while the live page is still in flight.
+func (a *app) hgSeedFeed(f *hgFeedState) int {
+	h := a.hg
+	if h == nil || f == nil || f.channel == "" {
+		return 0
+	}
+	items := h.discoverList(f.channel).items
+	if len(items) == 0 {
+		return 0
+	}
+	signals := a.hgFeedSignals()
+	added := 0
+	for _, series := range items {
+		if added >= hgCacheMaxItems {
+			break
+		}
+		if series.ID == "" || f.seen[series.ID] {
+			continue
+		}
+		f.seen[series.ID] = true
+		if meta, ok := signals.metadata[series.ID]; ok {
+			series.Category = hgFirstNonEmpty(series.Category, meta.Category)
+			if len(meta.Tags) > 0 {
+				series.Tags = append(slices.Clone(series.Tags), meta.Tags...)
+			}
+		}
+		if signals.blocked(series) {
+			continue
+		}
+		f.items = append(f.items, series)
+		added++
+	}
+	if added > 0 {
+		f.seeded = true
+	}
+	return added
+}
+
+// hgMergeFeedPage keeps the visible prefix intact and replaces only the
+// unshown queue with the newest live page, preserving dedupe and skipping.
+func (a *app) hgMergeFeedPage(f *hgFeedState, items []hg.Series, signals hgFeedSignalSnapshot) int {
+	pending := map[string]bool{}
+	kept := 0
+	if f.shown >= 0 {
+		kept = min(f.shown+1, len(f.items))
+		for _, series := range f.items[kept:] {
+			pending[series.ID] = true
+			delete(f.reasons, series.ID)
+		}
+		f.items = f.items[:kept]
+	}
+	added := 0
+	for _, series := range items {
+		if series.ID == "" {
+			continue
+		}
+		if f.seen[series.ID] && !pending[series.ID] {
+			continue
+		}
+		f.seen[series.ID] = true
+		delete(pending, series.ID)
+		if signals.blocked(series) {
+			continue
+		}
+		f.items = append(f.items, series)
+		added++
+	}
+	hgTracef("stage=feed-merge shown=%d kept=%d pending_left=%d added=%d items=%d",
+		f.shown, kept, len(pending), added, len(f.items))
+	return added
+}
+
+// hgApplyFeedEnrichment updates only candidates after the shown prefix so a
+// late metadata batch can never reorder or replace the video on screen.
+func (a *app) hgApplyFeedEnrichment(f *hgFeedState, items []hg.Series, signals hgFeedSignalSnapshot) {
+	if f == nil || a.hgActiveFeed() != f || f.ctx.Err() != nil {
+		return
+	}
+	start := max(f.shown+1, 0)
+	if start >= len(f.items) {
+		return
+	}
+	meta := make(map[string]hg.Series, len(items))
+	for _, series := range items {
+		if series.ID != "" {
+			meta[series.ID] = series
+		}
+	}
+	kept := f.items[:start]
+	pending := make([]hg.Series, 0, len(f.items)-start)
+	for _, item := range f.items[start:] {
+		if enriched, ok := meta[item.ID]; ok {
+			item.Category = hgFirstNonEmpty(item.Category, enriched.Category)
+			if len(enriched.Tags) > 0 {
+				item.Tags = slices.Clone(enriched.Tags)
+			}
+		}
+		if signals.blocked(item) {
+			delete(f.reasons, item.ID)
+			continue
+		}
+		pending = append(pending, item)
+	}
+	f.items = append(kept, pending...)
+	if f.shown+1 < len(f.items) {
+		signals.rank(f.items[f.shown+1:], f.offset+f.shown+1, f.reasons)
+	}
 }
 
 func (a *app) hgContinueFeed(f *hgFeedState) {
@@ -245,6 +387,10 @@ func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int) {
 	f.manualGeneration = 0
 	f.index = next
 	f.shown = max(next, f.shown)
+	if !f.traceShown {
+		f.traceShown = true
+		hgTracef("stage=feed-first-series elapsed=%s index=%d series=%s", hgTraceDur(f.traceStart), next, series.ID)
+	}
 	if drop := f.index - hgFeedBackBuffer; drop > 0 {
 		for _, item := range f.items[:drop] {
 			delete(f.reasons, item.ID)
@@ -259,6 +405,7 @@ func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int) {
 	f.clearWarm()
 	a.hgReleaseActivePlayer()
 	hp := a.hgInitPlayer(f.page, series, nil, 0, quality, f)
+	hgTracef("stage=feed-player-init elapsed=%s series=%s", hgTraceDur(f.traceStart), series.ID)
 	hp.drawerInit = true
 	if warm != nil && warm.series == series.ID && warm.quality == quality && time.Now().Before(warm.expires) {
 		hp.episodes = warm.episodes
@@ -302,16 +449,23 @@ func (a *app) hgPrewarmFeed(f *hgFeedState) {
 	progress, _ := hgMergedProgress(h, series.ID)
 	go func() {
 		defer cancel()
+		start := time.Now()
 		eps, err := svc.ListEpisodes(ctx, series.ID)
+		listDur := hgTraceDur(start)
 		var ep hg.Episode
 		var pb hg.Playback
+		var resolveDur time.Duration
 		if err == nil && len(eps) > 0 {
 			ep = eps[hgResumeEpisodeIndex(eps, progress)]
+			resolveStart := time.Now()
 			pb, err = svc.ResolvePlayback(ctx, ep.ID)
+			resolveDur = hgTraceDur(resolveStart)
 		}
 		if err == nil {
 			err = ctx.Err()
 		}
+		hgTracef("stage=feed-warm series=%s episode=%s list=%s resolve=%s total=%s err=%v",
+			series.ID, ep.ID, listDur, resolveDur, hgTraceDur(start), err)
 		a.post(func() {
 			if a.hgActiveFeed() != f || f.warm != warm {
 				return

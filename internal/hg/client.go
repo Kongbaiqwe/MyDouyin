@@ -60,7 +60,7 @@ type clientRuntime struct {
 	remoteProfilePath string
 	// profiles is the local SDK's device store, so the playback fallback
 	// signs as the device the SDK registered, on disk or in memory.
-	profiles      sdk.ProfileStore
+	profiles       sdk.ProfileStore
 	sdk            *sdk.Client
 	remoteSDK      *sdk.Client
 	imgClient      *http.Client
@@ -152,6 +152,7 @@ func buildRuntime(cfg Config) (clientRuntime, error) {
 	} else {
 		transport = httptransport.New()
 	}
+	transport = wrapHGTransport(transport)
 
 	localSC, err := sdk.NewClient(sdk.Options{
 		Transport:     transport,
@@ -376,13 +377,17 @@ func guestCookieAllowed(value string) bool {
 }
 
 func (c *Client) Discover(ctx context.Context, channel, cursor string) (Page[Series], error) {
+	start := time.Now()
 	page, err := c.sdkClient().Discover(ctx, sdk.DiscoverOptions{
 		Channel: channel,
 		Cursor:  cursor,
 	})
 	if err != nil {
+		hgTracef("stage=discover channel=%s cursor=%s dur=%s err=%v", channel, cursor, hgTraceDur(start), err)
 		return Page[Series]{}, err
 	}
+	hgTracef("stage=discover channel=%s cursor=%s dur=%s items=%d has_more=%v next_cursor=%s",
+		channel, cursor, hgTraceDur(start), len(page.Items), page.HasMore, page.Cursor)
 	return mapSummaryPage(page), nil
 }
 
@@ -505,11 +510,15 @@ func (c *Client) GetSeriesBatch(ctx context.Context, seriesIDs []string) ([]Seri
 }
 
 func (c *Client) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, error) {
+	start := time.Now()
 	sc := c.sdkClient()
+	var out []Episode
+	defer func() {
+		hgTracef("stage=list-episodes series=%s dur=%s count=%d", seriesID, hgTraceDur(start), len(out))
+	}()
 	var (
 		cursor string
 		seen   = make(map[string]struct{})
-		out    []Episode
 	)
 	for pageNum := 0; pageNum < maxEpisodePages; pageNum++ {
 		page, err := sc.ListEpisodes(ctx, seriesID, sdk.EpisodeOptions{Cursor: cursor})
@@ -696,25 +705,33 @@ const maxLocalBudgetWithRemote = 10 * time.Second
 // own type. A known PUGC video goes to the fallback first and skips the
 // certain miss.
 func (c *Client) ResolvePlayback(ctx context.Context, episodeID string) (Playback, error) {
+	start := time.Now()
 	ct := c.contentType(episodeID)
+	hgTracef("stage=resolve-start episode=%s content_type=%d", episodeID, ct)
 	if ct == ContentTypePUGC {
 		if pb, err := c.resolveFallbackPlayback(ctx, episodeID, ct); err == nil {
+			hgTracef("stage=resolve-done episode=%s path=fallback-first dur=%s streams=%d", episodeID, hgTraceDur(start), len(pb.Streams))
 			return pb, nil
 		}
 		if ctx.Err() != nil {
+			hgTracef("stage=resolve-done episode=%s path=fallback-first dur=%s err=%v", episodeID, hgTraceDur(start), ctx.Err())
 			return Playback{}, ctx.Err()
 		}
 	}
 	pb, err := c.resolveSDKPlayback(ctx, episodeID)
 	if err == nil || !errors.Is(err, sdk.ErrContentUnavailable) || ct == ContentTypePUGC {
+		hgTracef("stage=resolve-done episode=%s path=sdk dur=%s streams=%d err=%v", episodeID, hgTraceDur(start), len(pb.Streams), err)
 		return pb, err
 	}
 	if fpb, ferr := c.resolveFallbackPlayback(ctx, episodeID, ct); ferr == nil {
+		hgTracef("stage=resolve-done episode=%s path=fallback-after-sdk dur=%s streams=%d", episodeID, hgTraceDur(start), len(fpb.Streams))
 		return fpb, nil
 	}
 	if ctx.Err() != nil {
+		hgTracef("stage=resolve-done episode=%s path=fallback-after-sdk dur=%s err=%v", episodeID, hgTraceDur(start), ctx.Err())
 		return Playback{}, ctx.Err()
 	}
+	hgTracef("stage=resolve-done episode=%s path=fallback-after-sdk dur=%s err=%v", episodeID, hgTraceDur(start), err)
 	return Playback{}, err
 }
 
@@ -731,16 +748,22 @@ func (c *Client) resolveSDKPlayback(ctx context.Context, episodeID string) (Play
 		}
 		localCtx, localCancel = context.WithTimeout(ctx, budget)
 	}
+	start := time.Now()
 	pb, err := resolvePlaybackWith(localCtx, localSC, episodeID)
+	localDur := hgTraceDur(start)
 	if localCancel != nil {
 		localCancel()
 	}
+	hgTracef("stage=resolve-sdk-local episode=%s dur=%s err=%v", episodeID, localDur, err)
 	if err != nil && remoteSC != nil && ctx.Err() == nil &&
 		(shouldFallbackToRemoteSigner(err) || errors.Is(err, context.DeadlineExceeded)) {
+		remoteStart := time.Now()
 		if rpb, rerr := resolvePlaybackWith(ctx, remoteSC, episodeID); rerr == nil {
 			pb, err = rpb, nil
+			hgTracef("stage=resolve-sdk-remote episode=%s dur=%s ok=true", episodeID, hgTraceDur(remoteStart))
 		} else {
 			err = rerr
+			hgTracef("stage=resolve-sdk-remote episode=%s dur=%s err=%v", episodeID, hgTraceDur(remoteStart), rerr)
 		}
 	}
 	if err != nil {

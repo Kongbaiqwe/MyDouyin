@@ -44,6 +44,7 @@ func (c *Client) resolveFallbackPlayback(ctx context.Context, episodeID string, 
 	}
 	var lastErr error
 	for _, key := range keys {
+		start := time.Now()
 		raw, err := c.fallbackPost(ctx, pathPlaybackV5, map[string]any{
 			"biz_param": map[string]any{
 				"detail_page_version": 0, "device_level": 1, "disable_digg_stat": false,
@@ -58,14 +59,17 @@ func (c *Client) resolveFallbackPlayback(ctx context.Context, episodeID string, 
 			if pb, err = parseFallbackPlayback(raw, key, episodeID); err == nil {
 				ct, _ := strconv.Atoi(key)
 				c.noteContentType(episodeID, ct)
+				hgTracef("stage=fallback-v5 episode=%s content_type=%s dur=%s streams=%d", episodeID, key, hgTraceDur(start), len(pb.Streams))
 				return pb, nil
 			}
 		}
+		hgTracef("stage=fallback-v5 episode=%s content_type=%s dur=%s err=%v", episodeID, key, hgTraceDur(start), err)
 		if ctx.Err() != nil {
 			return Playback{}, ctx.Err()
 		}
 		lastErr = err
 	}
+	start := time.Now()
 	raw, err := c.fallbackPost(ctx, pathPlaybackLegacy, map[string]any{
 		"video_id": episodeID,
 		"biz_param": map[string]any{
@@ -77,9 +81,11 @@ func (c *Client) resolveFallbackPlayback(ctx context.Context, episodeID string, 
 	if err == nil {
 		var pb Playback
 		if pb, err = parseFallbackPlayback(raw, "", episodeID); err == nil {
+			hgTracef("stage=fallback-legacy episode=%s dur=%s streams=%d", episodeID, hgTraceDur(start), len(pb.Streams))
 			return pb, nil
 		}
 	}
+	hgTracef("stage=fallback-legacy episode=%s dur=%s err=%v", episodeID, hgTraceDur(start), err)
 	if ctx.Err() != nil {
 		return Playback{}, ctx.Err()
 	}

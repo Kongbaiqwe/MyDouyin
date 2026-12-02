@@ -114,6 +114,10 @@ func (a *app) hgCheckAuth() {
 	if h == nil || h.auth.checked {
 		return
 	}
+	start := time.Now()
+	defer func() {
+		hgTracef("stage=auth-check dur=%s", hgTraceDur(start))
+	}()
 	api := a.hgAccount()
 	if api == nil {
 		return
