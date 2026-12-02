@@ -216,6 +216,55 @@ func newHGPlayerTestEnv(t *testing.T, svc *playerStubHGService, dur time.Duratio
 	return a, newTester(a), &opened, &mu
 }
 
+func TestHGStagePublicCounts(t *testing.T) {
+	hist, err := hg.NewHistoryStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{hg: &hgApp{hist: hist}}
+	hp := &hgPlayer{
+		series: hg.Series{ID: "first"},
+		episodes: []hg.Episode{
+			{ID: "ep1", LikeCount: 12000, SeriesFavoriteCount: 3456},
+			{ID: "ep2", SeriesFavoriteCount: 3456},
+		},
+		epComments: newHGCommentFeed("first", "ep1"),
+	}
+	hp.epComments.total = 1522
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Grow(1).Children(func() { a.hgStageActions(c, a.hg, hp, 600) })
+	}, 800, 600)
+	expect := func(want []string, absent ...string) {
+		t.Helper()
+		tt.Frame()
+		texts := tt.Texts()
+		for _, text := range want {
+			if !slices.Contains(texts, text) {
+				t.Errorf("missing %q in right bar: %q", text, texts)
+			}
+		}
+		for _, text := range absent {
+			if slices.Contains(texts, text) {
+				t.Errorf("unexpected %q in right bar: %q", text, texts)
+			}
+		}
+	}
+	expect([]string{"1.2万", "1522", "3456"}, "0")
+	if err := tt.Click("收藏"); err != nil || !hist.IsFavorited("first") {
+		t.Fatalf("favorite with count: err=%v, favorited=%v", err, hist.IsFavorited("first"))
+	}
+	expect([]string{"3456", "取消收藏"}, "3457")
+	if err := tt.Click("取消收藏"); err != nil || hist.IsFavorited("first") {
+		t.Fatalf("cancel favorite with count: err=%v, favorited=%v", err, hist.IsFavorited("first"))
+	}
+
+	hp.epIdx = 1
+	expect([]string{"点赞", "评论", "3456"}, "0", "1.2万", "1522")
+	hp.series = hg.Series{ID: "second"}
+	hp.episodes = nil
+	expect([]string{"点赞", "评论", "收藏"}, "0", "3456")
+}
+
 func TestHGPlayerEncryptedStreamDecryptKeyAndStart(t *testing.T) {
 	const keyHex = "00112233445566778899aabbccddeeff"
 	wantKey, err := hex.DecodeString(keyHex)

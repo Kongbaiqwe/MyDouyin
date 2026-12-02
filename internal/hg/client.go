@@ -155,7 +155,7 @@ func buildRuntime(cfg Config) (clientRuntime, error) {
 	transport = wrapHGTransport(transport)
 
 	localSC, err := sdk.NewClient(sdk.Options{
-		Transport:     transport,
+		Transport:     episodeDetailTransport{Transport: transport},
 		ProfileStore:  localStore,
 		RetryAttempts: 2,
 	})
@@ -521,7 +521,9 @@ func (c *Client) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, 
 		seen   = make(map[string]struct{})
 	)
 	for pageNum := 0; pageNum < maxEpisodePages; pageNum++ {
-		page, err := sc.ListEpisodes(ctx, seriesID, sdk.EpisodeOptions{Cursor: cursor})
+		counts := episodeListCounts{seriesID: seriesID}
+		listCtx := context.WithValue(ctx, episodeListCountsKey{}, &counts)
+		page, err := sc.ListEpisodes(listCtx, seriesID, sdk.EpisodeOptions{Cursor: cursor})
 		if err != nil {
 			// openhongguo treats an empty episode list as ErrAnonymousLimited;
 			// confirm via GetSeries whether the series legitimately has 0 episodes
@@ -554,12 +556,14 @@ func (c *Client) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, 
 			ct := cmp.Or(int(ep.ContentType), c.contentType(seriesID))
 			c.noteContentType(ep.ID, ct)
 			out = append(out, Episode{
-				ID:          ep.ID,
-				Index:       idx,
-				Title:       title,
-				Duration:    ep.Duration,
-				CoverURL:    ep.CoverURL,
-				ContentType: ct,
+				ID:                  ep.ID,
+				Index:               idx,
+				Title:               title,
+				Duration:            ep.Duration,
+				CoverURL:            ep.CoverURL,
+				ContentType:         ct,
+				LikeCount:           max(0, ep.DiggCount),
+				SeriesFavoriteCount: counts.favorites,
 			})
 		}
 		if !page.HasMore || page.Cursor == "" || page.Cursor == cursor {

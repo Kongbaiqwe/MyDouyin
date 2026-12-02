@@ -121,6 +121,10 @@ type Episode struct {
 	Duration    time.Duration
 	CoverURL    string
 	ContentType int
+	LikeCount   int64
+	// SeriesFavoriteCount is shared by the episodes from the same detail
+	// response. It is unrelated to whether the current account favorited it.
+	SeriesFavoriteCount int64
 }
 
 type Stream struct {

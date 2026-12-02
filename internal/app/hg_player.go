@@ -2026,16 +2026,24 @@ func (a *app) hgStageActions(c *ui.Context, h *hgApp, hp *hgPlayer, height float
 			})
 			return button.Clicked()
 		}
-		action("like", "点赞（当前红果接口不可用）", "点赞", iconHeart, vid.muted, false)
+		ep, hasEpisode := hp.currentEpisode()
+		countText := func(label string, total int64) string {
+			if total > 0 {
+				return count(int(total))
+			}
+			return label
+		}
+		action("like", "点赞（当前红果接口不可用）", countText("点赞", ep.LikeCount), iconHeart, vid.muted, false)
 		commentText := "评论"
-		if ep, ok := hp.currentEpisode(); ok && hp.epComments != nil && hp.epComments.episodeID == ep.ID && hp.epComments.total > 0 {
-			commentText = count(int(hp.epComments.total))
+		if hasEpisode && hp.epComments != nil && hp.epComments.episodeID == ep.ID {
+			commentText = countText(commentText, hp.epComments.total)
 		}
 		if action("comments", "评论", commentText, iconComment, onOff(hp.drawerOpen && hp.drawerTab == hgDrawerTabComments, vid.accent, white), len(hp.episodes) > 0) {
 			a.hgToggleComments(hp)
 		}
 		fav := hgIsFavorited(h, hp.series.ID)
-		if action("favorite", onOff(fav, "取消收藏", "收藏"), onOff(fav, "已收藏", "收藏"), onOff(fav, iconStar, iconStarOutline), onOff(fav, vid.accent, white), h.hist != nil) {
+		favoriteText := countText(onOff(fav, "已收藏", "收藏"), ep.SeriesFavoriteCount)
+		if action("favorite", onOff(fav, "取消收藏", "收藏"), favoriteText, onOff(fav, iconStar, iconStarOutline), onOff(fav, vid.accent, white), h.hist != nil) {
 			a.hgToggleFavorite(hp.series)
 		}
 		if action("share", "分享", "分享", iconShare, white, true) {
