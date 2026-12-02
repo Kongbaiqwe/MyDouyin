@@ -73,10 +73,8 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.syncMinSize(c)
 	var p *page
-	var livePreview bool
 	if a.isShortVideo() {
 		p = a.cur()
-		livePreview = p.plays() && p.idx < len(p.list) && a.isLivePreview(p, p.list[p.idx])
 		a.syncLiveRoom(p)
 	}
 	giftOpen := a.isShortVideo() && a.liveChat != nil && a.liveChat.gifts.open
@@ -138,7 +136,7 @@ func (a *app) view(c *ui.Context) {
 		onArrow(c, ui.KeyUp, true, func() { a.biliStepPart(-1) })
 	}
 	c.OnShortcut(0, ui.KeyEscape, a.escape)
-	a.playerKeys(c, modalOpen || textFocused || livePreview)
+	a.playerKeys(c, modalOpen || textFocused)
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
 		if !c.ShortcutRepeated() {
 			a.toggleAlwaysOnTop()
@@ -147,7 +145,7 @@ func (a *app) view(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.pickSeeThrough(a.seeThrough - 0.1) })
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.pickSeeThrough(a.seeThrough + 0.1) })
 	root := ui.Box(c).Fill()
-	if a.isShortVideo() && !livePreview && !giftOpen && !a.picViewer.open && !liveInputFocused && !commentInputFocused && !c.Focused(a.searchBox) && !c.Focused(a.shareBox) && !c.Focused(a.dmBox) {
+	if a.isShortVideo() && !giftOpen && !a.picViewer.open && !liveInputFocused && !commentInputFocused && !c.Focused(a.searchBox) && !c.Focused(a.shareBox) && !c.Focused(a.dmBox) {
 		// Space pauses wherever the focus is, as in MySpotify: on the box
 		// around everything it comes before a button the pointer focused,
 		// which would take it as a click; on the window, as nothing has
@@ -1004,10 +1002,6 @@ func (a *app) stage(c *ui.Context, p *page) {
 		return true
 	})
 	box.Children(func() {
-		if p.idx < len(p.list) && a.isLivePreview(p, p.list[p.idx]) {
-			a.livePreview(c, p, p.list[p.idx])
-			return
-		}
 		picture := ui.Box(c.Key("picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
 			switch {
 			case ev.Kind == ui.InputPointerDown && ev.Button == 0:
@@ -1035,6 +1029,11 @@ func (a *app) stage(c *ui.Context, p *page) {
 			return
 		}
 		s := p.list[p.idx]
+		preview := a.isLivePreview(p, s)
+		poster := s.v.Poster
+		if preview && poster == "" {
+			poster = s.v.Cover
+		}
 		bounds := box.Bounds()
 		now := c.Now()
 		px, py, over := box.PointerPosition()
@@ -1082,10 +1081,10 @@ func (a *app) stage(c *ui.Context, p *page) {
 					a.mainVideo.video(c, s.vp, false, ui.Element{}, 12).Fill().Fit(ui.Contain)
 				}
 				if !videoPictureReady(s.vp) {
-					a.playbackCover(c, a.img.get(s.v.Poster), ui.Contain)
+					a.playbackCover(c, a.img.get(poster), ui.Contain)
 				}
 			}
-			a.slideIn(c, s, s.v.Poster, a.img, bounds.H)
+			a.slideIn(c, s, poster, a.img, bounds.H)
 			if a.paused && s.vp != nil {
 				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() {
 					ui.Icon(c, iconPlay).Size(60, 60).TextColor(white).Opacity(0.85)
@@ -1166,6 +1165,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 		}
 		a.controls(c, s, at, bounds.W, alpha, wantControls)
 		a.boostBadge(c)
+		if preview {
+			a.livePreview(c, p, s) // the stream plays here; only the entry to the room is added
+		}
 	})
 }
 

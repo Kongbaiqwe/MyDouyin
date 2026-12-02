@@ -11,7 +11,12 @@ import (
 	"douyin/internal/dy"
 )
 
-func TestDouyinLivePreviewEnterAndReturnToFeed(t *testing.T) {
+// A live room scrolled onto in a mixed feed plays on the stage at once:
+// refreshed when stale, streamed with the app's sound, and alone — no room
+// chat, danmaku or gifts are connected until 进入直播间, which opens the
+// room's own page; 返回 comes back to the same feed position and releases
+// the room's player and interaction.
+func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 	feed := stub("推荐", 3)
 	first, preview, next := feed.list[0], feed.list[1], feed.list[2]
 	first.v = testNormalVideo("before", "前一条短视频")
@@ -19,6 +24,7 @@ func TestDouyinLivePreviewEnterAndReturnToFeed(t *testing.T) {
 	preview.v = testLiveVideo("11", "测试主播")
 	preview.v.Live.WebRID = "111"
 	preview.v.Cover = "https://images.test/live-cover.png"
+	preview.v.Poster = "https://images.test/live-cover.png"
 	preview.loading = false
 	ready(t, first)
 
@@ -50,42 +56,72 @@ func TestDouyinLivePreviewEnterAndReturnToFeed(t *testing.T) {
 	if !first.vp.Playing() || !tt.HasText(first.v.Desc) {
 		t.Fatal("the short video before the live item did not play")
 	}
-	assertPreview := func(wantCalls int32) {
-		t.Helper()
-		if a.cur() != feed || feed.idx != 1 || preview.loading || preview.vp != nil || a.liveChat != nil || refreshes.Load() != wantCalls || streams.Load() != wantCalls {
-			t.Fatalf("preview started room work or lost the feed position: idx=%d loading=%v fetches=%d streams=%d", feed.idx, preview.loading, refreshes.Load(), streams.Load())
-		}
-		if !tt.HasText(preview.v.Desc) || !tt.HasText("直播预览 · 128 人在看") || !tt.HasText("进入直播间") {
-			t.Fatalf("preview metadata or entry missing: %v", tt.Texts())
-		}
-		for _, text := range []string{"直播互动", "送礼", "暂停"} {
-			if _, ok := tt.Find(text); ok {
-				t.Fatalf("preview showed a room control: %q", text)
-			}
+
+	// The preview plays the stream and refreshes the stale room once.
+	a.lastNav = time.Time{}
+	tt.Key(0, ui.KeyDown)
+	waitPosted(t, a, func() bool { return preview.vp != nil && !preview.loading })
+	tt.Frame()
+	if a.cur() != feed || feed.idx != 1 || !preview.vp.Playing() || refreshes.Load() != 1 || streams.Load() != 1 {
+		t.Fatalf("preview did not stream in place: idx=%d playing=%v fetches=%d streams=%d",
+			feed.idx, preview.vp.Playing(), refreshes.Load(), streams.Load())
+	}
+	if a.liveChat != nil {
+		t.Fatal("preview connected the room's interaction session")
+	}
+	for _, text := range []string{preview.v.Desc, "直播预览 · 256 人在看", "进入直播间", "直播中 · 256 人在看"} {
+		if !tt.HasText(text) {
+			t.Fatalf("preview missing %q: %v", text, tt.Texts())
 		}
 	}
-	tt.Key(0, ui.KeyDown)
-	assertPreview(0)
-	waitPosted(t, a, func() bool {
-		pic := a.img.m[preview.v.Cover]
-		return pic != nil && pic.bmp != nil
-	})
-	tt.ClickAt(650, 300)
-	tt.Key(0, ui.KeySpace)
-	assertPreview(0)
-	if a.paused || a.muted || a.volume != 0.65 {
-		t.Fatal("preview changed the playback or audio preferences")
+	for _, text := range []string{"直播互动", "送礼", "弹幕"} {
+		if _, ok := tt.Find(text); ok {
+			t.Fatalf("preview showed a room control: %q", text)
+		}
+	}
+	if a.muted || a.volume != 0.65 || a.paused {
+		t.Fatalf("preview changed the playback preferences: muted=%v volume=%v paused=%v", a.muted, a.volume, a.paused)
 	}
 
+	// It pauses and resumes as any short video on the way: space, or a click.
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	if !a.paused || preview.vp.Playing() {
+		t.Fatal("space did not pause the preview")
+	}
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	if a.paused || !preview.vp.Playing() {
+		t.Fatal("space did not resume the preview")
+	}
+	tt.ClickAt(650, 300)
+	tt.Frame()
+	if !a.paused || preview.vp.Playing() {
+		t.Fatal("a click on the picture did not pause the preview")
+	}
+	tt.ClickAt(650, 300)
+	tt.Frame()
+
+	// Stepping away releases its stream; stepping back streams again without
+	// asking the room twice inside the freshness window.
 	a.lastNav = time.Time{}
 	ready(t, next)
-	tt.Scroll(650, 300, 0, 6)
-	if feed.idx != 2 || !next.vp.Playing() || !tt.HasText(next.v.Desc) {
-		t.Fatal("wheel on the preview did not advance to the next playing video")
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if feed.idx != 2 || !next.vp.Playing() || preview.vp != nil {
+		t.Fatal("stepping past the preview did not release it and play the next video")
 	}
 	a.lastNav = time.Time{}
 	tt.Key(0, ui.KeyUp)
-	assertPreview(0)
+	waitPosted(t, a, func() bool { return preview.vp != nil && !preview.loading })
+	tt.Frame()
+	if feed.idx != 1 || !preview.vp.Playing() || refreshes.Load() != 1 || streams.Load() != 2 {
+		t.Fatalf("the preview did not come back: playing=%v fetches=%d streams=%d",
+			preview.vp.Playing(), refreshes.Load(), streams.Load())
+	}
+
+	// 进入直播间 opens an independent room page: the copy is refreshed and
+	// streamed again, while the feed preview has let go of its player.
 	if err := tt.Click("进入直播间"); err != nil {
 		t.Fatal(err)
 	}
@@ -94,9 +130,12 @@ func TestDouyinLivePreviewEnterAndReturnToFeed(t *testing.T) {
 		t.Fatal("entry did not open a page for just the selected room")
 	}
 	s := p.list[0]
-	waitPosted(t, a, func() bool { return s.vp != nil })
-	if refreshes.Load() != 1 || streams.Load() != 1 || !s.vp.Playing() || s.v.Live == preview.v.Live || s.v.Live.Viewers != "256" {
-		t.Fatal("explicit entry did not refresh and play the selected room independently of the preview")
+	waitPosted(t, a, func() bool { return s.vp != nil && !s.loading })
+	tt.Frame()
+	if refreshes.Load() != 2 || streams.Load() != 3 || !s.vp.Playing() ||
+		s.v.Live == preview.v.Live || s.v.Live.Viewers != "256" || preview.vp != nil {
+		t.Fatalf("room entry did not refresh and play independently: playing=%v fetches=%d streams=%d viewers=%s",
+			s.vp.Playing(), refreshes.Load(), streams.Load(), s.v.Live.Viewers)
 	}
 
 	// The tester has no native window. Supply an active room interaction view
@@ -110,29 +149,64 @@ func TestDouyinLivePreviewEnterAndReturnToFeed(t *testing.T) {
 	if err := tt.Click("返回"); err != nil {
 		t.Fatal(err)
 	}
-	assertPreview(1)
-	if s.vp != nil || !cancelled {
+	waitPosted(t, a, func() bool { return preview.vp != nil && !preview.loading })
+	tt.Frame()
+	if a.cur() != feed || feed.idx != 1 || !preview.vp.Playing() || refreshes.Load() != 2 || streams.Load() != 4 {
+		t.Fatalf("back did not restore the preview: idx=%d playing=%v fetches=%d streams=%d",
+			feed.idx, preview.vp.Playing(), refreshes.Load(), streams.Load())
+	}
+	if s.vp != nil || !cancelled || a.liveChat != nil {
 		t.Fatal("leaving the room did not release playback and cancel interactions")
 	}
 }
 
-func TestDouyinLivePreviewFeaturedCardDoesNotStartStream(t *testing.T) {
+// 精选's featured card is a grid cover until pressed; as the first card of
+// the page it plays its live stream silent, as it did before the preview,
+// and pressing it opens the same streaming preview with its entry.
+func TestDouyinLivePreviewFeaturedCardStreamsSilently(t *testing.T) {
 	p := stub("精选", 3)
 	p.grid = true
 	s := p.list[0]
 	s.v = testLiveVideo("51", "精选主播")
 	s.loading = false
-	a := withRoots(&app{pages: []*page{p}})
+
+	var refreshes, streams atomic.Int32
+	a := withRoots(&app{
+		pages: []*page{p}, posted: make(chan func(), 16),
+		fetchLiveRoom: func(_ context.Context, rid string) (dy.Video, error) {
+			refreshes.Add(1)
+			return dy.Video{Live: &dy.Live{RoomID: "51", WebRID: rid, Viewers: "256", HLS: "https://streams.test/room.m3u8"}}, nil
+		},
+		openLive: func(context.Context, string, bool) (players, error) {
+			streams.Add(1)
+			vp, err := ui.NewVideoPlayer(still{})
+			return players{vp: vp}, err
+		},
+	})
 	a.picks = p
+	a.img = newImages(func(string) ([]byte, error) { return samplePNG(t, 32, 24), nil }, a.post)
+	t.Cleanup(func() {
+		for _, x := range p.list {
+			a.release(x)
+		}
+		a.closeLiveRoom()
+	})
 	a.fill()
+	waitPosted(t, a, func() bool { return s.vp != nil && !s.loading })
 	tt := newTester(a)
-	if s.loadGen != 0 || s.loading || !tt.HasText(s.v.Desc) || !tt.HasText("128 人在看") {
-		t.Fatalf("featured live card loaded a player or hid metadata: %v", tt.Texts())
+	tt.Frame()
+	if !s.vp.Playing() || refreshes.Load() != 1 || streams.Load() != 1 || !tt.HasText("256 人在看") {
+		t.Fatalf("featured live card did not play its stream: playing=%v fetches=%d streams=%d: %v",
+			s.vp.Playing(), refreshes.Load(), streams.Load(), tt.Texts())
 	}
 	if err := tt.Click(s.v.Desc); err != nil {
 		t.Fatal(err)
 	}
-	if !p.playing || a.cur() != p || s.loadGen != 0 || s.loading || !tt.HasText("进入直播间") {
-		t.Fatal("featured live card did not open a static preview")
+	tt.Frame()
+	if !p.playing || a.cur() != p || !s.vp.Playing() || refreshes.Load() != 1 || streams.Load() != 1 {
+		t.Fatal("featured live card did not open its preview")
+	}
+	if !tt.HasText("进入直播间") || !tt.HasText("直播预览 · 256 人在看") {
+		t.Fatalf("preview entry missing: %v", tt.Texts())
 	}
 }

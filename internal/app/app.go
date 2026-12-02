@@ -2058,7 +2058,7 @@ func (a *app) fill() {
 			return
 		}
 		for i, s := range p.list {
-			if i == 0 && p == a.picks && !a.isLivePreview(p, s) {
+			if i == 0 && p == a.picks {
 				a.prepare(s)
 			} else if s != a.held {
 				a.release(s)
@@ -2080,9 +2080,7 @@ func (a *app) fill() {
 		if a.held == s {
 			a.held = nil
 		}
-		if !a.isLivePreview(p, s) {
-			a.prepare(s)
-		}
+		a.prepare(s)
 	}
 	if len(p.list)-p.idx <= ahead+2 {
 		a.more(p)
