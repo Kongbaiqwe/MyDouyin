@@ -905,3 +905,109 @@ func tsPIDPayload(t *testing.T, ts []byte, pid uint16) []byte {
 	}
 	return out
 }
+
+// The HLS CODECS of a track declared by a bare name comes from its init
+// segment for Dolby Vision, AV1, (E-)AC-3 and FLAC as for AVC, HEVC and AAC.
+func TestDASHCodecStringsFromInit(t *testing.T) {
+	visual := func(typ string, kids ...[]byte) []byte {
+		body := make([]byte, 78)
+		binary.BigEndian.PutUint16(body[6:8], 1)
+		for _, k := range kids {
+			body = append(body, k...)
+		}
+		return dashBox(typ, body)
+	}
+	audio := func(typ string, kids ...[]byte) []byte {
+		body := make([]byte, 28)
+		binary.BigEndian.PutUint16(body[6:8], 1)
+		binary.BigEndian.PutUint16(body[16:18], 2)
+		binary.BigEndian.PutUint32(body[24:28], 48000<<16)
+		for _, k := range kids {
+			body = append(body, k...)
+		}
+		return dashBox(typ, body)
+	}
+	dovi := func(typ string, profile, level byte) []byte {
+		c := make([]byte, 24)
+		c[0] = 1
+		c[2] = profile<<1 | level>>5
+		c[3] = level<<3 | 0x5 // rpu and bl present
+		return dashBox(typ, c)
+	}
+	av1C := func(profile, level byte, high bool, bits int) []byte {
+		c := []byte{0x81, profile<<5 | level, 0x0c} // 4:2:0
+		if high {
+			c[2] |= 0x80
+		}
+		if bits > 8 {
+			c[2] |= 0x40
+		}
+		if bits == 12 {
+			c[2] |= 0x20
+		}
+		return dashBox("av1C", append(c, 0))
+	}
+	hvcC := synthHVC1Entry("hvc1", nil)[86:] // the entry's hvcC box
+	for _, c := range []struct {
+		declared string
+		entry    []byte
+		want     string
+	}{
+		{"dvh1", visual("dvh1", hvcC, dovi("dvcC", 5, 6)), "dvh1.05.06"},
+		{"dvhe", visual("dvhe", hvcC, dovi("dvvC", 8, 10)), "dvhe.08.10"},
+		{"av01", visual("av01", av1C(0, 8, false, 8)), "av01.0.08M.08"},
+		{"av01", visual("av01", av1C(0, 13, true, 10)), "av01.0.13H.10"},
+		{"av01", visual("av01", av1C(2, 9, false, 12)), "av01.2.09M.12"},
+		{"ec-3", audio("ec-3", dashBox("dec3", []byte{0, 0, 0, 0, 0})), "ec-3"},
+		{"ac-3", audio("ac-3", dashBox("dac3", []byte{0, 0, 0})), "ac-3"},
+		{"", audio("fLaC", dashFullBox("dfLa", 0, 0, make([]byte, 38))), "fLaC"},
+		{"bytevc1", synthHVC1Entry("hvc1", nil), "hvc1.1.6.L120.90"},
+	} {
+		init := makeSynthInit(1, 1024, 48000, 0, c.entry)
+		if got := hlsCodec(c.declared, init); got != c.want {
+			t.Errorf("%s: CODECS %q, want %q", c.entry[4:8], got, c.want)
+		}
+	}
+}
+
+// The MPEG-TS bridge refuses, when the stream opens and by name, an audio
+// track it cannot frame, rather than playing the video silent.
+func TestDASHTSBridgeRefusesUncarriedAudio(t *testing.T) {
+	vFile, _, vInitR, vIdxR, _, _ := buildSynthDASHFiles()
+	audioFile := func(entry []byte) []byte {
+		init := makeSynthInit(2, 1024, 48000, 0, entry)
+		seg := makeSynthFragment(2, 0, []synthSample{{dur: 48000, data: []byte{1, 2, 3}}, {dur: 48000, data: []byte{4, 5, 6}}})
+		sidx := makeSynthSIDX(1, 48000, 0, 0, []struct{ size, dur uint32 }{{size: uint32(len(seg)), dur: 96000}})
+		return append(append(init, sidx...), seg...)
+	}
+	eac3 := make([]byte, 28)
+	binary.BigEndian.PutUint16(eac3[6:8], 1)
+	binary.BigEndian.PutUint16(eac3[16:18], 2)
+	binary.BigEndian.PutUint32(eac3[24:28], 48000<<16)
+	eac3Entry := dashBox("ec-3", append(eac3, dashBox("dec3", []byte{0, 0, 0, 0, 0})...))
+	// AAC-LD (object type 23), 48 kHz stereo: ADTS has no profile for it.
+	ld := synthMP4AEntry("mp4a", 48000, nil)
+	ld[bytes.Index(ld, []byte{0x05, 0x02, 0x11, 0x90})+2] = 0xB9
+	for _, c := range []struct {
+		entry []byte
+		want  string
+	}{
+		{eac3Entry, "E-AC-3"},
+		{ld, "object type 23"},
+	} {
+		cdn := newDASHTestCDN(t, map[string][]byte{"/v.m4s": vFile, "/a.m4s": audioFile(c.entry)})
+		proxy := &streamProxy{routes: map[string]*proxyRoute{}, client: cdn.Client()}
+		_, release, err := proxy.registerOptions(context.Background(), "", StreamOptions{Client: cdn.Client(), DASH: &DASHSource{
+			Video:       DASHTrack{URLs: []string{cdn.URL + "/v.m4s"}, InitRange: vInitR, IndexRange: vIdxR, Codecs: "avc1.64001f"},
+			Audio:       &DASHTrack{URLs: []string{cdn.URL + "/a.m4s"}},
+			ForceMPEGTS: true,
+		}}, true)
+		if err == nil {
+			release()
+			t.Fatalf("%s audio: the TS bridge opened", c.want)
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s audio: error %q does not name it", c.want, err)
+		}
+	}
+}

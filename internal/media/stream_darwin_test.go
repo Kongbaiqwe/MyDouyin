@@ -131,7 +131,7 @@ func TestPreloadedAssetOpensWithoutPixelOutput(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("preload did not start before opening the player")
 	}
-	live, err := warm.Open()
+	live, err := warm.OpenContext(t.Context(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestDiscardedPreloadCancelsRequest(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("discarded preload left an active request")
 	}
-	if live, err := warm.Open(); err == nil || live != nil {
+	if live, err := warm.OpenContext(t.Context(), true); err == nil || live != nil {
 		t.Fatal("discarded preload could still open a player")
 	}
 }

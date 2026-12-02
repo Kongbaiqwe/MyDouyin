@@ -207,6 +207,167 @@ func (a *app) startTikTokLogin() {
 	}()
 }
 
+// withTikTokProfile fills in me, as TikTok's passport has it, from its
+// profile: name, picture, signature and counts. By handle, so a failed
+// /api/user/detail/ can fall back to the profile page.
+func withTikTokProfile(tt *tiktok.Client, me dy.User) (dy.User, error) {
+	key := me.Handle
+	if key == "" {
+		key = me.ID
+	}
+	if key == "" {
+		return me, nil
+	}
+	full, err := tt.Profile(key)
+	if err != nil {
+		return me, err
+	}
+	if full.Name != "" {
+		me.Name = full.Name
+	}
+	if full.Avatar != "" {
+		me.Avatar = full.Avatar
+	}
+	if full.Handle != "" {
+		me.Handle = full.Handle
+	}
+	me.Signature = full.Signature
+	me.Following = full.Following
+	me.Followers = full.Followers
+	me.Liked = full.Liked
+	return me, nil
+}
+
+// allUsers reads every page of next, and what it got before an error.
+func allUsers(next dy.Pager[dy.User]) ([]dy.User, error) {
+	var us []dy.User
+	for {
+		batch, err := next()
+		if err != nil || len(batch) == 0 {
+			return us, err
+		}
+		us = append(us, batch...)
+	}
+}
+
+// setFollows keeps us as the accounts a platform's account follows, atop its
+// 关注. A failed load says why, unless it got some, or there are some from before.
+func (a *app) setFollows(tiktok bool, us []dy.User, err error) {
+	list, msg := &a.follows, &a.followMsg
+	if tiktok {
+		list, msg = &a.ttFollows, &a.ttFollowMsg
+	}
+	switch {
+	case err == nil || len(us) > 0:
+		*list, *msg = us, ""
+	case len(*list) == 0:
+		*msg = "关注列表没载入：" + err.Error()
+	}
+}
+
+// accountCooldown is how long an account's counts, or the accounts it
+// follows, once asked for, are taken as current: the card opened or 关注
+// entered again within it asks for nothing.
+const accountCooldown = 30 * time.Second
+
+// syncGate lets one fetch of a thing run at a time, and none within
+// accountCooldown of the last one's start. Only the UI goroutine touches it.
+type syncGate struct {
+	busy bool
+	at   time.Time
+}
+
+func (g *syncGate) start() bool {
+	if g.busy || time.Since(g.at) < accountCooldown {
+		return false
+	}
+	g.busy, g.at = true, time.Now()
+	return true
+}
+
+// accountSync is a platform's gates: for its account's counts, and for the
+// accounts it follows.
+type accountSync struct{ me, follows syncGate }
+
+func (a *app) accountSync() *accountSync {
+	if a.isTikTok() {
+		return &a.ttSync
+	}
+	return &a.dySync
+}
+
+// refreshMe fetches the live platform's account anew, as its card opens or
+// 关注 is entered, so a follow made on the phone or the web shows without a
+// restart. 我的's tabs stay as they were.
+func (a *app) refreshMe() {
+	var fetch func() (dy.User, error)
+	switch tt := a.tt; {
+	case a.isTikTok() && tt != nil:
+		fetch = func() (dy.User, error) {
+			me, err := tt.Self()
+			if err != nil {
+				return me, err
+			}
+			return withTikTokProfile(tt, me)
+		}
+	case !a.isTikTok() && a.c != nil:
+		fetch = a.c.Self
+	}
+	g := &a.accountSync().me
+	if fetch == nil || a.me.ID == "" || !g.start() {
+		return
+	}
+	tiktok := a.isTikTok()
+	go func() {
+		me, err := fetch()
+		a.post(func() {
+			g.busy = false
+			if err != nil {
+				return
+			}
+			// Wherever the platform's state is now: live, or put aside.
+			cur := &a.me
+			if a.isTikTok() != tiktok {
+				snap := a.dySnap
+				if tiktok {
+					snap = a.ttSnap
+				}
+				if snap == nil {
+					return
+				}
+				cur = &snap.me
+			}
+			if cur.ID == me.ID {
+				*cur = me
+			}
+		})
+	}()
+}
+
+// refreshFollows fetches the accounts the live platform's account follows
+// anew, for the top of 关注.
+func (a *app) refreshFollows() {
+	var next dy.Pager[dy.User]
+	switch {
+	case a.isTikTok() && a.tt != nil:
+		next = a.tt.Following()
+	case !a.isTikTok() && a.c != nil && a.me.ID != "":
+		next = a.c.Following(a.me.ID)
+	}
+	g := &a.accountSync().follows
+	if next == nil || !a.signedIn || !g.start() {
+		return
+	}
+	tiktok := a.isTikTok()
+	go func() {
+		us, err := allUsers(next)
+		a.post(func() {
+			g.busy = false
+			a.setFollows(tiktok, us, err)
+		})
+	}()
+}
+
 // loadTikTokAccount fetches the signed-in TikTok account profile and populates
 // the TikTok "我的" tabs (作品, 喜欢, 收藏).
 func (a *app) loadTikTokAccount() {
@@ -256,47 +417,34 @@ func (a *app) loadTikTokAccount() {
 			me.Liked = full.Liked
 		}
 		a.post(func() {
-			mine := a.buildTikTokMine(me)
+			// 我的's tabs are built once per account: a reload keeps them as
+			// they were scrolled.
 			if a.isTikTok() {
 				if perr != nil {
 					a.toast = "TikTok 公开资料暂不可用：" + perr.Error()
 				}
-				a.signedIn = true
-				a.me = me
-				if mine != nil {
-					a.mine = mine
-					if a.mineTab == "" || a.mine[a.mineTab] == nil {
-						a.mineTab = "作品"
+				if a.mine == nil || a.me.ID != me.ID {
+					if mine := a.buildTikTokMine(me); mine != nil {
+						a.mine, a.mineTab = mine, "作品"
 					}
 				}
+				a.signedIn = true
+				a.me = me
 			} else if a.ttSnap != nil {
+				if a.ttSnap.mine == nil || a.ttSnap.me.ID != me.ID {
+					if mine := a.buildTikTokMine(me); mine != nil {
+						a.ttSnap.mine, a.ttSnap.mineTab = mine, "作品"
+					}
+				}
 				a.ttSnap.signedIn = true
 				a.ttSnap.me = me
-				if mine != nil {
-					a.ttSnap.mine = mine
-					a.ttSnap.mineTab = "作品"
-				}
 			}
 		})
 
 		// The accounts followed, atop 关注 as on Douyin (#19); after the
 		// profile, so a long list does not hold it up.
-		var us []dy.User
-		var ferr error
-		next := tt.Following()
-		for {
-			var batch []dy.User
-			if batch, ferr = next(); ferr != nil || len(batch) == 0 {
-				break
-			}
-			us = append(us, batch...)
-		}
-		a.post(func() {
-			a.ttFollows, a.ttFollowMsg = us, ""
-			if ferr != nil && len(us) == 0 {
-				a.ttFollowMsg = "关注列表没载入：" + ferr.Error()
-			}
-		})
+		us, ferr := allUsers(tt.Following())
+		a.post(func() { a.setFollows(true, us, ferr) })
 	}()
 }
 

@@ -16,7 +16,7 @@ type Layer struct {
 	layer, view, mask, surface objc.ID
 	window                     uintptr
 	frame                      [8]float64
-	cover, hidden              bool
+	cover, hidden, masked      bool
 	radius                     float32
 	gravities                  [2]objc.ID
 }
@@ -59,10 +59,15 @@ func (l *Live) NewLayer() (*Layer, error) {
 	layer.Send(sel("retain"))
 	layer.Send(sel("setZPosition:"), float64(-1))
 	layer.Send(sel("setMasksToBounds:"), true)
+	// PlaceIn attaches the mask only while a viewport crops the picture: a
+	// mask renders the layer offscreen, which keeps HDR video from reaching
+	// the display directly.
 	mask := objc.ID(objc.GetClass("CALayer")).Send(sel("new"))
 	mask.Send(sel("setBackgroundColor:"), objc.ID(objc.GetClass("NSColor")).Send(sel("whiteColor")).Send(sel("CGColor")))
-	layer.Send(sel("setMask:"), mask)
 	layer.Send(sel("setBackgroundColor:"), objc.ID(objc.GetClass("NSColor")).Send(sel("blackColor")).Send(sel("CGColor")))
+	if high := dynamicRangeHigh(); high != 0 && objc.Send[bool](layer, sel("respondsToSelector:"), sel("setPreferredDynamicRange:")) {
+		layer.Send(sel("setPreferredDynamicRange:"), high) // macOS 14: show HDR video with the display's headroom
+	}
 	if l.out != 0 {
 		l.item.Send(sel("removeOutput:"), l.out)
 		l.out.Send(sel("release"))
@@ -141,7 +146,16 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 	defer transaction.Send(sel("commit"))
 	transaction.Send(sel("setDisableActions:"), true)
 	v.layer.Send(sel("setFrame:"), layerRect{X: x, Y: y, W: w, H: h})
-	v.mask.Send(sel("setFrame:"), layerRect{X: mx, Y: my, W: mw, H: mh})
+	if cropped := clip != picture; cropped {
+		v.mask.Send(sel("setFrame:"), layerRect{X: mx, Y: my, W: mw, H: mh})
+		if !v.masked {
+			v.layer.Send(sel("setMask:"), v.mask)
+		}
+		v.masked = true
+	} else if v.masked {
+		v.layer.Send(sel("setMask:"), objc.ID(0))
+		v.masked = false
+	}
 	v.layer.Send(sel("setCornerRadius:"), float64(radius))
 	gravity := v.gravities[0]
 	if cover {
@@ -150,6 +164,20 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 	v.layer.Send(sel("setVideoGravity:"), gravity)
 	v.frame, v.cover, v.radius = frame, cover, radius
 	return nil
+}
+
+// dynamicRangeHigh is QuartzCore's CADynamicRangeHigh, or 0 before macOS 14.
+func dynamicRangeHigh() objc.ID {
+	handle, err := purego.Dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		return 0
+	}
+	defer purego.Dlclose(handle)
+	address, err := purego.Dlsym(handle, "CADynamicRangeHigh")
+	if err != nil {
+		return 0
+	}
+	return **(**objc.ID)(unsafe.Pointer(&address))
 }
 
 // Keep video above a lazily-created WebKit view but below the native UI.

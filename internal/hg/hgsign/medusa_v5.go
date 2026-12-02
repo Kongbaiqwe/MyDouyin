@@ -96,10 +96,14 @@ func newMedusaV5Input(query string, body []byte, ts uint32) (medusaV5Input, bool
 
 // assembleMedusaV5 builds x-medusa as the v04.10.03 SDK does.
 func assembleMedusaV5(in medusaV5Input, deviceID string, env MedusaEnv, rnd MedusaRandom) string {
-	return sealMedusaV5(medusaV5Message(in, deviceID, env, rnd), in, rnd, env.flags())
+	return assembleMedusaV5WithFlags(in, deviceID, env, rnd, env.flags())
 }
 
-func medusaV5Message(in medusaV5Input, deviceID string, env MedusaEnv, rnd MedusaRandom) []byte {
+func assembleMedusaV5WithFlags(in medusaV5Input, deviceID string, env MedusaEnv, rnd MedusaRandom, flags []byte) string {
+	return sealMedusaV5(medusaV5Message(in, deviceID, env, rnd, flags), in, rnd, flags)
+}
+
+func medusaV5Message(in medusaV5Input, deviceID string, env MedusaEnv, rnd MedusaRandom, flags []byte) []byte {
 	ts := in.ts
 	const unset = 694367 // message field 15's counters when the SDK has not set them
 	counters := concat(protoSInt(1, unset), protoSInt(2, unset), protoSInt(3, unset), protoSInt(5, unset))
@@ -118,7 +122,7 @@ func medusaV5Message(in medusaV5Input, deviceID string, env MedusaEnv, rnd Medus
 		appVersion,
 		protoString(8, medusaV5SDKVersion),
 		protoSInt(9, medusaV5SDKCode),
-		protoBytes(10, env.flags()),
+		protoBytes(10, flags),
 		protoSInt(12, int64(ts)),
 		protoBytes(13, in.digest[:]),
 		protoBytes(14, in.querySM3[:6]),

@@ -4,8 +4,12 @@ import (
 	"image"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/ebitengine/purego/objc"
 )
 
 // A live stream gives pictures as they come, about as often as its frame
@@ -60,5 +64,62 @@ func TestLive(t *testing.T) {
 	l.Close()
 	if _, err := l.Next(); err != io.EOF {
 		t.Fatalf("after Close: %v", err)
+	}
+}
+
+// A short video keeps the quick start a feed wants; a long or 4K one gets
+// the longer buffer and lets AVPlayer wait to fill it rather than stall.
+func TestLiveBuffersLongAndLargeVideos(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	dir := t.TempDir()
+	for name, src := range map[string][]string{
+		"long": {"testsrc=size=64x64:rate=1", "-t", "360"},
+		"4k":   {"testsrc=size=3840x2160:rate=1", "-t", "2"},
+	} {
+		args := []string{"-v", "error", "-y", "-f", "lavfi", "-i", src[0], src[1], src[2],
+			"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", filepath.Join(dir, name+".mp4")}
+		if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg %s: %v\n%s", name, err, out)
+		}
+	}
+	short, err := filepath.Abs("../../testdata/silent.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		path   string
+		waits  bool
+		buffer float64
+	}{
+		{short, false, quickForwardBuffer},
+		{filepath.Join(dir, "long.mp4"), true, longForwardBuffer},
+		{filepath.Join(dir, "4k.mp4"), true, longForwardBuffer},
+	} {
+		l, err := OpenNative(t.Context(), "file://"+c.path, nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := l.WaitReady(); err != nil {
+			t.Fatal(err)
+		}
+		l.Play()
+		if _, err := l.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		var waits bool
+		var buffer float64
+		func() {
+			defer autorelease()()
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			waits = objc.Send[bool](l.player, sel("automaticallyWaitsToMinimizeStalling"))
+			buffer = objc.Send[float64](l.item, sel("preferredForwardBufferDuration"))
+		}()
+		l.Close()
+		if waits != c.waits || buffer != c.buffer {
+			t.Errorf("%s: waits to minimize stalling %v, forward buffer %g s; want %v, %g s", filepath.Base(c.path), waits, buffer, c.waits, c.buffer)
+		}
 	}
 }

@@ -404,15 +404,29 @@ func classifyNonJSONReply(text, finalURL string, hasSDK bool) error {
 	return fmt.Errorf("TikTok 返回网页而非数据（%s），请确认海外代理可用或在设置中登录 TikTok", strings.TrimSpace(extra))
 }
 
+// csrfToken is the tt-csrf-token header TikTok's web app puts on every write:
+// the tt_csrf_token cookie echoed back, which the server checks against the
+// cookie. The cookie is HttpOnly, so page scripts cannot read it; Go holds it.
+func (c *Client) csrfToken(method string) string {
+	if method != http.MethodPost {
+		return ""
+	}
+	return c.cookies().csrfToken
+}
+
 func (c *Client) callViaWeb(w dy.Web, method, relURL, body string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
+	if method == http.MethodPost {
+		// The page sends its own cookie store's token, which may be newer than ours.
+		c.SyncCookies()
+	}
 	loggedIn := "false"
 	if c.cookies().sessionID != "" {
 		loggedIn = "true"
 	}
-	args, _ := json.Marshal([]string{method, relURL, body, loggedIn})
-	js := "const [method, rawUrl, body, goLoggedIn] = " + string(args) + `;
+	args, _ := json.Marshal([]string{method, relURL, body, loggedIn, c.csrfToken(method)})
+	js := "const [method, rawUrl, body, goLoggedIn, csrfToken] = " + string(args) + `;
 let rel = rawUrl.startsWith("http") ? new URL(rawUrl).pathname + new URL(rawUrl).search : rawUrl;
 const getCookie = (name) => {
   const m = document.cookie.match(new RegExp("(?:^|;\\s*)" + name + "=([^;]+)"));
@@ -422,7 +436,7 @@ const addParam = (k, v) => {
   if (!v || rel.includes(k + "=")) return;
   rel += (rel.includes("?") ? "&" : "?") + k + "=" + encodeURIComponent(v);
 };
-let wid = "", odinId = "", pageRegion = "", webIdTime = "", pageLoggedIn = false;
+let wid = "", odinId = "", pageRegion = "", webIdTime = "", pageCsrf = "", pageLoggedIn = false;
 try {
   const el = document.getElementById("__UNIVERSAL_DATA_FOR_REHYDRATION__");
   if (el && el.textContent) {
@@ -433,10 +447,12 @@ try {
       if (ctx.odinId) odinId = String(ctx.odinId);
       if (ctx.region) pageRegion = String(ctx.region);
       if (ctx.webIdCreatedTime) webIdTime = String(ctx.webIdCreatedTime);
+      if (ctx.csrfToken) pageCsrf = String(ctx.csrfToken);
       if (ctx.user && (ctx.user.uid || ctx.user.secUid)) pageLoggedIn = true;
     }
   }
 } catch {}
+const postCsrf = csrfToken || pageCsrf;
 const isLogin = (goLoggedIn === "true" || pageLoggedIn || !!getCookie("sessionid"));
 addParam("WebIdLastTime", webIdTime || String(Math.floor(Date.now() / 1000)));
 addParam("channel", "tiktok_web");
@@ -479,6 +495,7 @@ const doFetch = async (targetUrl) => {
     const opts = { method, credentials: "include", headers };
     if (method === "POST") {
       headers["content-type"] = "application/x-www-form-urlencoded; charset=UTF-8";
+      if (postCsrf) headers["tt-csrf-token"] = postCsrf;
       opts.body = body;
     }
     const r = await fetch(targetUrl, opts);
@@ -515,6 +532,7 @@ const doXHR = (targetUrl) => new Promise((resolve) => {
   xhr.setRequestHeader("Accept", "application/json, text/plain, */*");
   if (method === "POST") {
     xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+    if (postCsrf) xhr.setRequestHeader("tt-csrf-token", postCsrf);
   }
   xhr.onload = () => {
     const fu = xhr.responseURL || targetUrl;
@@ -652,6 +670,9 @@ func (c *Client) callDirect(method, fullURL, body string) ([]byte, error) {
 	}
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+	}
+	if tok := c.csrfToken(method); tok != "" {
+		req.Header.Set("tt-csrf-token", tok)
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Referer", BaseURL+"/")
@@ -848,13 +869,13 @@ func (c *Client) FollowFeed() dy.Pager[dy.Video] {
 	})
 }
 
-// Following pages through the accounts the signed-in user follows, as
-// TikTok's web app lists them (scene 21): maxCursor stays 0 and minCursor
-// carries on from each page.
-func (c *Client) Following() dy.Pager[dy.User] {
-	minCursor := int64(0)
+// userList pages through one of the signed-in user's lists of accounts on
+// /api/user/list/, by its scene, sending back the cursors each page answers,
+// as TikTok's web app does. It ends where the cursors stop moving.
+func (c *Client) userList(scene int) dy.Pager[dy.User] {
+	var maxCursor, minCursor int64
 	return pager(func() ([]dy.User, bool, error) {
-		q := fmt.Sprintf("scene=21&count=30&maxCursor=0&minCursor=%d", minCursor)
+		q := fmt.Sprintf("scene=%d&count=30&maxCursor=%d&minCursor=%d", scene, maxCursor, minCursor)
 		b, err := c.call(http.MethodGet, "/api/user/list/", q, "")
 		if err != nil {
 			return nil, false, err
@@ -864,6 +885,7 @@ func (c *Client) Following() dy.Pager[dy.User] {
 		}
 		var r struct {
 			UserList  []ttUserDetail `json:"userList"`
+			MaxCursor flexInt        `json:"maxCursor"`
 			MinCursor flexInt        `json:"minCursor"`
 			HasMore   bool           `json:"hasMore"`
 		}
@@ -874,12 +896,19 @@ func (c *Client) Following() dy.Pager[dy.User] {
 		for i, u := range r.UserList {
 			out[i] = u.toUser()
 		}
-		next := int64(r.MinCursor)
-		more := r.HasMore && next != minCursor
-		minCursor = next
-		return out, more, nil
+		moved := int64(r.MaxCursor) != maxCursor || int64(r.MinCursor) != minCursor
+		maxCursor, minCursor = int64(r.MaxCursor), int64(r.MinCursor)
+		return out, r.HasMore && moved, nil
 	})
 }
+
+// Following pages through the accounts the signed-in user follows (scene
+// 21, WEBSCENE_FOLLOWINGLIST_ALL in TikTok's web app).
+func (c *Client) Following() dy.Pager[dy.User] { return c.userList(21) }
+
+// Followers pages through the accounts following the signed-in user (scene
+// 67, WEBAPP_USER_LIST_FOLLOWER in TikTok's web app).
+func (c *Client) Followers() dy.Pager[dy.User] { return c.userList(67) }
 
 // Search pages through TikTok videos matching keyword.
 func (c *Client) Search(keyword string) dy.Pager[dy.Video] {

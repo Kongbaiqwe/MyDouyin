@@ -7,6 +7,8 @@ import (
 
 	"douyin/internal/hg"
 	"douyin/internal/media"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // hevcStoreURL opens the free "HEVC Video Extensions from Device Manufacturer"
@@ -63,8 +65,14 @@ func (a *app) installHEVC(onInstalled func()) {
 	}()
 }
 
-// hevcFixMessage words a missing-decoder error for where the install stands.
-func (a *app) hevcFixMessage(info hg.ErrorInfo) string {
+// codecMissing reports a Media Foundation failure for want of a decoder,
+// which the HEVC extension may cure: a red果 episode's always, a MyTV
+// stream's when it is HEVC.
+func codecMissing(err error) bool { return err != nil && hg.ClassifyError(err).CanInstallCodec }
+
+// hevcFixMessage words a missing-decoder error, msg before an install, for
+// where the install stands.
+func (a *app) hevcFixMessage(msg string) string {
 	switch a.hevc.state {
 	case hevcFixInstalling:
 		return fmt.Sprintf("正在从微软服务器下载并安装免费的 HEVC 视频扩展… %d%%", a.hevc.percent)
@@ -73,5 +81,21 @@ func (a *app) hevcFixMessage(info hg.ErrorInfo) string {
 	case hevcFixFailed:
 		return "自动安装没成功（多半是连不上微软的下载服务器），已打开微软商店。可以在商店点「获取」，或检查网络后再点「一键安装」"
 	}
-	return info.Message
+	return msg
+}
+
+// hevcFixButtons offers the install, and the Store where it failed;
+// onInstalled plays again once it is in.
+func (a *app) hevcFixButtons(c *ui.Context, key string, onInstalled func()) {
+	switch a.hevc.state {
+	case hevcFixInstalling:
+		ui.Button(c.Key("hevc:"+key), "安装中…").Disabled(true)
+	case hevcFixIdle, hevcFixFailed:
+		if ui.Button(c.Key("hevc:"+key), "一键安装").Clicked() {
+			a.installHEVC(onInstalled)
+		}
+	}
+	if a.hevc.state == hevcFixFailed && ui.Button(c.Key("store:"+key), "打开微软商店").Clicked() {
+		_ = openExternalBrowser(hevcStoreURL)
+	}
 }

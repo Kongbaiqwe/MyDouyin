@@ -91,10 +91,6 @@ func PreloadStream(ctx context.Context, source string, opts StreamOptions) *Warm
 	return w
 }
 
-func (w *WarmVideo) Open() (*Live, error) {
-	return w.OpenContext(context.Background(), true)
-}
-
 func (w *WarmVideo) OpenContext(ctx context.Context, native bool) (*Live, error) {
 	if w == nil {
 		return nil, errors.New("media: nil warm video")

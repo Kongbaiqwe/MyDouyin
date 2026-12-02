@@ -25,7 +25,7 @@ import (
 const (
 	// DefaultUA intentionally uses pure Chrome without an "Edg/" brand suffix,
 	// which triggers elevated -352 risk-control responses on Bilibili Web APIs.
-	DefaultUA      = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	DefaultUA          = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	defaultBaseURL     = "https://api.bilibili.com"
 	defaultLiveBaseURL = "https://api.live.bilibili.com"
 	defaultSugURL      = "https://s.search.bilibili.com"
@@ -923,6 +923,12 @@ func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int6
 			Duration int64         `json:"duration"`
 			Video    []rawDashItem `json:"video"`
 			Audio    []rawDashItem `json:"audio"`
+			Dolby    *struct {
+				Audio []rawDashItem `json:"audio"` // E-AC-3, Dolby Atmos among it (30250)
+			} `json:"dolby"`
+			Flac *struct {
+				Audio *rawDashItem `json:"audio"` // Hi-Res FLAC (30251)
+			} `json:"flac"`
 		} `json:"dash"`
 		Volume *struct {
 			MeasuredI  *float64 `json:"measured_i"`  // integrated LUFS
@@ -1011,22 +1017,30 @@ func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int6
 
 	// Prefer DASH when present and containing valid video byte ranges.
 	if payload.Dash != nil && len(payload.Dash.Video) > 0 {
-		preferH264 := c.cfg.PreferH264 || runtime.GOOS == "windows"
-		vTracks := make([]DASHMedia, 0, len(payload.Dash.Video))
-		for _, rv := range payload.Dash.Video {
-			m := toDashMedia(rv)
-			if len(m.URLs) > 0 && m.InitRange != "" && m.IndexRange != "" {
-				vTracks = append(vTracks, m)
+		preferH264 := c.cfg.PreferH264 || !media.SupportsHEVCHardware()
+		allowAV1 := !c.cfg.PreferH264 && media.SupportsAV1Hardware()
+		usable := func(items []rawDashItem) []DASHMedia {
+			var out []DASHMedia
+			for _, it := range items {
+				if m := toDashMedia(it); len(m.URLs) > 0 && m.InitRange != "" && m.IndexRange != "" {
+					out = append(out, m)
+				}
+			}
+			return out
+		}
+		vTracks := usable(payload.Dash.Video)
+		aTracks := usable(payload.Dash.Audio)
+		// Windows' MPEG-TS bridge frames only AAC; AVPlayer plays Dolby and
+		// FLAC in the fMP4 HLS the proxy serves.
+		if runtime.GOOS != "windows" {
+			if d := payload.Dash.Dolby; d != nil {
+				aTracks = append(aTracks, usable(d.Audio)...)
+			}
+			if f := payload.Dash.Flac; f != nil && f.Audio != nil {
+				aTracks = append(aTracks, usable([]rawDashItem{*f.Audio})...)
 			}
 		}
-		aTracks := make([]DASHMedia, 0, len(payload.Dash.Audio))
-		for _, ra := range payload.Dash.Audio {
-			m := toDashMedia(ra)
-			if len(m.URLs) > 0 && m.InitRange != "" && m.IndexRange != "" {
-				aTracks = append(aTracks, m)
-			}
-		}
-		ranked := rankDASHVideoTracks(vTracks, qn, preferH264)
+		ranked := rankDASHVideoTracks(vTracks, qn, preferH264, allowAV1)
 		if len(ranked) > 0 {
 			var selA *DASHMedia
 			if a, ok := selectDASHAudio(aTracks); ok {
@@ -1137,11 +1151,11 @@ func dashCodecRank(t DASHMedia, targetQN int, preferH264 bool) int {
 // ordered fallback candidates (same-tier alternate codec, then lower SDR
 // hardware-safe AVC/HEVC tiers) so playback auto-recovers from CoreMedia /
 // Media Foundation decoder rejections (e.g. -12927 on HDR/Dolby Vision/hev1).
-func rankDASHVideoTracks(tracks []DASHMedia, wantQN int, preferH264 bool) []DASHMedia {
+func rankDASHVideoTracks(tracks []DASHMedia, wantQN int, preferH264, allowAV1 bool) []DASHMedia {
 	if len(tracks) == 0 {
 		return nil
 	}
-	primary, ok := selectDASHVideo(tracks, wantQN, preferH264)
+	primary, ok := selectDASHVideo(tracks, wantQN, preferH264, allowAV1)
 	if !ok {
 		return nil
 	}
@@ -1164,7 +1178,7 @@ func rankDASHVideoTracks(tracks []DASHMedia, wantQN int, preferH264 bool) []DASH
 			continue
 		}
 		cid, _, _ := dashCodecKind(t)
-		if preferH264 && cid == 13 {
+		if !allowAV1 && cid == 13 {
 			continue
 		}
 		rest = append(rest, t)
@@ -1217,13 +1231,14 @@ func rankDASHVideoTracks(tracks []DASHMedia, wantQN int, preferH264 bool) []DASH
 
 // selectDASHVideo picks the best DASH video track for wantQN (<=0 means highest
 // compatible SDR tier up to 4K 120) respecting platform codec compatibility.
-func selectDASHVideo(tracks []DASHMedia, wantQN int, preferH264 bool) (DASHMedia, bool) {
+func selectDASHVideo(tracks []DASHMedia, wantQN int, preferH264, allowAV1 bool) (DASHMedia, bool) {
 	if len(tracks) == 0 {
 		return DASHMedia{}, false
 	}
-	// Filter out AV1 when preferH264 (Windows MPEG-TS bridge supports AVC/HEVC).
+	// AV1 only where it is decoded in hardware and carried: not through the
+	// Windows MPEG-TS bridge, which takes AVC/HEVC.
 	candidates := tracks
-	if preferH264 {
+	if !allowAV1 {
 		filtered := make([]DASHMedia, 0, len(tracks))
 		for _, t := range tracks {
 			cid, _, _ := dashCodecKind(t)
@@ -1300,8 +1315,9 @@ func selectDASHVideo(tracks []DASHMedia, wantQN int, preferH264 bool) (DASHMedia
 	return best, found
 }
 
-// selectDASHAudio prefers standard AAC streams (30280 > 30232 > 30216) for
-// universal macOS AVFoundation and Windows Media Foundation ADTS support.
+// selectDASHAudio prefers Dolby (E-AC-3, Atmos among it) over Hi-Res FLAC over
+// AAC (30280 > 30232 > 30216). The caller offers Dolby and FLAC only where the
+// player carries them.
 func selectDASHAudio(tracks []DASHMedia) (DASHMedia, bool) {
 	if len(tracks) == 0 {
 		return DASHMedia{}, false
@@ -1310,7 +1326,12 @@ func selectDASHAudio(tracks []DASHMedia) (DASHMedia, bool) {
 		low := strings.ToLower(t.Codecs)
 		isAAC := strings.HasPrefix(low, "mp4a") || t.ID == 30280 || t.ID == 30232 || t.ID == 30216
 		score := 0
-		if isAAC {
+		switch {
+		case strings.HasPrefix(low, "ec-3"), strings.HasPrefix(low, "ac-3"), t.ID == 30250:
+			score += 3000
+		case strings.HasPrefix(low, "flac"), t.ID == 30251:
+			score += 2000
+		case isAAC:
 			score += 1000
 		}
 		switch t.ID {

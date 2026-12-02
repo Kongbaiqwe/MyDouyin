@@ -780,3 +780,114 @@ func TestFollowingPagesByMinCursor(t *testing.T) {
 		t.Fatalf("queries = %q", queries)
 	}
 }
+
+// writes calls each TikTok write endpoint once and returns the errors.
+func writes(c *Client) map[string]error {
+	_, follow := c.SetFollowed("6", "MS4w_bob", true)
+	_, publish := c.PublishComment(dy.PublishCommentReq{VideoID: "11", Text: "hi"})
+	return map[string]error{
+		"SetLiked":        c.SetLiked("11", true),
+		"SetCommentLiked": c.SetCommentLiked("11", "c1", false, true),
+		"SetSaved":        c.SetSaved("11", true),
+		"SetFollowed":     follow,
+		"PublishComment":  publish,
+	}
+}
+
+// csrfReply answers like TikTok's double-submit check: a write passes only
+// when its tt-csrf-token header equals the tt_csrf_token cookie.
+func csrfReply(header, cookie string) string {
+	if header == "" || header != cookie {
+		return `{"status_code":10402,"status_msg":"invalid csrf token"}`
+	}
+	return `{"status_code":0,"comment":{"cid":"c2","text":"hi"}}`
+}
+
+func TestWritesViaWebSendPageCSRFToken(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Logout() })
+	// cookies.json holds an old token; the page's cookie store has moved on.
+	_ = c.SaveCookies([]dy.Cookie{{Name: "sessionid", Value: "s"}, {Name: "tt_csrf_token", Value: "old", HTTPOnly: true}})
+	jar := []dy.Cookie{{Name: "sessionid", Value: "s"}, {Name: "tt_csrf_token", Value: "fresh", Domain: ".tiktok.com", HTTPOnly: true}}
+	c.SetWeb(&stubWeb{cookies: jar, reply: func(js string) ([]byte, error) {
+		var args []string
+		head := js[strings.Index(js, "= ")+2:]
+		if err := json.Unmarshal([]byte(head[:strings.Index(head, ";\n")]), &args); err != nil {
+			t.Fatalf("decode page args: %v", err)
+		}
+		if args[0] != http.MethodPost {
+			t.Fatalf("unexpected %s", args[0])
+		}
+		return json.Marshal(map[string]any{"status": 200, "text": csrfReply(args[len(args)-1], "fresh")})
+	}})
+	for name, err := range writes(c) {
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestWritesDirectSendCSRFHeader(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Logout() })
+	_ = c.SaveCookies([]dy.Cookie{{Name: "sessionid", Value: "s"}, {Name: "tt_csrf_token", Value: "tok", HTTPOnly: true}})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ck, _ := r.Cookie("tt_csrf_token")
+		if ck == nil {
+			t.Fatalf("%s sent no tt_csrf_token cookie", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(csrfReply(r.Header.Get("tt-csrf-token"), ck.Value)))
+	}))
+	defer srv.Close()
+	c.SetBaseURLForTest(srv.URL)
+	for name, err := range writes(c) {
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Followers asks for scene 67, sends back both cursors each page answers, as
+// TikTok's web app does, and stops where they stop moving.
+func TestFollowersSendBackCursors(t *testing.T) {
+	c, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	var queries []string
+	replies := []string{
+		`{"statusCode":0,"hasMore":true,"maxCursor":1700000000,"minCursor":1690000000,"userList":[{"user":{"id":"6","uniqueId":"bob","nickname":"Bob","secUid":"MS4w_bob","signature":"hi","relation":2}}]}`,
+		`{"statusCode":0,"hasMore":true,"maxCursor":1700000000,"minCursor":1690000000,"userList":[{"user":{"id":"7","uniqueId":"carol","secUid":"MS4w_carol"}}]}`,
+	}
+	c.SetWeb(&stubWeb{reply: func(js string) ([]byte, error) {
+		rel := js[strings.Index(js, "/api/user/list/"):]
+		queries = append(queries, strings.ReplaceAll(rel[:strings.IndexByte(rel, '"')], `\u0026`, "&"))
+		text := replies[0]
+		replies = replies[1:]
+		return json.Marshal(map[string]any{"status": 200, "text": text})
+	}})
+	next := c.Followers()
+	var got []dy.User
+	for {
+		us, err := next()
+		if err != nil {
+			t.Fatalf("Followers: %v", err)
+		}
+		if len(us) == 0 {
+			break
+		}
+		got = append(got, us...)
+	}
+	if len(got) != 2 || got[0].ID != "MS4w_bob" || got[0].Handle != "bob" || got[0].Signature != "hi" || got[0].FollowStatus != 2 || got[1].Name != "carol" {
+		t.Fatalf("Followers = %+v", got)
+	}
+	if len(queries) != 2 || !strings.Contains(queries[0], "scene=67&count=30&maxCursor=0&minCursor=0") || !strings.Contains(queries[1], "scene=67&count=30&maxCursor=1700000000&minCursor=1690000000") {
+		t.Fatalf("queries = %q", queries)
+	}
+}

@@ -308,3 +308,59 @@ func TestSegmentAudioProxyThroughput(t *testing.T) {
 	t.Logf("%d × 2 MiB segments: %.0f MiB/s without, %.0f MiB/s with sampling (%.0f MiB/s without, again); %d segments sampled",
 		n, without, with, without2, len(sampled))
 }
+
+// Dolby (E-)AC-3 and surround audio play without a tap, which would decode
+// them to PCM ahead of the spatial renderer: the player's volume levels them,
+// while a stereo AAC track still gets its tap.
+func TestLoudnessSkipsTapOnDolbyAndSurround(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	dir := t.TempDir()
+	streams := []struct {
+		name  string
+		audio []string
+		tap   bool
+	}{
+		{"eac3", []string{"-c:a", "eac3", "-ac", "2", "-b:a", "192k"}, false},
+		{"surround", []string{"-c:a", "aac", "-ac", "6", "-b:a", "384k"}, false},
+		{"stereo", []string{"-c:a", "aac", "-ac", "2", "-b:a", "128k"}, true},
+	}
+	for _, s := range streams {
+		args := append([]string{"-v", "error", "-y",
+			"-f", "lavfi", "-i", "testsrc=size=64x64:rate=15",
+			"-f", "lavfi", "-i", "sine=f=997:r=48000",
+			"-t", "6", "-c:v", "libx264", "-pix_fmt", "yuv420p"}, s.audio...)
+		args = append(args, "-movflags", "+faststart", filepath.Join(dir, s.name+".mp4"))
+		if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg %s: %v\n%s", s.name, err, out)
+		}
+	}
+	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	defer srv.Close()
+	for _, s := range streams {
+		l := openLevelled(t, srv.URL+"/"+s.name+".mp4")
+		decided := func() bool {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			return l.tapDone
+		}
+		for end := time.Now().Add(5 * time.Second); !decided(); time.Sleep(20 * time.Millisecond) {
+			if _, err := l.Frame(); err != nil {
+				t.Fatal(err)
+			}
+			if time.Now().After(end) {
+				t.Fatalf("%s: never ready to level", s.name)
+			}
+		}
+		g := playerGainDB(l)
+		t.Logf("%s: tap %v, player %+.1f dB from the user's volume", s.name, tapOf(l) != nil, g)
+		if (tapOf(l) != nil) != s.tap {
+			t.Errorf("%s: tap attached %v, want %v", s.name, tapOf(l) != nil, s.tap)
+		}
+		if !s.tap && math.Abs(g+LoudnessScalarHeadroomDB) > 0.1 {
+			t.Errorf("%s: the player's volume is %+.1f dB from the user's, want the leveller's %+.1f", s.name, g, -LoudnessScalarHeadroomDB)
+		}
+		l.Close()
+	}
+}

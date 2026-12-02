@@ -1216,7 +1216,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 	}
 	nextPB := bp.pb
 	var (
-		cand *bili.DASHStream
+		cand    *bili.DASHStream
 		useDurl bool
 	)
 	if len(nextPB.FallbackDASH) > 0 {
@@ -1594,7 +1594,8 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		}
 
 		a.biliStageStatusOverlay(c, bp)
-		a.biliSubtitleOverlay(c, bp, at, wantControls)
+		a.stageIndicator(c)
+		a.biliSubtitleOverlay(c, bp, at, wantControls, bounds.H)
 
 		// 网页全屏 draws no top bar: the stage's top edge moves the window,
 		// as the title strip over it does when it shows.

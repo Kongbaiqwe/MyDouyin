@@ -44,9 +44,9 @@ func buildSyntheticHEVCSPS() []byte {
 	writeBits(1, 1) // sps_temporal_id_nesting_flag
 
 	// profile_tier_level
-	writeBits(0, 2)          // general_profile_space
-	writeBits(0, 1)          // general_tier_flag
-	writeBits(1, 5)          // general_profile_idc = Main (1)
+	writeBits(0, 2)           // general_profile_space
+	writeBits(0, 1)           // general_tier_flag
+	writeBits(1, 5)           // general_profile_idc = Main (1)
 	writeBits(0x60000000, 32) // general_profile_compatibility_flags
 	writeBits(0xB00000000000, 48)
 	writeBits(93, 8) // general_level_idc = 3.1 (93)
@@ -153,7 +153,7 @@ func buildSyntheticADTSFrame(rawPayload []byte) []byte {
 	frameLen := 7 + len(rawPayload)
 	hdr := [7]byte{
 		0xFF, 0xF1, // syncword + MPEG-4 + Layer 0 + no CRC
-		(1 << 6) | (3 << 2) | 0, // AAC-LC (profile=1), 48kHz (freqIdx=3), chan high bit=0
+		(1 << 6) | (3 << 2) | 0,              // AAC-LC (profile=1), 48kHz (freqIdx=3), chan high bit=0
 		(2 << 6) | byte((frameLen>>11)&0x03), // stereo (chan=2) + frameLen[12:11]
 		byte((frameLen >> 3) & 0xFF),
 		byte(((frameLen & 0x07) << 5) | 0x1F),
@@ -473,4 +473,48 @@ func TestProxyRemuxHEVCHLSAndAVFoundationWaitReady(t *testing.T) {
 		t.Fatalf("AVFoundation reported %dx%d, want 320x180", w, h)
 	}
 	t.Logf("AVFoundation decoded remuxed HEVC-in-TS HLS natively: %dx%d", w, h)
+}
+
+// The colour description in an HEVC SPS's VUI reaches init.mp4 as colr.
+func TestTSHEVCColourFromVUIReachesInit(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found in PATH")
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		args []string
+		colr []byte // nil: none
+	}{
+		{"HDR10", []string{"-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"},
+			[]byte("nclx\x00\x09\x00\x10\x00\x09\x00")},
+		{"full-range BT.709, scaling lists on", []string{"-pix_fmt", "yuv420p",
+			"-x265-params", "log-level=error:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=full:scaling-list=default"}, []byte("nclx\x00\x01\x00\x01\x00\x01\x80")},
+		{"undescribed", []string{"-pix_fmt", "yuv420p"}, nil},
+	} {
+		out := filepath.Join(dir, "v.ts")
+		args := append([]string{"-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=1", "-c:v", "libx265", "-preset", "ultrafast"}, tc.args...)
+		if len(tc.args) < 3 {
+			args = append(args, "-x265-params", "log-level=error")
+		}
+		if b, err := exec.Command(ffmpegPath, append(args, "-f", "mpegts", out)...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: ffmpeg: %v\n%s", tc.name, err, b)
+		}
+		data, _ := os.ReadFile(out)
+		plan, hasHEVC, err := probeTSHasHEVC(data[:min(len(data), tsProbeMaxBytes)])
+		if err != nil || !hasHEVC {
+			t.Fatalf("%s: probe: hevc=%v err=%v", tc.name, hasHEVC, err)
+		}
+		i := bytes.Index(plan.initMP4, []byte("colr"))
+		if tc.colr == nil {
+			if i >= 0 {
+				t.Fatalf("%s: unexpected colr", tc.name)
+			}
+			continue
+		}
+		if i < 0 || !bytes.Equal(plan.initMP4[i+4:i+4+len(tc.colr)], tc.colr) {
+			t.Fatalf("%s: colr = %q, want %q", tc.name, plan.initMP4[max(i, 0):max(i, 0)+15], tc.colr)
+		}
+	}
 }

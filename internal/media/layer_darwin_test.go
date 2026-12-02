@@ -1,6 +1,7 @@
 package media
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestLayerReleasesPixelsAndNativeObjects(t *testing.T) {
@@ -126,5 +128,94 @@ func TestLayerReleasesPixelsAndNativeObjects(t *testing.T) {
 			t.Fatal("native layer or player item outlived Close")
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+// A picture shown whole keeps no mask, whose offscreen pass would keep HDR
+// video from reaching the display directly; a viewport cropping it gets one.
+func TestLayerMasksOnlyWhenCropped(t *testing.T) {
+	path, err := filepath.Abs("../../testdata/silent.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := OpenNative(t.Context(), "file://"+path, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	if _, _, err := live.WaitReady(); err != nil {
+		t.Fatal(err)
+	}
+	onMain := func(fn func()) {
+		t.Helper()
+		done := make(chan struct{})
+		block := objc.NewBlock(func(_ objc.Block) { defer close(done); defer autorelease()(); fn() })
+		defer block.Release()
+		func() {
+			defer autorelease()()
+			objc.ID(objc.GetClass("NSOperationQueue")).Send(sel("mainQueue")).Send(sel("addOperationWithBlock:"), block)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("main queue did not execute video-layer operation")
+		}
+	}
+	if _, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+		t.Fatal(err)
+	}
+	var layer *Layer
+	onMain(func() { layer, err = live.NewLayer() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer onMain(layer.Close)
+	// Mounted as PlaceIn mounts it, in a host beside MyGo's surface, but
+	// with no window or backing layer: AppKit, loaded late into the test
+	// process, cannot make layer-backed views.
+	const window = 1
+	var parent objc.ID
+	onMain(func() {
+		rect := layerRect{W: 400, H: 300}
+		parent = objc.ID(objc.GetClass("NSView")).Send(sel("alloc")).Send(sel("initWithFrame:"), rect)
+		layer.surface = objc.ID(objc.GetClass("NSView")).Send(sel("alloc")).Send(sel("initWithFrame:"), rect)
+		layer.view = objc.ID(objc.GetClass("NSView")).Send(sel("alloc")).Send(sel("initWithFrame:"), rect)
+		parent.Send(sel("addSubview:"), layer.view)
+		parent.Send(sel("addSubview:"), layer.surface)
+		layer.window = window
+	})
+	defer onMain(func() { parent.Send(sel("release")) })
+	whole := ui.Rect{X: 0, Y: 0, W: 400, H: 225}
+	for _, step := range []struct {
+		clip   ui.Rect
+		radius float32
+		masked bool
+	}{
+		{whole, 0, false},
+		{ui.Rect{X: 0, Y: 100, W: 400, H: 125}, 0, true}, // scrolled half out of its list
+		{whole, 12, false},
+	} {
+		var mask objc.ID
+		onMain(func() {
+			if err = layer.PlaceIn(window, whole, step.clip, false, step.radius); err == nil {
+				mask = layer.layer.Send(sel("mask"))
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (mask != 0) != step.masked {
+			t.Fatalf("clip %v: mask attached %v, want %v", step.clip, mask != 0, step.masked)
+		}
+	}
+	onMain(func() {
+		if objc.Send[bool](layer.layer, sel("respondsToSelector:"), sel("preferredDynamicRange")) {
+			if r := layer.layer.Send(sel("preferredDynamicRange")); r == 0 || objc.Send[string](r, sel("UTF8String")) != "high" {
+				err = errors.New("the video layer does not ask for the display's HDR headroom")
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

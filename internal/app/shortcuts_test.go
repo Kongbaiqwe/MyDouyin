@@ -16,24 +16,8 @@ import (
 // held past the keyboard's repeat, it plays at 2x until let go of, and the
 // speed chosen stays as it was; Z likes.
 func TestPlayerKeys(t *testing.T) {
-	f, err := media.Open("../../testdata/silent.mp4")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	vd, err := f.Video()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var speed atomic.Uint64
-	s := &slot{v: dy.Video{ID: "a", Duration: time.Minute}, players: players{dec: &paced{VideoDecoder: vd, speed: &speed}}}
-	defer s.dec.Close()
-	ready(t, s)
-	p := &page{title: "推荐", done: true, list: []*slot{s}}
-	a := withRoots(&app{pages: []*page{p}, speed: 1.5})
+	a, tt, s := newPlayingShortVideo(t)
 	a.setLiked = func(string, bool) error { return nil }
-	tt := newTester(a)
-	tt.Frame()
 
 	for _, key := range []ui.Key{ui.KeyRight, ui.KeyD} {
 		s.seeking, s.seekTarget = false, 0
@@ -63,6 +47,145 @@ func TestPlayerKeys(t *testing.T) {
 	tt.Frame()
 	if !s.v.Liked {
 		t.Fatal("Z did not like the video")
+	}
+}
+
+// newPlayingShortVideo is 推荐 playing a short video at 1.5x.
+func newPlayingShortVideo(t *testing.T) (*app, *ui.Tester, *slot) {
+	t.Helper()
+	f, err := media.Open("../../testdata/silent.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	vd, err := f.Video()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var speed atomic.Uint64
+	s := &slot{v: dy.Video{ID: "a", Duration: time.Minute}, players: players{dec: &paced{VideoDecoder: vd, speed: &speed}}}
+	t.Cleanup(func() { s.dec.Close() })
+	ready(t, s)
+	p := &page{title: "推荐", done: true, list: []*slot{s}}
+	a := withRoots(&app{pages: []*page{p}, speed: 1.5})
+	tt := newTester(a)
+	tt.Frame()
+	return a, tt, s
+}
+
+// Keys bound in 快捷键 replace the defaults: 播放/暂停 on P, and 前进 on .,
+// which keeps 前进's hold to play at 2x.
+func TestReboundPlayerKeys(t *testing.T) {
+	a, tt, s := newPlayingShortVideo(t)
+	a.bindKey(actPlayPause, keyCombo{0, ui.KeyP})
+	a.bindKey(actSeekForward, keyCombo{0, ui.KeyPeriod})
+
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	if a.paused {
+		t.Fatal("Space still pauses")
+	}
+	tt.Key(0, ui.KeyP)
+	tt.Frame()
+	if !a.paused {
+		t.Fatal("P did not pause")
+	}
+	tt.Key(0, ui.KeyP)
+	tt.Frame()
+
+	tt.Key(0, ui.KeyRight)
+	tt.Frame()
+	tt.Frame()
+	if s.seeking {
+		t.Fatal("→ still seeks")
+	}
+	tt.Key(0, ui.KeyPeriod)
+	tt.Frame()
+	tt.Frame()
+	if !s.seeking || s.seekTarget != 5*time.Second {
+		t.Fatalf(". tapped: seeking %v to %v", s.seeking, s.seekTarget)
+	}
+	s.seeking, s.seekTarget = false, 0
+	tt.KeyDown(ui.KeyPeriod)
+	tt.Frame()
+	tt.KeyRepeat(0, ui.KeyPeriod)
+	tt.Frame()
+	if a.rate() != 2 {
+		t.Fatalf(". held: %gx", a.rate())
+	}
+	tt.KeyUp(ui.KeyPeriod)
+	tt.Frame()
+	if a.rate() != 1.5 || s.seeking {
+		t.Fatalf(". let go of: %gx, seeking %v", a.rate(), s.seeking)
+	}
+}
+
+// 哔哩哔哩's player seeks with 前进's keys too, and holding one plays at 2x.
+func TestReboundSeekBili(t *testing.T) {
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	a.bindKey(actSeekForward, keyCombo{0, ui.KeyPeriod})
+	tt.KeyDown(ui.KeyPeriod)
+	tt.Frame()
+	tt.KeyRepeat(0, ui.KeyPeriod)
+	tt.Frame()
+	if a.rate() != 2 {
+		t.Fatalf(". held in 哔哩哔哩: %gx", a.rate())
+	}
+	tt.KeyUp(ui.KeyPeriod)
+	tt.Frame()
+	if a.rate() != 1 {
+		t.Fatalf(". let go of: %gx", a.rate())
+	}
+}
+
+// ] and [ change the speed by 调速步进 within 0.25x to 4x and \ goes back to
+// 1x, each saying so; a live room keeps to 1x; ⌘⇧[ stays 透明度's.
+func TestSpeedKeys(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 2)}, speed: 1})
+	a.speedStep = 0.1
+	tt := newTester(a)
+	tt.Frame()
+	// The stage's indicator: its label alone, the speed button's being "倍速：…".
+	says := func(value string) bool { return tt.HasText("倍速") && tt.HasText(value) }
+
+	before := a.speedBits.Load()
+	for range 3 {
+		tt.Key(0, ui.KeyBracketRight)
+		tt.Frame()
+	}
+	// The indicator says each press at once; the players wait for the last.
+	if a.speed != 1.3 || a.speedBits.Load() != before || !says("1.3x") {
+		t.Fatalf("] ×3 by 0.1, pressing: %gx, players at %gx", a.speed, math.Float64frombits(a.speedBits.Load()))
+	}
+	time.Sleep(speedSettle)
+	tt.Frame()
+	if a.speed != 1.3 || math.Float64frombits(a.speedBits.Load()) != 1.3 || !says("1.3x") {
+		t.Fatalf("] ×3 by 0.1: %gx, texts %q", a.speed, tt.Texts())
+	}
+	tt.Key(0, ui.KeyBackslash)
+	tt.Frame()
+	if a.speed != 1 || !says("1x") {
+		t.Fatalf("\\: %gx, texts %q", a.speed, tt.Texts())
+	}
+	a.speedStep = 0.5
+	for range 10 {
+		tt.Key(0, ui.KeyBracketLeft)
+		tt.Frame()
+	}
+	if a.speed != minSpeed {
+		t.Fatalf("[ ×10 by 0.5: %gx, want %g", a.speed, minSpeed)
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyBracketRight)
+	tt.Frame()
+	if a.speed != minSpeed || a.seeThrough == 0 {
+		t.Fatalf("⌘⇧]: speed %g, 透明度 %g", a.speed, a.seeThrough)
+	}
+
+	a.cur().list[0].v.Live = &dy.Live{}
+	tt.Key(0, ui.KeyBracketRight)
+	tt.Frame()
+	if a.speed != minSpeed || !tt.HasText("直播不能调倍速") {
+		t.Fatalf("] on a live room: %gx, texts %q", a.speed, tt.Texts())
 	}
 }
 

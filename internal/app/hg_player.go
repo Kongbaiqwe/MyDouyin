@@ -1866,8 +1866,11 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) bool {
 				return flying, next
 			})
 		}
-
 		a.hgStageStatusOverlay(c, hp, wantControls)
+		if hp.pl.vp != nil && !hp.paused {
+			c.After(500 * time.Millisecond)
+		}
+		a.stageIndicator(c)
 		// 网页全屏 draws no top bar: the stage's top edge moves the window.
 		if a.theater && !a.fullScreen() {
 			ui.Box(c.Key("hg-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()

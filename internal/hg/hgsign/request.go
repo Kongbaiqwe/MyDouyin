@@ -26,6 +26,14 @@ func SignPOST(path string, pairs [][2]string, nowMillis int64, deviceID, version
 }
 
 func signRequest(path string, pairs [][2]string, nowMillis int64, deviceID, versionName string, body []byte, entropy *Entropy) (string, map[string]string) {
+	query, headers, _ := signRequestWithEnv(path, pairs, nowMillis, deviceID, versionName, body, entropy, func(query, devID string) (MedusaEnv, []byte) {
+		env := requestMedusaEnv(query, devID)
+		return env, env.flags()
+	})
+	return query, headers
+}
+
+func signRequestWithEnv(path string, pairs [][2]string, nowMillis int64, deviceID, versionName string, body []byte, entropy *Entropy, envFn func(query, deviceID string) (MedusaEnv, []byte)) (string, map[string]string, uint32) {
 	ent := Entropy{}
 	if entropy != nil {
 		ent = *entropy
@@ -58,7 +66,7 @@ func signRequest(path string, pairs [][2]string, nowMillis int64, deviceID, vers
 	if ent.NowSecs == 0 {
 		ent.NowSecs = int64(khronos)
 	}
-	env := requestMedusaEnv(query, deviceID)
+	env, flags := envFn(query, deviceID)
 	headers := map[string]string{
 		"Accept":                    "application/json; charset=utf-8,application/x-protobuf",
 		"x-xs-from-web":             "0",
@@ -70,9 +78,9 @@ func signRequest(path string, pairs [][2]string, nowMillis int64, deviceID, vers
 		"x-khronos":                 strconv.FormatUint(uint64(khronos), 10),
 		"x-ladon":                   base64.StdEncoding.EncodeToString(be32(khronos)),
 		"x-argus":                   base64.StdEncoding.EncodeToString(le32(khronos)),
-		"x-gorgon":                  xGorgonFlags(query, body, hasBody, khronos, ent.GorgonRandom, env.flags()),
+		"x-gorgon":                  xGorgonFlags(query, body, hasBody, khronos, ent.GorgonRandom, flags),
 		"x-helios":                  heliosV5(khronos, ent.HeliosRandom),
-		"x-medusa":                  assembleMedusaV5(medusaIn, deviceID, env, ent.medusaRandom()),
+		"x-medusa":                  assembleMedusaV5WithFlags(medusaIn, deviceID, env, ent.medusaRandom(), flags),
 		"x-tt-dt":                   "",
 	}
 	if hasBody {
@@ -80,7 +88,7 @@ func signRequest(path string, pairs [][2]string, nowMillis int64, deviceID, vers
 		sum := md5Raw(body)
 		headers["x-ss-stub"] = strings.ToUpper(hex.EncodeToString(sum[:]))
 	}
-	return query, headers
+	return query, headers, khronos
 }
 
 func encodeQuery(pairs [][2]string) string {

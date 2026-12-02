@@ -5,14 +5,18 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -104,9 +108,9 @@ func TestSplitMKVLacedFrames(t *testing.T) {
 
 	// 3: EBML lacing (3 frames: 5, 3 [delta -2], 4 [remainder])
 	var ebml bytes.Buffer
-	ebml.WriteByte(2)          // 3 frames
-	ebml.WriteByte(0x80 | 5)   // first size = 5
-	ebml.WriteByte(0x80 | 61)  // signed delta = 61 - 63 = -2 -> size = 3
+	ebml.WriteByte(2)         // 3 frames
+	ebml.WriteByte(0x80 | 5)  // first size = 5
+	ebml.WriteByte(0x80 | 61) // signed delta = 61 - 63 = -2 -> size = 3
 	ebml.WriteString("12345abcWXYZ")
 	frames = splitMKVLacedFrames(ebml.Bytes(), 3)
 	if len(frames) != 3 || string(frames[0]) != "12345" || string(frames[1]) != "abc" || string(frames[2]) != "WXYZ" {
@@ -177,9 +181,9 @@ func TestParseMKVMetadataAndTrackSelection(t *testing.T) {
 	}, nil))
 
 	colourBox := encodeTestEBML(ebmlIDColour, bytes.Join([][]byte{
-		encodeTestEBML(ebmlIDColourPrimaries, []byte{9}),      // BT.2020
-		encodeTestEBML(ebmlIDTransferChar, []byte{16}),        // PQ
-		encodeTestEBML(ebmlIDMatrixCoefficients, []byte{9}),   // BT.2020nc
+		encodeTestEBML(ebmlIDColourPrimaries, []byte{9}),    // BT.2020
+		encodeTestEBML(ebmlIDTransferChar, []byte{16}),      // PQ
+		encodeTestEBML(ebmlIDMatrixCoefficients, []byte{9}), // BT.2020nc
 	}, nil))
 	videoBox := encodeTestEBML(ebmlIDVideo, bytes.Join([][]byte{
 		encodeTestEBML(ebmlIDPixelWidth, []byte{0x0F, 0x00}),  // 3840
@@ -226,7 +230,7 @@ func TestParseMKVMetadataAndTrackSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("selectMKVTracks: %v", err)
 	}
-	if v.number != 2 || v.mp4Codec != "hvc1" || v.width != 3840 || v.height != 2160 || !v.hasColour || v.transfer != 16 {
+	if v.number != 2 || v.mp4Codec != "hvc1" || v.width != 3840 || v.height != 2160 || v.colour == nil || v.colour.transfer != 16 {
 		t.Fatalf("unexpected selected video track: %+v", v)
 	}
 	if a == nil || a.number != 4 || a.mp4Codec != "mp4a" || a.sampleRate != 48000 || a.channels != 2 {
@@ -245,7 +249,7 @@ func TestParseMKVMetadataAndTrackSelection(t *testing.T) {
 	}
 }
 
-func generateFFmpegMKV(t *testing.T, dir, name, videoCodec string) string {
+func generateFFmpegMKV(t *testing.T, dir, name, videoCodec, audioCodec string) string {
 	t.Helper()
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -271,12 +275,16 @@ func generateFFmpegMKV(t *testing.T, dir, name, videoCodec string) string {
 	default:
 		t.Fatalf("unsupported codec %s", videoCodec)
 	}
-	args = append(args,
-		"-pix_fmt", "yuv420p",
-		"-c:a", "aac", "-b:a", "64k", "-ac", "2", "-ar", "48000",
-		"-f", "matroska",
-		outPath,
-	)
+	args = append(args, "-pix_fmt", "yuv420p")
+	switch audioCodec {
+	case "aac":
+		args = append(args, "-c:a", "aac", "-b:a", "64k", "-ac", "2")
+	case "eac3":
+		args = append(args, "-c:a", "eac3", "-b:a", "384k", "-ac", "6")
+	default:
+		t.Fatalf("unsupported audio codec %s", audioCodec)
+	}
+	args = append(args, "-ar", "48000", "-f", "matroska", outPath)
 	cmd := exec.Command(ffmpegPath, args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("ffmpeg %s mkv failed: %v\n%s", videoCodec, err, string(out))
@@ -297,35 +305,52 @@ func serveMKVFile(t *testing.T, mkvPath string) *httptest.Server {
 	}))
 }
 
-func verifyRemuxedMKVWithFFprobe(t *testing.T, dir, proxyM3U8, wantCodec string) {
+func getText(t *testing.T, u string) string {
 	t.Helper()
-	resp, err := http.Get(proxyM3U8)
+	resp, err := http.Get(u)
 	if err != nil {
-		t.Fatalf("GET proxy playlist: %v", err)
+		t.Fatalf("GET %s: %v", u, err)
 	}
-	plBytes, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	pl := string(plBytes)
-	if !strings.Contains(pl, "#EXT-X-VERSION:7") || !strings.Contains(pl, "#EXT-X-PLAYLIST-TYPE:VOD") {
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s: HTTP %d: %s", u, resp.StatusCode, b)
+	}
+	return string(b)
+}
+
+// fetchMKVPlaylists follows the master playlist at masterURL to its one
+// variant, and returns the master and the variant's init and segment URLs.
+func fetchMKVPlaylists(t *testing.T, masterURL string) (master, initURL string, segURLs []string) {
+	t.Helper()
+	master = getText(t, masterURL)
+	lines := strings.Split(strings.TrimSpace(master), "\n")
+	if !strings.Contains(master, "#EXT-X-STREAM-INF:") || !strings.Contains(master, `CODECS="`) {
+		t.Fatalf("MKV master playlist has no variant with CODECS:\n%s", master)
+	}
+	base, _ := url.Parse(masterURL)
+	mediaURL := base.ResolveReference(&url.URL{Path: strings.TrimSpace(lines[len(lines)-1])})
+	pl := getText(t, mediaURL.String())
+	if !strings.Contains(pl, "#EXT-X-VERSION:7") || !strings.Contains(pl, "#EXT-X-PLAYLIST-TYPE:VOD") || !strings.Contains(pl, "#EXT-X-ENDLIST") {
 		t.Fatalf("unexpected virtual MKV playlist:\n%s", pl)
 	}
-	if !strings.Contains(pl, "/init.mp4") || !strings.Contains(pl, "/mkv/0.m4s") || !strings.Contains(pl, "#EXT-X-ENDLIST") {
-		t.Fatalf("virtual MKV playlist missing required directives:\n%s", pl)
-	}
-
-	var initURL string
-	var segURLs []string
 	for _, line := range strings.Split(pl, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "#EXT-X-MAP:URI=") {
-			initURL = strings.Trim(strings.TrimPrefix(line, "#EXT-X-MAP:URI="), `"`)
-		} else if strings.HasPrefix(line, "http://") {
-			segURLs = append(segURLs, line)
+			initURL = mediaURL.ResolveReference(&url.URL{Path: strings.Trim(strings.TrimPrefix(line, "#EXT-X-MAP:URI="), `"`)}).String()
+		} else if line != "" && !strings.HasPrefix(line, "#") {
+			segURLs = append(segURLs, mediaURL.ResolveReference(&url.URL{Path: line}).String())
 		}
 	}
 	if initURL == "" || len(segURLs) == 0 {
 		t.Fatalf("failed to extract initURL=%q segURLs=%v from playlist:\n%s", initURL, segURLs, pl)
 	}
+	return master, initURL, segURLs
+}
+
+func verifyRemuxedMKVWithFFprobe(t *testing.T, dir, proxyM3U8, wantCodec, wantAudio string) {
+	t.Helper()
+	_, initURL, segURLs := fetchMKVPlaylists(t, proxyM3U8)
 
 	var combined bytes.Buffer
 	fetchInto := func(u string) {
@@ -385,12 +410,12 @@ func verifyRemuxedMKVWithFFprobe(t *testing.T, dir, proxyM3U8, wantCodec string)
 		if s.CodecType == "video" && s.CodecName == wantCodec && s.Width == 320 && s.Height == 180 {
 			gotVideo = true
 		}
-		if s.CodecType == "audio" && s.CodecName == "aac" && s.SampleRate == "48000" {
+		if s.CodecType == "audio" && s.CodecName == wantAudio && s.SampleRate == "48000" {
 			gotAudio = true
 		}
 	}
 	if !gotVideo || !gotAudio {
-		t.Fatalf("ffprobe did not find expected %s+aac streams: %+v", wantCodec, parsed.Streams)
+		t.Fatalf("ffprobe did not find expected %s+%s streams: %+v", wantCodec, wantAudio, parsed.Streams)
 	}
 }
 
@@ -400,18 +425,21 @@ func TestMKVRemuxHEVCAndH264WithAVFoundationAndSeek(t *testing.T) {
 	cases := []struct {
 		name      string
 		codec     string
+		audio     string
 		urlPath   string
 		useClient bool
 	}{
 		// Mirror Baidu/Quark netdisk URL (no .mkv extension, custom Client set by TVBox).
-		{name: "hevc_bframes_netdisk", codec: "hevc", urlPath: "/chunk?id=4k_hevc", useClient: true},
+		{name: "hevc_bframes_netdisk", codec: "hevc", audio: "aac", urlPath: "/chunk?id=4k_hevc", useClient: true},
 		// Direct .mkv URL without custom Client (exercises live_darwin.go .mkv routing).
-		{name: "h264_bframes_direct", codec: "h264", urlPath: "/movie.mkv", useClient: false},
+		{name: "h264_bframes_direct", codec: "h264", audio: "aac", urlPath: "/movie.mkv", useClient: false},
+		// 5.1 E-AC-3, its dec3 read from the first frame.
+		{name: "hevc_eac3_51", codec: "hevc", audio: "eac3", urlPath: "/movie.mkv", useClient: false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			mkvPath := generateFFmpegMKV(t, dir, tc.name+".mkv", tc.codec)
+			mkvPath := generateFFmpegMKV(t, dir, tc.name+".mkv", tc.codec, tc.audio)
 			srv := serveMKVFile(t, mkvPath)
 			defer srv.Close()
 
@@ -430,7 +458,7 @@ func TestMKVRemuxHEVCAndH264WithAVFoundationAndSeek(t *testing.T) {
 			if !strings.HasSuffix(pu, ".m3u8") {
 				t.Fatalf("expected MKV proxy URL to end with .m3u8, got %s", pu)
 			}
-			verifyRemuxedMKVWithFFprobe(t, dir, pu, tc.codec)
+			verifyRemuxedMKVWithFFprobe(t, dir, pu, tc.codec, tc.audio)
 
 			// 2. On macOS, prove AVFoundation natively decodes the remuxed MKV and supports Seek.
 			if runtime.GOOS != "darwin" {
@@ -504,11 +532,11 @@ func TestMKVRemoteRangeCuesAndSegments(t *testing.T) {
 		t.Fatalf("expected MKV > %d bytes to test remote Cues/Range, got %d bytes", vodHeadCacheSize, len(data))
 	}
 
-	var rangeReqs int
+	var rangeReqs atomic.Int64
 	modTime := time.Now().UTC().Truncate(time.Second)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if rng := r.Header.Get("Range"); rng != "" && !strings.HasPrefix(rng, "bytes=0-") {
-			rangeReqs++
+			rangeReqs.Add(1)
 		}
 		w.Header().Set("Content-Type", "video/x-matroska")
 		http.ServeContent(w, r, "", modTime, bytes.NewReader(data))
@@ -520,41 +548,287 @@ func TestMKVRemoteRangeCuesAndSegments(t *testing.T) {
 		t.Fatalf("registerOptions: %v", err)
 	}
 	defer release()
-	if rangeReqs == 0 {
+	if rangeReqs.Load() == 0 {
 		t.Fatal("expected HTTP Range request to fetch remote Cues beyond head buffer")
 	}
 
 	// Fetch playlist and last segment (beyond head) to verify Range cluster remuxing.
-	resp, err := http.Get(pu)
-	if err != nil {
-		t.Fatalf("GET playlist: %v", err)
-	}
-	plBytes, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	pl := string(plBytes)
-	var segURLs []string
-	for _, line := range strings.Split(pl, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "http://") {
-			segURLs = append(segURLs, line)
-		}
-	}
+	_, _, segURLs := fetchMKVPlaylists(t, pu)
 	if len(segURLs) < 2 {
-		t.Fatalf("expected >= 2 HLS segments for 10s MKV, got %d:\n%s", len(segURLs), pl)
+		t.Fatalf("expected >= 2 HLS segments for 10s MKV, got %d", len(segURLs))
 	}
 
-	beforeSeg := rangeReqs
-	segResp, err := http.Get(segURLs[len(segURLs)-1])
-	if err != nil {
-		t.Fatalf("GET last segment: %v", err)
+	beforeSeg := rangeReqs.Load()
+	segBytes := getText(t, segURLs[len(segURLs)-1])
+	if len(segBytes) == 0 {
+		t.Fatal("last segment is empty")
 	}
-	segBytes, _ := io.ReadAll(segResp.Body)
-	segResp.Body.Close()
-	if segResp.StatusCode != http.StatusOK || len(segBytes) == 0 {
-		t.Fatalf("last segment HTTP %d, len=%d", segResp.StatusCode, len(segBytes))
-	}
-	if rangeReqs <= beforeSeg {
+	if rangeReqs.Load() <= beforeSeg {
 		t.Fatal("expected HTTP Range request for tail MKV segment")
 	}
-	t.Logf("MKV size=%d bytes, segments=%d, remote Range requests=%d", len(data), len(segURLs), rangeReqs)
+
+	// Seeking back to it replays the segment from the cache, not the netdisk.
+	beforeAgain := rangeReqs.Load()
+	if again := getText(t, segURLs[len(segURLs)-1]); again != segBytes {
+		t.Fatal("cached segment differs from the first remux")
+	}
+	if n := rangeReqs.Load() - beforeAgain; n != 0 {
+		t.Fatalf("replaying a recent segment made %d upstream Range requests, want 0", n)
+	}
+	t.Logf("MKV size=%d bytes, segments=%d, remote Range requests=%d", len(data), len(segURLs), rangeReqs.Load())
+}
+
+// boxPayload is the payload of the first typ box in b.
+func boxPayload(t *testing.T, b []byte, typ string) []byte {
+	t.Helper()
+	i := bytes.Index(b, []byte(typ))
+	if i < 4 {
+		t.Fatalf("no %s box", typ)
+	}
+	return b[i+4 : i-4+int(binary.BigEndian.Uint32(b[i-4:]))]
+}
+
+func testMKVTrack(number, trackType byte, codecID string, codecPrivate []byte, more ...[]byte) []byte {
+	kids := [][]byte{
+		encodeTestEBML(ebmlIDTrackNumber, []byte{number}),
+		encodeTestEBML(ebmlIDTrackType, []byte{trackType}),
+		encodeTestEBML(ebmlIDCodecID, []byte(codecID)),
+	}
+	if codecPrivate != nil {
+		kids = append(kids, encodeTestEBML(ebmlIDCodecPrivate, codecPrivate))
+	}
+	return encodeTestEBML(ebmlIDTrackEntry, bytes.Join(append(kids, more...), nil))
+}
+
+func testMKVVideo(more ...[]byte) []byte {
+	return encodeTestEBML(ebmlIDVideo, bytes.Join(append([][]byte{
+		encodeTestEBML(ebmlIDPixelWidth, []byte{0x0F, 0x00}),
+		encodeTestEBML(ebmlIDPixelHeight, []byte{0x08, 0x70}),
+	}, more...), nil))
+}
+
+// testHVCC is an hvcC of Main 10, level 5.1, as its codec string tells.
+func testHVCC() []byte {
+	c := make([]byte, 23)
+	c[0], c[1], c[6], c[12] = 1, 0x02, 0x90, 153
+	binary.BigEndian.PutUint32(c[2:], 0x20000000)
+	return c
+}
+
+func TestMKVHDRAndDolbyVisionMetadata(t *testing.T) {
+	f32 := func(v float64) []byte { return binary.BigEndian.AppendUint32(nil, math.Float32bits(float32(v))) }
+	var md [][]byte
+	for i, v := range []float64{0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290, 1000, 0.005} {
+		md = append(md, encodeTestEBML(ebmlIDPrimaryRChromaX+uint32(i), f32(v)))
+	}
+	// Only the transfer is given: primaries and matrix are unspecified.
+	colour := encodeTestEBML(ebmlIDColour, bytes.Join([][]byte{
+		encodeTestEBML(ebmlIDTransferChar, []byte{16}),
+		encodeTestEBML(ebmlIDMaxCLL, []byte{0x03, 0xE8}),
+		encodeTestEBML(ebmlIDMaxFALL, []byte{0x01, 0x90}),
+		encodeTestEBML(ebmlIDMasteringMetadata, bytes.Join(md, nil)),
+	}, nil))
+
+	cases := []struct {
+		name            string
+		box             string
+		profile, compat byte
+		entry, codecs   string
+		supplemental    string
+		keepsDV         bool
+	}{
+		{"profile 5", "dvcC", 5, 0, "dvh1", `CODECS="dvh1.05.06"`, "", true},
+		{"profile 8.1", "dvvC", 8, 1, "hvc1", `CODECS="hvc1.2.4.L153.90"`, `SUPPLEMENTAL-CODECS="dvh1.08.06/db1p"`, true},
+		{"profile 7 plays its HDR10 base layer", "dvcC", 7, 6, "hvc1", `CODECS="hvc1.2.4.L153.90"`, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := make([]byte, 24)
+			rec[0], rec[2], rec[3], rec[4] = 1, tc.profile<<1, 6<<3|0x05, tc.compat<<4
+			mapping := encodeTestEBML(ebmlIDBlockAdditionMapping, bytes.Join([][]byte{
+				encodeTestEBML(ebmlIDBlockAddIDType, []byte(tc.box)),
+				encodeTestEBML(ebmlIDBlockAddIDExtraData, rec),
+			}, nil))
+			v, _, err := selectMKVTracks(parseMKVTracks(testMKVTrack(1, 1, "V_MPEGH/ISO/HEVC", testHVCC(), testMKVVideo(colour), mapping)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			init, err := buildMKVInitMP4(v, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(init, []byte(tc.entry)) || (tc.entry == "dvh1") == bytes.Contains(init, []byte("hvc1")) {
+				t.Fatalf("sample entry is not %s", tc.entry)
+			}
+			if got := bytes.Contains(init, []byte(tc.box)); got != tc.keepsDV {
+				t.Fatalf("%s box present = %v, want %v", tc.box, got, tc.keepsDV)
+			}
+			if tc.keepsDV && !bytes.Equal(boxPayload(t, init, tc.box), rec) {
+				t.Fatalf("%s box = %x, want %x", tc.box, boxPayload(t, init, tc.box), rec)
+			}
+			if got, want := boxPayload(t, init, "colr"), []byte("nclx\x00\x02\x00\x10\x00\x02\x00"); !bytes.Equal(got, want) {
+				t.Fatalf("colr = %x, want %x", got, want)
+			}
+			var mdcv struct {
+				G, B, R, WP [2]uint16
+				Max, Min    uint32
+			}
+			if err := binary.Read(bytes.NewReader(boxPayload(t, init, "mdcv")), binary.BigEndian, &mdcv); err != nil {
+				t.Fatal(err)
+			}
+			if mdcv.G != [2]uint16{8500, 39850} || mdcv.B != [2]uint16{6550, 2300} || mdcv.R != [2]uint16{35400, 14600} ||
+				mdcv.WP != [2]uint16{15635, 16450} || mdcv.Max != 10_000_000 || mdcv.Min != 50 {
+				t.Fatalf("mdcv = %+v", mdcv)
+			}
+			if got := boxPayload(t, init, "clli"); !bytes.Equal(got, []byte{0x03, 0xE8, 0x01, 0x90}) {
+				t.Fatalf("clli = %x, want MaxCLL 1000, MaxFALL 400", got)
+			}
+
+			master := (&mkvPlan{video: v, segments: []mkvSegment{{end: 2 << 20, duration: 4}}}).masterPlaylist()
+			if !strings.Contains(master, tc.codecs) || !strings.Contains(master, "VIDEO-RANGE=PQ") || !strings.Contains(master, "RESOLUTION=3840x2160") {
+				t.Fatalf("master playlist:\n%s", master)
+			}
+			if tc.supplemental != "" != strings.Contains(master, "SUPPLEMENTAL-CODECS") || !strings.Contains(master, tc.supplemental) {
+				t.Fatalf("master playlist, want %q:\n%s", tc.supplemental, master)
+			}
+		})
+	}
+}
+
+func TestMKVNeedsExternalPlayerButPassesThroughToOne(t *testing.T) {
+	hevc := testMKVTrack(1, 1, "V_MPEGH/ISO/HEVC", testHVCC(), testMKVVideo())
+	trueHD := testMKVTrack(2, 2, "A_TRUEHD", nil)
+	for _, tc := range []struct {
+		name   string
+		tracks []byte
+		why    string
+	}{
+		{"TrueHD only", append(append([]byte(nil), hevc...), trueHD...), "A_TRUEHD"},
+		{"10-bit H.264", append(testMKVTrack(1, 1, "V_MPEG4/ISO/AVC", []byte{1, 110, 0, 30, 0xFF, 0xE1, 0}, testMKVVideo()),
+			testMKVTrack(2, 2, "A_AAC", []byte{0x11, 0x90})...), "10-bit"},
+	} {
+		_, _, err := selectMKVTracks(parseMKVTracks(tc.tracks))
+		if !errors.Is(err, ErrNeedsExternalPlayer) || !strings.Contains(err.Error(), tc.why) {
+			t.Fatalf("%s: err = %v, want ErrNeedsExternalPlayer naming %s", tc.name, err, tc.why)
+		}
+	}
+
+	file := append(encodeTestEBML(ebmlIDHeader, encodeTestEBML(0x4282, []byte("matroska"))),
+		encodeTestEBML(ebmlIDSegment, encodeTestEBML(ebmlIDTracks, append(append([]byte(nil), hevc...), trueHD...)))...)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/x-matroska")
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(file))
+	}))
+	defer srv.Close()
+
+	// The built-in player is told why it cannot play the file...
+	if _, rel, err := localProxy.register(context.Background(), srv.URL+"/movie.mkv", nil, true); !errors.Is(err, ErrNeedsExternalPlayer) {
+		if rel != nil {
+			rel()
+		}
+		t.Fatalf("register: err = %v, want ErrNeedsExternalPlayer", err)
+	}
+	// ...and an external player gets the file as it is.
+	pu, release, err := ExposeProxy(context.Background(), srv.URL+"/movie.mkv", StreamOptions{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if got := getText(t, pu); got != string(file) {
+		t.Fatalf("external player got %d bytes, not the file's %d", len(got), len(file))
+	}
+}
+
+func TestMKVSelectKeepsDolbyAudioOverLaterAAC(t *testing.T) {
+	_, a, err := selectMKVTracks(parseMKVTracks(bytes.Join([][]byte{
+		testMKVTrack(1, 1, "V_MPEGH/ISO/HEVC", testHVCC(), testMKVVideo()),
+		testMKVTrack(2, 2, "A_EAC3", nil),
+		testMKVTrack(3, 2, "A_AAC", []byte{0x11, 0x90}),
+	}, nil)))
+	if err != nil || a == nil || a.mp4Codec != "ec-3" {
+		t.Fatalf("selected audio %+v, err %v; want the first track, E-AC-3", a, err)
+	}
+}
+
+// The dac3/dec3 built from a stream's first frame match what FFmpeg's MP4
+// muxer writes for the same stream.
+func TestMKVDolbyAudioConfigMatchesFFmpeg(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found in PATH")
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct{ codec, box, channels string }{
+		{"ac3", "dac3", "2"},
+		{"eac3", "dec3", "6"},
+	} {
+		raw, mp4 := filepath.Join(dir, "a."+tc.codec), filepath.Join(dir, tc.codec+".mp4")
+		for _, args := range [][]string{
+			{"-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1", "-ac", tc.channels, "-c:a", tc.codec, "-f", tc.codec, raw},
+			{"-y", "-i", raw, "-c", "copy", mp4},
+		} {
+			if out, err := exec.Command(ffmpegPath, args...).CombinedOutput(); err != nil {
+				t.Fatalf("ffmpeg %v: %v\n%s", args, err, out)
+			}
+		}
+		stream, _ := os.ReadFile(raw)
+		muxed, _ := os.ReadFile(mp4)
+		frame := stream
+		if h, ok := parseAC3Syncframe(stream); ok && h.eac3 {
+			frame = stream[:h.size]
+		}
+		a := &mkvTrack{}
+		configureDolbyAudio(a, frame)
+		want := append([]byte(tc.box), boxPayload(t, muxed, tc.box)...)
+		if got := a.audioConfig; len(got) < 4 || !bytes.Equal(got[4:], want) {
+			t.Fatalf("%s: %s = %x, FFmpeg wrote %x", tc.codec, tc.box, got, want)
+		}
+		if a.sampleRate != 48000 || a.frameSamples != 1536 {
+			t.Fatalf("%s: sample rate %d, %d samples a frame", tc.codec, a.sampleRate, a.frameSamples)
+		}
+	}
+}
+
+// Each segment's video ends where the next one's starts, open GOPs included:
+// their leading B-frames come before the keyframe a cue names.
+func TestMKVSegmentsTimelineIsContinuous(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found in PATH")
+	}
+	mkv := filepath.Join(t.TempDir(), "open-gop.mkv")
+	if out, err := exec.Command(ffmpegPath, "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=14",
+		"-c:v", "libx265", "-preset", "ultrafast",
+		"-x265-params", "log-level=error:keyint=27:min-keyint=27:bframes=3:b-adapt=0:open-gop=1:scenecut=0",
+		"-pix_fmt", "yuv420p", "-an", "-f", "matroska", mkv,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v\n%s", err, out)
+	}
+	srv := serveMKVFile(t, mkv)
+	defer srv.Close()
+	pu, release, err := localProxy.register(context.Background(), srv.URL+"/open-gop.mkv", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	_, _, segURLs := fetchMKVPlaylists(t, pu)
+	if len(segURLs) < 2 {
+		t.Fatalf("want >= 2 segments, got %d", len(segURLs))
+	}
+	var prevEnd uint64
+	for i, u := range segURLs {
+		frag := []byte(getText(t, u))
+		start := binary.BigEndian.Uint64(boxPayload(t, frag, "tfdt")[4:])
+		trun := boxPayload(t, frag, "trun")
+		end := start
+		for j := range binary.BigEndian.Uint32(trun[4:]) {
+			end += uint64(binary.BigEndian.Uint32(trun[12+16*j:]))
+		}
+		if i > 0 && start != prevEnd {
+			t.Fatalf("segment %d starts at %d, segment %d ended at %d", i, start, i-1, prevEnd)
+		}
+		prevEnd = end
+	}
 }

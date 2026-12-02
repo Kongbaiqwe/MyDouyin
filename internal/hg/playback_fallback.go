@@ -12,9 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	mrand "math/rand/v2"
 	"net/http"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,89 +26,297 @@ import (
 )
 
 const (
-	pathPlaybackV5     = "/novel/player/multi_video_model/player/v1"
-	pathPlaybackLegacy = "/novel/player/video_model/v1/"
+	pathPlaybackV5     = defaultV5PlayerPath
+	pathPlaybackLegacy = defaultLegacyPath
 )
 
-// resolveFallbackPlayback asks the playback API for episodeID under content
-// types other than the SDK's fixed 1004: the known type first, then PUGC on
-// the V5 endpoint, then the legacy endpoint with video_id_type 1. It is
-// anonymous: no account cookie or token is ever attached.
-func (c *Client) resolveFallbackPlayback(ctx context.Context, episodeID string, contentType int) (Playback, error) {
-	var keys []string
-	if contentType > 0 && contentType != ContentTypeMotionComic {
-		keys = append(keys, strconv.Itoa(contentType))
+// PlaybackAttempt records one gateway-rejected (empty HTTP 200) playback route
+// probe for diagnostics and error classification.
+type PlaybackAttempt struct {
+	Route        PlaybackRoute
+	Path         string
+	HTTPStatus   int
+	BodyLen      int
+	LogID        string
+	ServerTiming string
+}
+
+// PlaybackGatewayError reports that local playback routes returned empty HTTP
+// 200 responses. It wraps sdk.ErrAnonymousLimited without forcing device resets.
+type PlaybackGatewayError struct {
+	EpisodeID string
+	Attempts  []PlaybackAttempt
+}
+
+func (e *PlaybackGatewayError) Error() string {
+	if e == nil {
+		return "hg: playback gateway returned empty response"
 	}
-	if pugc := strconv.Itoa(ContentTypePUGC); !slices.Contains(keys, pugc) {
-		keys = append(keys, pugc)
-	}
-	var lastErr error
-	for _, key := range keys {
-		start := time.Now()
-		raw, err := c.fallbackPost(ctx, pathPlaybackV5, map[string]any{
-			"biz_param": map[string]any{
-				"detail_page_version": 0, "device_level": 1, "disable_digg_stat": false,
-				"disable_video_relate_book": false, "need_all_video_definition": true,
-				"need_mp4_align": false, "use_os_player": false, "use_server_dns": false, "video_platform": 1024,
-			},
-			"mixed_video_id_map": map[string][]string{key: {episodeID}},
-			"dr_scene":           "player",
-		})
-		if err == nil {
-			var pb Playback
-			if pb, err = parseFallbackPlayback(raw, key, episodeID); err == nil {
-				ct, _ := strconv.Atoi(key)
-				c.noteContentType(episodeID, ct)
-				hgTracef("stage=fallback-v5 episode=%s content_type=%s dur=%s streams=%d", episodeID, key, hgTraceDur(start), len(pb.Streams))
-				return pb, nil
-			}
+	parts := make([]string, 0, len(e.Attempts))
+	for _, a := range e.Attempts {
+		s := fmt.Sprintf("%s(http=%d,len=%d", a.Route, a.HTTPStatus, a.BodyLen)
+		if a.LogID != "" {
+			s += ",logid=" + a.LogID
 		}
-		hgTracef("stage=fallback-v5 episode=%s content_type=%s dur=%s err=%v", episodeID, key, hgTraceDur(start), err)
-		if ctx.Err() != nil {
-			return Playback{}, ctx.Err()
+		if a.ServerTiming != "" {
+			s += ",timing=" + a.ServerTiming
 		}
-		lastErr = err
+		s += ")"
+		parts = append(parts, s)
 	}
+	if len(parts) == 0 {
+		return fmt.Sprintf("hg: playback gateway empty response for episode %s", e.EpisodeID)
+	}
+	return fmt.Sprintf("hg: playback gateway empty response for episode %s: %s", e.EpisodeID, strings.Join(parts, ", "))
+}
+
+func (e *PlaybackGatewayError) Unwrap() error {
+	return sdk.ErrAnonymousLimited
+}
+
+func (e *PlaybackGatewayError) LastLogID() string {
+	if e == nil {
+		return ""
+	}
+	for i := len(e.Attempts) - 1; i >= 0; i-- {
+		if id := strings.TrimSpace(e.Attempts[i].LogID); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+type playbackPassResult struct {
+	pb                 Playback
+	err                error
+	contentUnavailable bool
+}
+
+func (c *Client) resolveLocalPlayback(ctx context.Context, episodeID string, contentType int, cfg PlaybackConfig) (Playback, error) {
 	start := time.Now()
-	raw, err := c.fallbackPost(ctx, pathPlaybackLegacy, map[string]any{
-		"video_id": episodeID,
-		"biz_param": map[string]any{
-			"video_id_type":             1,
-			"need_all_video_definition": true,
-			"video_platform":            3,
-		},
-	})
-	if err == nil {
-		var pb Playback
-		if pb, err = parseFallbackPlayback(raw, "", episodeID); err == nil {
-			hgTracef("stage=fallback-legacy episode=%s dur=%s streams=%d", episodeID, hgTraceDur(start), len(pb.Streams))
-			return pb, nil
-		}
+	hgTracef("stage=resolve-local-start episode=%s content_type=%d", episodeID, contentType)
+	dev, err := c.fallbackIdentity(ctx)
+	if err != nil {
+		hgTracef("stage=resolve-local-identity episode=%s dur=%s err=%v", episodeID, hgTraceDur(start), err)
+		return Playback{}, err
 	}
-	hgTracef("stage=fallback-legacy episode=%s dur=%s err=%v", episodeID, hgTraceDur(start), err)
+	if contentType == ContentTypePUGC {
+		res := c.runPlaybackPass(ctx, dev, episodeID, strconv.Itoa(ContentTypePUGC), 1, cfg, true)
+		if res.err == nil {
+			c.noteContentType(episodeID, ContentTypePUGC)
+			hgTracef("stage=resolve-local-done episode=%s content_type=%d dur=%s streams=%d", episodeID, ContentTypePUGC, hgTraceDur(start), len(res.pb.Streams))
+			return res.pb, nil
+		}
+		hgTracef("stage=resolve-local-done episode=%s content_type=%d dur=%s err=%v", episodeID, ContentTypePUGC, hgTraceDur(start), res.err)
+		return Playback{}, res.err
+	}
+
+	ctKey := strconv.Itoa(ContentTypeMotionComic)
+	if contentType > 0 {
+		ctKey = strconv.Itoa(contentType)
+	}
+	res := c.runPlaybackPass(ctx, dev, episodeID, ctKey, 0, cfg, false)
+	if res.err == nil {
+		if contentType > 0 {
+			c.noteContentType(episodeID, contentType)
+		}
+		hgTracef("stage=resolve-local-done episode=%s content_type=%s dur=%s streams=%d", episodeID, ctKey, hgTraceDur(start), len(res.pb.Streams))
+		return res.pb, nil
+	}
+	hgTracef("stage=resolve-local-done episode=%s content_type=%s dur=%s err=%v", episodeID, ctKey, hgTraceDur(start), res.err)
 	if ctx.Err() != nil {
 		return Playback{}, ctx.Err()
 	}
-	return Playback{}, cmp.Or(err, lastErr)
+	if !res.contentUnavailable {
+		return Playback{}, res.err
+	}
+
+	pugcRes := c.runPlaybackPass(ctx, dev, episodeID, strconv.Itoa(ContentTypePUGC), 1, cfg, true)
+	if pugcRes.err == nil {
+		c.noteContentType(episodeID, ContentTypePUGC)
+		return pugcRes.pb, nil
+	}
+	if ctx.Err() != nil {
+		return Playback{}, ctx.Err()
+	}
+	return Playback{}, cmp.Or(pugcRes.err, res.err)
 }
 
-// fallbackPost sends one signed, gzipped JSON request as the anonymous device
-// and returns the body. Its headers carry no Cookie and no x-tt-token.
-func (c *Client) fallbackPost(ctx context.Context, path string, payload any) ([]byte, error) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
+func (c *Client) runPlaybackPass(ctx context.Context, dev deviceIdentity, episodeID, ctKey string, idType int, cfg PlaybackConfig, isPUGC bool) playbackPassResult {
+	routes := cfg.resolvedRoutes()
+	prof := cfg.SignProfile()
+
+	var (
+		attempts       []PlaybackAttempt
+		lastErr        error
+		contentMissing bool
+		skipToLegacy   bool
+	)
+
+	for _, route := range routes {
+		if err := ctx.Err(); err != nil {
+			return playbackPassResult{err: err}
+		}
+		if skipToLegacy && route != RouteLegacy {
+			continue
+		}
+
+		routeStart := time.Now()
+		raw, attempt, err := c.doPlaybackRoute(ctx, dev, route, episodeID, ctKey, idType, cfg, prof)
+		if err != nil {
+			if ctx.Err() != nil {
+				return playbackPassResult{err: ctx.Err()}
+			}
+			if isTerminalPlaybackError(err) {
+				hgTracef("stage=playback-route episode=%s route=%s ct=%s dur=%s err=%v", episodeID, route, ctKey, hgTraceDur(routeStart), err)
+				return playbackPassResult{err: err}
+			}
+			lastErr = err
+			hgTracef("stage=playback-route episode=%s route=%s ct=%s dur=%s err=%v", episodeID, route, ctKey, hgTraceDur(routeStart), err)
+			continue
+		}
+		if len(bytes.TrimSpace(raw)) == 0 {
+			log.Printf("hg: playback empty 200 ep=%s route=%s path=%s logid=%q timing=%q",
+				episodeID, attempt.Route, attempt.Path, attempt.LogID, attempt.ServerTiming)
+			attempts = append(attempts, attempt)
+			continue
+		}
+
+		parseCT := ctKey
+		if route == RouteLegacy {
+			parseCT = ""
+		}
+		pb, perr := parseFallbackPlayback(raw, parseCT, episodeID)
+		if perr == nil {
+			hgTracef("stage=playback-route episode=%s route=%s ct=%s dur=%s streams=%d", episodeID, route, ctKey, hgTraceDur(routeStart), len(pb.Streams))
+			return playbackPassResult{pb: pb}
+		}
+		if isTerminalPlaybackError(perr) {
+			return playbackPassResult{err: perr}
+		}
+		if errors.Is(perr, sdk.ErrContentUnavailable) {
+			contentMissing = true
+			lastErr = perr
+			if !isPUGC {
+				// Avoid wasting video_tab/legacy calls under video_id_type=0 when
+				// the playback API already answered 101000; fall back to PUGC next.
+				break
+			}
+			if route == RouteV5Player || route == RouteV5 {
+				// Under PUGC, skip redundant V5/video_tab calls after a V5 101000
+				// and go straight to legacy video_id_type=1.
+				skipToLegacy = true
+			}
+			continue
+		}
+		lastErr = perr
+		hgTracef("stage=playback-route episode=%s route=%s ct=%s dur=%s err=%v", episodeID, route, ctKey, hgTraceDur(routeStart), perr)
 	}
-	wire, err := gzipBytes(raw)
-	if err != nil {
-		return nil, err
+
+	if err := ctx.Err(); err != nil {
+		return playbackPassResult{err: err}
 	}
-	dev, err := c.fallbackIdentity(ctx)
-	if err != nil {
-		return nil, err
+	if len(attempts) > 0 && !contentMissing {
+		return playbackPassResult{err: &PlaybackGatewayError{EpisodeID: episodeID, Attempts: attempts}}
 	}
+	if lastErr == nil {
+		lastErr = errors.New("hg: playback model unavailable")
+	}
+	return playbackPassResult{err: lastErr, contentUnavailable: contentMissing}
+}
+
+func isTerminalPlaybackError(err error) bool {
+	return errors.Is(err, sdk.ErrAuthenticationRequired) ||
+		errors.Is(err, sdk.ErrChallengeRequired) ||
+		errors.Is(err, sdk.ErrRateLimited) ||
+		errors.Is(err, sdk.ErrDeviceRejected) ||
+		errors.Is(err, sdk.ErrDRMProtected)
+}
+
+func (c *Client) doPlaybackRoute(
+	ctx context.Context,
+	dev deviceIdentity,
+	route PlaybackRoute,
+	episodeID, ctKey string,
+	idType int,
+	cfg PlaybackConfig,
+	prof hgsign.SignProfile,
+) ([]byte, PlaybackAttempt, error) {
+	path := cfg.PathFor(route)
+	if path == "" {
+		return nil, PlaybackAttempt{}, fmt.Errorf("hg: unsupported playback route %q", route)
+	}
+	versionCode := cmp.Or(cfg.VersionCode, defaultPlaybackVersionCode)
+	versionName := cmp.Or(cfg.VersionName, defaultPlaybackVersionName)
 	now := time.Now().UnixMilli()
-	query, headers := hgsign.SignPOST(path, deviceQueryPairs(dev), now, dev.DeviceID, appVersionName, wire, nil)
+
+	var (
+		method    string
+		query     string
+		headers   map[string]string
+		bodyBytes []byte
+		gzipped   bool
+		err       error
+	)
+
+	switch route {
+	case RouteV5Player, RouteV5:
+		method = http.MethodPost
+		rawJSON, merr := json.Marshal(map[string]any{
+			"biz_param": map[string]any{
+				"detail_page_version":       0,
+				"device_level":              cfg.DeviceLevelValue(),
+				"disable_digg_stat":         false,
+				"disable_video_relate_book": false,
+				"need_all_video_definition": true,
+				"need_mp4_align":            false,
+				"use_os_player":             false,
+				"use_server_dns":            false,
+				"video_platform":            1024,
+			},
+			"mixed_video_id_map": map[string][]string{ctKey: {episodeID}},
+			"dr_scene":           "player",
+		})
+		if merr != nil {
+			return nil, PlaybackAttempt{}, merr
+		}
+		bodyBytes, err = gzipBytes(rawJSON)
+		if err != nil {
+			return nil, PlaybackAttempt{}, err
+		}
+		gzipped = true
+		query, headers, err = hgsign.SignPlaybackV5(playbackV5Pairs(dev, versionCode, versionName), now, bodyBytes, prof, nil)
+		if err != nil {
+			return nil, PlaybackAttempt{}, err
+		}
+
+	case RouteVideoTab:
+		method = http.MethodGet
+		pairs := playbackVideoTabPairs(dev, episodeID, strconv.Itoa(idType), cfg)
+		query, headers, err = hgsign.SignPlaybackV5(pairs, now, nil, prof, nil)
+		if err != nil {
+			return nil, PlaybackAttempt{}, err
+		}
+
+	case RouteLegacy:
+		method = http.MethodPost
+		bodyBytes, err = json.Marshal(map[string]any{
+			"video_id": episodeID,
+			"biz_param": map[string]any{
+				"video_id_type":             idType,
+				"need_all_video_definition": true,
+				"video_platform":            3,
+			},
+		})
+		if err != nil {
+			return nil, PlaybackAttempt{}, err
+		}
+		pairs := playbackLegacyPairs(dev, versionCode, versionName)
+		query, headers = hgsign.SignPlaybackLegacy(path, pairs, now, dev.DeviceID, versionName, bodyBytes, prof, nil)
+
+	default:
+		return nil, PlaybackAttempt{}, fmt.Errorf("hg: unsupported playback route %q", route)
+	}
 
 	c.mu.RLock()
 	base, hc := cmp.Or(c.fallbackBase, accountAPIBase), c.fallbackClient
@@ -117,31 +325,172 @@ func (c *Client) fallbackPost(ctx context.Context, path string, payload any) ([]
 	if hc == nil {
 		hc = newFallbackHTTPClient(direct)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path+"?"+query, bytes.NewReader(wire))
+
+	var bodyReader io.Reader
+	if bodyBytes != nil {
+		bodyReader = bytes.NewReader(bodyBytes)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path+"?"+query, bodyReader)
 	if err != nil {
-		return nil, err
+		return nil, PlaybackAttempt{}, err
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	d := dev.Device
+	d := dev.Device.OrDefault()
 	req.Header.Set("User-Agent", fmt.Sprintf("%s/%s (Linux; U; Android %s; zh_CN; %s; Build/%s; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)",
-		appPackage, appVersionCode, d.OSVersion, d.Model, d.Build))
-	req.Header.Set("Accept", "application/json; charset=utf-8,application/x-protobuf")
-	req.Header.Set("Content-Encoding", "gzip")
+		appPackage, versionCode, d.OSVersion, d.Model, d.Build))
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "application/json; charset=utf-8,application/x-protobuf")
+	}
+	if req.Header.Get("x-xs-from-web") == "" {
+		req.Header.Set("x-xs-from-web", "0")
+	}
+	if gzipped {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
 	req.Header.Set("x-ss-dp", appAID)
 	req.Header.Set("lc", "101")
 	req.Header.Set("x-reading-request", strconv.FormatInt(now, 10)+"-"+strconv.FormatInt(int64(mrand.Int32()), 10))
+	req.Header.Del("Cookie")
+	req.Header.Del("x-tt-token")
+	req.Header.Del("Authorization")
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, PlaybackAttempt{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("hg: playback fallback HTTP %d", resp.StatusCode)
+
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, PlaybackAttempt{}, fmt.Errorf("%w: playback HTTP %d", sdk.ErrAuthenticationRequired, resp.StatusCode)
+	case http.StatusTooManyRequests:
+		return nil, PlaybackAttempt{}, fmt.Errorf("%w: playback HTTP %d", sdk.ErrRateLimited, resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if resp.StatusCode != http.StatusOK {
+		return nil, PlaybackAttempt{}, fmt.Errorf("hg: playback HTTP %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return nil, PlaybackAttempt{}, err
+	}
+	attempt := PlaybackAttempt{
+		Route:        route,
+		Path:         path,
+		HTTPStatus:   resp.StatusCode,
+		BodyLen:      len(raw),
+		LogID:        strings.TrimSpace(resp.Header.Get("X-Tt-Logid")),
+		ServerTiming: strings.TrimSpace(resp.Header.Get("Server-Timing")),
+	}
+	return raw, attempt, nil
+}
+
+func playbackV5Pairs(id deviceIdentity, versionCode, versionName string) [][2]string {
+	d := id.Device.OrDefault()
+	kind, pad := "phone", "0"
+	if d.Pad {
+		kind, pad = "pad", "1"
+	}
+	return [][2]string{
+		{"device_platform", "android"},
+		{"os", "android"},
+		{"ssmix", "a"},
+		{"_rticket", ""},
+		{"cdid", id.CDID},
+		{"channel", d.Channel},
+		{"aid", appAID},
+		{"app_name", appName},
+		{"version_code", versionCode},
+		{"version_name", versionName},
+		{"manifest_version_code", versionCode},
+		{"update_version_code", versionCode},
+		{"resolution", d.Resolution},
+		{"dpi", strconv.Itoa(d.DPI)},
+		{"device_type", d.Model},
+		{"device_brand", d.Brand},
+		{"language", "zh"},
+		{"os_api", strconv.Itoa(d.OSAPI)},
+		{"os_version", d.OSVersion},
+		{"ac", "wifi"},
+		{"host_abi", "arm64-v8a"},
+		{"dragon_device_type", kind},
+		{"pv_player", versionCode},
+		{"compliance_status", "0"},
+		{"need_personal_recommend", "1"},
+		{"player_so_load", "1"},
+		{"is_android_pad_screen", pad},
+		{"iid", id.InstallID},
+		{"device_id", id.DeviceID},
+	}
+}
+
+func playbackVideoTabPairs(id deviceIdentity, episodeID, idType string, cfg PlaybackConfig) [][2]string {
+	d := id.Device.OrDefault()
+	versionCode := cmp.Or(cfg.VersionCode, defaultPlaybackVersionCode)
+	versionName := cmp.Or(cfg.VersionName, defaultPlaybackVersionName)
+	return [][2]string{
+		{"aid", appAID},
+		{"app_name", appName},
+		{"version_code", versionCode},
+		{"version_name", versionName},
+		{"channel", d.Channel},
+		{"device_platform", "android"},
+		{"device_type", d.Model},
+		{"os_version", d.OSVersion},
+		{"update_version_code", versionCode},
+		{"iid", id.InstallID},
+		{"cdid", id.CDID},
+		{"device_id", id.DeviceID},
+		{"video_id", episodeID},
+		{"video_id_type", idType},
+		{"device_level", strconv.Itoa(cfg.DeviceLevelValue())},
+		{"need_all_video_definition", "1"},
+		{"need_mp4_align", "0"},
+		{"use_os_player", "0"},
+		{"video_platform", "1024"},
+		{"source", "0"},
+		{"from_video_id", ""},
+	}
+}
+
+func playbackLegacyPairs(id deviceIdentity, versionCode, versionName string) [][2]string {
+	d := id.Device.OrDefault()
+	kind, pad := "phone", "0"
+	if d.Pad {
+		kind, pad = "pad", "1"
+	}
+	return [][2]string{
+		{"iid", id.InstallID},
+		{"device_id", id.DeviceID},
+		{"ac", "wifi"},
+		{"channel", d.Channel},
+		{"aid", appAID},
+		{"app_name", appName},
+		{"cdid", id.CDID},
+		{"version_code", versionCode},
+		{"version_name", versionName},
+		{"device_platform", "android"},
+		{"os", "android"},
+		{"ssmix", "a"},
+		{"device_type", d.Model},
+		{"device_brand", d.Brand},
+		{"language", "zh"},
+		{"os_api", strconv.Itoa(d.OSAPI)},
+		{"os_version", d.OSVersion},
+		{"manifest_version_code", versionCode},
+		{"resolution", d.Resolution},
+		{"dpi", strconv.Itoa(d.DPI)},
+		{"update_version_code", versionCode},
+		{"host_abi", "arm64-v8a"},
+		{"dragon_device_type", kind},
+		{"pv_player", versionCode},
+		{"compliance_status", "0"},
+		{"need_personal_recommend", "1"},
+		{"player_so_load", "1"},
+		{"is_android_pad_screen", pad},
+		{"openudid", id.OpenUDID},
+	}
 }
 
 // fallbackIdentity is the anonymous device the SDK registered, registering
@@ -151,33 +500,68 @@ func (c *Client) fallbackIdentity(ctx context.Context) (deviceIdentity, error) {
 	c.mu.RLock()
 	store, sc := c.profiles, c.sdk
 	c.mu.RUnlock()
-	return loadDeviceIdentity(ctx, store, func(ctx context.Context) {
+	id, err := loadDeviceIdentity(ctx, store, func(ctx context.Context) {
 		_, _ = sc.SearchCues(ctx)
 	})
+	if err != nil && ctx.Err() != nil {
+		return deviceIdentity{}, ctx.Err()
+	}
+	return id, err
+}
+
+func classifyPlaybackCode(code string) error {
+	switch code {
+	case "", "0":
+		return nil
+	case "101000", "101001", "101104", "101109", "101115", "101121", "101137", "101145":
+		return fmt.Errorf("%w: code %s", sdk.ErrContentUnavailable, code)
+	case "4001", "101009", "101108", "101123":
+		return fmt.Errorf("%w: code %s", sdk.ErrAuthenticationRequired, code)
+	case "111":
+		return fmt.Errorf("%w: code %s", sdk.ErrChallengeRequired, code)
+	case "100", "101143", "101144":
+		return fmt.Errorf("%w: code %s", sdk.ErrRateLimited, code)
+	default:
+		return fmt.Errorf("hg: playback code %s", code)
+	}
 }
 
 // parseFallbackPlayback reads a playback response the way the SDK's parser
-// does, keeping the segment ranges and audio backup it drops. The model sits
-// at data[ctKey][episodeID], data[episodeID] or data itself.
+// does, keeping the segment ranges and audio backup it drops.
 func parseFallbackPlayback(raw []byte, ctKey, episodeID string) (Playback, error) {
 	var env struct {
-		Code    json.RawMessage            `json:"code"`
-		Data    map[string]json.RawMessage `json:"data"`
-		Message string                     `json:"message"`
+		Code     json.RawMessage            `json:"code"`
+		Data     map[string]json.RawMessage `json:"data"`
+		Message  string                     `json:"message"`
+		BaseResp *struct {
+			StatusCode int `json:"StatusCode"`
+		} `json:"BaseResp"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return Playback{}, err
 	}
 	if code := strings.Trim(string(bytes.TrimSpace(env.Code)), `"`); code != "" && code != "0" {
-		return Playback{}, fmt.Errorf("hg: playback fallback code %s", code)
+		return Playback{}, classifyPlaybackCode(code)
+	}
+	if env.BaseResp != nil && (env.BaseResp.StatusCode == 263175 || env.BaseResp.StatusCode == 263176) {
+		return Playback{}, fmt.Errorf("%w: base status %d", sdk.ErrDeviceRejected, env.BaseResp.StatusCode)
 	}
 	entry := env.Data
-	if group, ok := entry[ctKey]; ok && ctKey != "" {
-		var grouped map[string]json.RawMessage
-		if err := json.Unmarshal(group, &grouped); err != nil {
-			return Playback{}, fmt.Errorf("hg: playback group is not an object: %w", err)
+	if vmd, ok := entry["video_model_data"]; ok && nonEmptyJSON(vmd) != nil {
+		var nested map[string]json.RawMessage
+		if err := json.Unmarshal(vmd, &nested); err != nil {
+			return Playback{}, fmt.Errorf("hg: playback video_model_data is not an object: %w", err)
 		}
-		entry = grouped
+		entry = nested
+	}
+	if ctKey != "" {
+		if group, ok := entry[ctKey]; ok && nonEmptyJSON(group) != nil {
+			var grouped map[string]json.RawMessage
+			if err := json.Unmarshal(group, &grouped); err != nil {
+				return Playback{}, fmt.Errorf("hg: playback group is not an object: %w", err)
+			}
+			entry = grouped
+		}
 	}
 	if _, ok := entry["video_model"]; !ok {
 		row, ok := entry[episodeID]

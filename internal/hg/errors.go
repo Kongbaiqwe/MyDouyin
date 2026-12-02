@@ -43,6 +43,8 @@ func ClassifyError(err error) ErrorInfo {
 		return ErrorInfo{Kind: ErrKindNone}
 	}
 	mf, isMF := parseMFFailure(err)
+	var gw *PlaybackGatewayError
+	isGatewayErr := errors.As(err, &gw)
 
 	switch {
 	case errors.Is(err, sdk.ErrSignerUnavailable):
@@ -65,6 +67,18 @@ func ClassifyError(err error) ErrorInfo {
 			Message:        "匿名设备已被拒绝，请重置设备后重试",
 			Retryable:      true,
 			CanResetDevice: true,
+		}
+	case isGatewayErr:
+		msg := "匿名访问受限，可尝试重置设备或配置签名服务"
+		if logID := gw.LastLogID(); logID != "" {
+			msg = "匿名访问受限（播放网关返回空响应，logid: " + logID + "），可尝试重置设备或配置签名服务"
+		}
+		return ErrorInfo{
+			Kind:            ErrKindAnonymousLimited,
+			Message:         msg,
+			Retryable:       true,
+			CanResetDevice:  true,
+			CanOpenSettings: true,
 		}
 	case errors.Is(err, sdk.ErrAnonymousLimited):
 		return ErrorInfo{

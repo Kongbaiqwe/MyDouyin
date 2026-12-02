@@ -1042,3 +1042,46 @@ func BenchmarkParseFeed(b *testing.B) {
 		})
 	}
 }
+
+// Followers goes by the min_time each page answers, past a first page that
+// comes back empty with more to come, as Douyin's did on 2026-12-02, and
+// stops when there is no more or the cursor stops moving.
+func TestFollowers(t *testing.T) {
+	pages := []string{
+		`{"status_code":0,"followers":[],"has_more":true,"min_time":1796202000,"max_time":1796202000}`,
+		`{"status_code":0,"followers":[{"sec_uid":"MS4w_a","nickname":"甲","signature":"签名","unique_id":"a_1","follow_status":0,"avatar_thumb":{"url_list":["https://p3/a.jpg"]}},{"sec_uid":"MS4w_b","nickname":"乙","short_id":"9","follow_status":1}],"has_more":true,"min_time":1761052763}`,
+		`{"status_code":0,"followers":[{"sec_uid":"MS4w_c","nickname":"丙"}],"has_more":true,"min_time":1761052763}`,
+	}
+	c, reqs := fakeDouyin(func(*http.Request) string { p := pages[0]; pages = pages[1:]; return p })
+	next := c.Followers("MS4w_me")
+	var got []User
+	for {
+		us, err := next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(us) == 0 {
+			break
+		}
+		got = append(got, us...)
+	}
+	want := []User{
+		{ID: "MS4w_a", Name: "甲", Signature: "签名", Handle: "a_1", Avatar: "https://p3/a.jpg"},
+		{ID: "MS4w_b", Name: "乙", Handle: "9", FollowStatus: 1},
+		{ID: "MS4w_c", Name: "丙"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("Followers = %+v", got)
+	}
+	var cursors []string
+	for _, r := range *reqs {
+		q := r.URL.Query()
+		if r.URL.Path != "/aweme/v1/web/user/follower/list/" || q.Get("sec_user_id") != "MS4w_me" {
+			t.Fatalf("asked %s", r.URL)
+		}
+		cursors = append(cursors, q.Get("max_time")+"/"+q.Get("source_type"))
+	}
+	if fmt.Sprint(cursors) != "[0/2 1796202000/1 1761052763/1]" {
+		t.Fatalf("cursors = %v", cursors)
+	}
+}

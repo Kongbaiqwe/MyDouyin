@@ -20,6 +20,8 @@ import (
 //   - AVPlayer never runs a tap on HLS, so there ScalarLeveler drives the
 //     player's volume, from LoudnessMeta or, without it, from the loudness of
 //     segments the loopback proxy serves, decoded with AudioToolbox.
+//   - Dolby (E-)AC-3 and surround audio get no tap either: ScalarLeveler
+//     levels them on the player's volume, as on HLS (see spatialAudio).
 
 var (
 	loudnessOnce sync.Once
@@ -33,6 +35,9 @@ var (
 	acDispose    func(conv uintptr) int32
 	acSetProp    func(conv uintptr, id, size uint32, data unsafe.Pointer) int32
 	acFillBuffer func(conv, proc, userData uintptr, packets *uint32, out *audioBufferList1, descs uintptr) int32
+
+	cmFormatSubType func(desc uintptr) uint32
+	cmAudioASBD     func(desc uintptr) uintptr // *audioStreamBasicDescription
 
 	tapCallbacks   [52]byte // MTAudioProcessingTapCallbacks, packed to 4 bytes but for clientInfo
 	acInputProcPtr uintptr
@@ -89,6 +94,13 @@ func loudnessInit() {
 		loudnessErr = err
 		return
 	}
+	cm, err := purego.Dlopen("/System/Library/Frameworks/CoreMedia.framework/CoreMedia", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		loudnessErr = err
+		return
+	}
+	purego.RegisterLibFunc(&cmFormatSubType, cm, "CMFormatDescriptionGetMediaSubType")
+	purego.RegisterLibFunc(&cmAudioASBD, cm, "CMAudioFormatDescriptionGetStreamBasicDescription")
 	purego.RegisterLibFunc(&mtTapCreate, mt, "MTAudioProcessingTapCreate")
 	purego.RegisterLibFunc(&mtTapGetSourceAudio, mt, "MTAudioProcessingTapGetSourceAudio")
 	purego.RegisterLibFunc(&mtTapGetStorage, mt, "MTAudioProcessingTapGetStorage")
@@ -271,7 +283,7 @@ func attachLoudnessTap(item objc.ID, meta LoudnessMeta, enabled bool) (st *tapSt
 			break
 		}
 	}
-	if track == 0 {
+	if track == 0 || spatialAudio(track) {
 		return nil, true
 	}
 	st, tap, err := newLoudnessTap(meta, enabled)
@@ -285,6 +297,39 @@ func attachLoudnessTap(item objc.ID, meta LoudnessMeta, enabled bool) (st *tapSt
 	item.Send(sel("setAudioMix:"), mix)
 	cfRelease(tap)
 	return st, true
+}
+
+// spatialAudio reports an audio track a tap must leave alone. A tap makes
+// AVPlayer decode the track to PCM ahead of it, which flattens Dolby Atmos'
+// objects in E-AC-3 and keeps a surround mix from being rendered spatially.
+func spatialAudio(track objc.ID) bool {
+	subtype, channels := trackAudioFormat(track)
+	switch subtype {
+	case "ac-3", "ec-3", "ec+3", "ac-4":
+		return true
+	}
+	return channels > 2
+}
+
+// trackAudioFormat returns the codec FourCC and channel count of an audio
+// track's first format description, or "" and 0.
+func trackAudioFormat(track objc.ID) (string, uint32) {
+	loudnessOnce.Do(loudnessInit)
+	if loudnessErr != nil {
+		return "", 0
+	}
+	descs := track.Send(sel("formatDescriptions"))
+	if descs == 0 || objc.Send[int](descs, sel("count")) == 0 {
+		return "", 0
+	}
+	desc := uintptr(descs.Send(sel("objectAtIndex:"), 0))
+	var fourcc [4]byte
+	binary.BigEndian.PutUint32(fourcc[:], cmFormatSubType(desc))
+	var channels uint32
+	if asbd := cmAudioASBD(desc); asbd != 0 {
+		channels = ptrAt[audioStreamBasicDescription](asbd).ChannelsPerFrame
+	}
+	return string(fourcc[:]), channels
 }
 
 // segmentProbe passes the segments the proxy samples to the Live playing

@@ -9,7 +9,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -1358,15 +1357,16 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 				}
 				ui.Column(c.Key("yt-sub-overlay")).Absolute().Left(32).Right(32).Bottom(bottomOffset).
 					AlignItems(ui.Center).PassThrough().ZIndex(12).Children(func() {
-					ui.Column(c).Padding(6, 14).Gap(3).Radius(8).AlignItems(ui.Center).
+					size := a.subtitleFont(bounds.H)
+					ui.Column(c).Padding(size*0.38, size*0.85).Gap(3).Radius(8).AlignItems(ui.Center).
 						Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
 						if cue.Translated != "" && cue.Translated != cue.Text {
-							ui.Text(c, cue.Translated).FontSize(16).FontWeight(600).TextColor(white)
-							if yp.subBilingual {
-								ui.Text(c, cue.Text).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.78))
+							ui.Text(c, cue.Translated).FontSize(size).FontWeight(600).TextColor(white)
+							if yp.subBilingual { // the original, smaller under it
+								ui.Text(c, cue.Text).FontSize(size * 0.78).TextColor(ui.RGBA(255, 255, 255, 0.78))
 							}
 						} else {
-							ui.Text(c, cue.Text).FontSize(15.5).FontWeight(500).TextColor(white)
+							ui.Text(c, cue.Text).FontSize(size).FontWeight(500).TextColor(white)
 						}
 					})
 				})
@@ -1404,12 +1404,23 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 			})
 		}
 
+		// 网页全屏 draws no top bar: the stage's top edge moves the window,
+		// as the title row over it does when it shows (#31).
+		drags := a.theater && !a.fullScreen()
+		if drags {
+			ui.Box(c.Key("yt-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
+		}
+
 		// Bottom playback HUD + Popovers.
 		if alpha > 0.01 && !a.clear {
 			if a.theater {
 				padL, padR := a.windowButtonsInset(c, 12)
-				ui.Row(c.Key("yt-theater-top")).Absolute().Top(12).Left(padL).Right(padR).Gap(8).AlignItems(ui.Center).
-					Opacity(alpha).ZIndex(16).Children(func() {
+				top := ui.Row(c.Key("yt-theater-top")).Absolute().Top(12).Left(padL).Right(padR).Gap(8).AlignItems(ui.Center).
+					Opacity(alpha).ZIndex(16)
+				if drags {
+					top.DragWindow()
+				}
+				top.Children(func() {
 					if iconButton(c.Key("yt-theater-back"), iconBack, 18, white, "退出剧场模式").Clicked() {
 						a.toggleTheater()
 					}
@@ -1419,6 +1430,7 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 			a.ytControlsBar(c, yp, at, dur, alpha)
 		}
 		yp.hud.overlayHovered = a.ytStagePopovers(c, yp)
+		a.stageIndicator(c)
 	})
 }
 
@@ -1683,6 +1695,7 @@ func (a *app) ytStagePopovers(c *ui.Context, yp *ytPlayer) bool {
 					a.ytSelectSubtitle(yp, i)
 				}
 			}
+			a.subtitleSizeRow(c, "ytsub-size")
 		})
 	}
 	if yp.volumeOpen {
@@ -2082,8 +2095,7 @@ func formatClock(d time.Duration) string {
 	return fmt.Sprintf("%d:%02d", m, s)
 }
 
-func ytSupportsAV1Hardware() bool {
-	// Conservative default: keep H.264/AVC baseline across platforms; future
-	// enhancement can probe VTIsHardwareDecodeSupported('av01') on M3+ macOS.
-	return runtime.GOOS == ""
-}
+// ytSupportsAV1Hardware lets SABR pick AV1, and above 1080p, where the system
+// decodes AV1 in hardware and its player pipeline carries it: M3 and later
+// Macs; never Windows, whose MPEG-TS bridge cannot.
+func ytSupportsAV1Hardware() bool { return media.SupportsAV1Hardware() }

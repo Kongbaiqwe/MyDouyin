@@ -13,11 +13,100 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unicode/utf16"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+// SupportsHEVCHardware reports whether Media Foundation decodes HEVC on the
+// GPU: the HEVC Video Extension's decoder is installed and the default
+// adapter has an HEVC decode profile.
+func SupportsHEVCHardware() bool { return hevcHardware() }
+
+// SupportsAV1Hardware is false on Windows whatever the GPU: DASH and SABR
+// reach Media Foundation through the MPEG-TS bridge (dash_ts.go), which has no
+// way to carry AV1.
+func SupportsAV1Hardware() bool { return false }
+
+var hevcHardware = sync.OnceValue(func() bool {
+	var ok bool
+	runInMTA(func() {
+		ok = mfDecoderInstalled(mfVideoFormatHEVC) &&
+			(d3d11DecodeProfile(d3d11DecoderProfileHEVCMain) || d3d11DecodeProfile(d3d11DecoderProfileHEVCMain10))
+	})
+	return ok
+})
+
+var (
+	dllD3D11              = syscall.NewLazyDLL("d3d11.dll")
+	procD3D11CreateDevice = dllD3D11.NewProc("D3D11CreateDevice")
+	procMFTEnumEx         = dllMFPlat.NewProc("MFTEnumEx")
+	procCoTaskMemFree     = dllOle32.NewProc("CoTaskMemFree")
+
+	// mfapi.h and d3d11.h.
+	mftCategoryVideoDecoder       = mfGUID{0xd6c02d4b, 0x6833, 0x45b4, [8]byte{0x97, 0x1a, 0x05, 0xa4, 0xb0, 0x4b, 0xab, 0x91}}
+	mfVideoFormatHEVC             = mfGUID{0x43564548, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}} // 'HEVC'
+	iidD3D11VideoDevice           = mfGUID{0x10ec4d5b, 0x975a, 0x4689, [8]byte{0xb9, 0xe4, 0xd0, 0xaa, 0xc3, 0x0f, 0xe3, 0x33}}
+	d3d11DecoderProfileHEVCMain   = mfGUID{0x5b11d51b, 0x2f4c, 0x4452, [8]byte{0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0}}
+	d3d11DecoderProfileHEVCMain10 = mfGUID{0x107af0e0, 0xef1a, 0x4d19, [8]byte{0xab, 0xa8, 0x67, 0xa1, 0x63, 0x07, 0x3d, 0x13}}
+)
+
+// mfDecoderInstalled reports whether a video decoder MFT takes subtype. It
+// finds the Store's codec extensions as Media Foundation playback does.
+func mfDecoderInstalled(subtype mfGUID) bool {
+	if ensureMF() != nil || procMFTEnumEx.Find() != nil || procCoTaskMemFree.Find() != nil {
+		return false
+	}
+	const flags = 0x1 | 0x2 | 0x4 | 0x40 // SYNCMFT | ASYNCMFT | HARDWARE | SORTANDFILTER
+	input := struct{ major, sub mfGUID }{mfMediaTypeVideo, subtype}
+	var activates uintptr
+	var n uint32
+	// The x64 ABI passes the 16-byte category GUID by reference.
+	hr, _, _ := procMFTEnumEx.Call(uintptr(unsafe.Pointer(&mftCategoryVideoDecoder)), flags,
+		uintptr(unsafe.Pointer(&input)), 0, uintptr(unsafe.Pointer(&activates)), uintptr(unsafe.Pointer(&n)))
+	if mfFailed(hr) || activates == 0 {
+		return false
+	}
+	for i := range uintptr(n) {
+		activate := *(*uintptr)(unsafe.Add(mfCPtr(activates), i*unsafe.Sizeof(uintptr(0))))
+		mfRelease(&activate)
+	}
+	procCoTaskMemFree.Call(activates)
+	return n > 0
+}
+
+// d3d11DecodeProfile reports whether the default adapter's video device
+// lists profile.
+func d3d11DecodeProfile(profile mfGUID) bool {
+	if procD3D11CreateDevice.Find() != nil {
+		return false
+	}
+	const driverHardware, videoSupport, sdkVersion = 1, 0x800, 7
+	var device uintptr
+	hr, _, _ := procD3D11CreateDevice.Call(0, driverHardware, 0, videoSupport, 0, 0, sdkVersion,
+		uintptr(unsafe.Pointer(&device)), 0, 0)
+	if mfFailed(hr) || device == 0 {
+		return false
+	}
+	defer mfRelease(&device)
+	var video uintptr
+	if hr := mfCall(device, 0, uintptr(unsafe.Pointer(&iidD3D11VideoDevice)), uintptr(unsafe.Pointer(&video))); mfFailed(hr) || video == 0 {
+		return false
+	}
+	defer mfRelease(&video)
+	// ID3D11VideoDevice: GetVideoDecoderProfileCount at 11, GetVideoDecoderProfile at 12.
+	count := uint32(mfCall(video, 11))
+	for i := range count {
+		var got mfGUID
+		if hr := mfCall(video, 12, uintptr(i), uintptr(unsafe.Pointer(&got))); !mfFailed(hr) && got == profile {
+			return true
+		}
+	}
+	return false
+}
 
 // hevcProductID is "HEVC Video Extensions from Device Manufacturer", the free
 // Store listing of Microsoft's HEVC decoder.

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -61,6 +62,13 @@ type StreamOptions struct {
 	// proxy served (kind "ts" or "adts"), on a goroutine of its own, for the
 	// macOS player to measure loudness AVPlayer gives no access to.
 	onSegmentAudio func(data []byte, kind string)
+
+	// passthrough serves the source's bytes as they are, for a player that
+	// is not ours (an external player, a LAN renderer): no MKV or HEVC-TS
+	// remux and no hev1 rename, which only the built-in players need and
+	// which would drop what such a player can play (Dolby Vision, TrueHD,
+	// DTS, ASS/PGS subtitles).
+	passthrough bool
 }
 
 const (
@@ -74,13 +82,15 @@ type proxyRoute struct {
 	headers   map[string]string
 	client    *http.Client // fetches source upstream
 	filterAds bool
-	isLAN     bool
-	plan      *cencPlan
-	dash      *dashPlan
-	sabr      *sabrPlan
-	mkvPlan   *mkvPlan
-	ctx       context.Context
-	cancel    context.CancelFunc
+	// passthrough: see StreamOptions.passthrough.
+	passthrough bool
+	plan        *cencPlan
+	dash        *dashPlan
+	sabr        *sabrPlan
+	mkvPlan     *mkvPlan
+	flv         *flvPlan
+	ctx         context.Context
+	cancel      context.CancelFunc
 
 	segmentAudio   func(data []byte, kind string)
 	segmentAudioAt atomic.Int64 // UnixNano of the last segment handed to segmentAudio
@@ -101,6 +111,25 @@ type proxyRoute struct {
 	headETag   string
 	headMod    string
 	headRanges bool
+	// headRest is the preflight's body past headData, which the first read
+	// past the head continues instead of waiting on the upstream again (#28).
+	// It waits as long as the route lives: a preloaded video's turn may come
+	// minutes later. Guarded by mu; whoever takes it closes it.
+	headRest io.ReadCloser
+}
+
+func (r *proxyRoute) takeHeadRest() io.ReadCloser {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := r.headRest
+	r.headRest = nil
+	return b
+}
+
+func (r *proxyRoute) dropHeadRest() {
+	if b := r.takeHeadRest(); b != nil {
+		b.Close()
+	}
 }
 
 type streamProxy struct {
@@ -324,9 +353,11 @@ func singleLineHTTPURL(s string) string {
 
 // ExposeProxy exposes an HTTP(S) media stream through the local loopback proxy
 // so external players (IINA, mpv, PotPlayer, VLC) can play header-protected
-// streams without needing player-specific header CLI flags. Call release when
-// the route is no longer needed.
+// streams without needing player-specific header CLI flags. The stream's
+// bytes go through as they are: only its headers are added and Range passed
+// on. Call release when the route is no longer needed.
 func ExposeProxy(ctx context.Context, source string, opts StreamOptions, vod bool) (string, func(), error) {
+	opts.passthrough = true
 	return localProxy.registerOptions(ctx, source, opts, vod)
 }
 
@@ -338,6 +369,7 @@ func ExposeLANProxy(ctx context.Context, source string, opts StreamOptions, vod 
 	if err != nil {
 		return "", nil, err
 	}
+	opts.passthrough = true
 	return lanProxy.registerAt(ctx, ip, source, opts, vod)
 }
 
@@ -421,14 +453,14 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 	}
 	routeCtx, routeCancel := context.WithCancel(context.Background())
 	route := &proxyRoute{
-		addr:      addr,
-		source:    source,
-		headers:   hdrs,
-		client:    client,
-		filterAds: opts.FilterAds && vod,
-		isLAN:     host != "",
-		ctx:       routeCtx,
-		cancel:    routeCancel,
+		addr:        addr,
+		source:      source,
+		headers:     hdrs,
+		client:      client,
+		filterAds:   opts.FilterAds && vod,
+		passthrough: opts.passthrough,
+		ctx:         routeCtx,
+		cancel:      routeCancel,
 
 		segmentAudio: opts.onSegmentAudio,
 	}
@@ -511,7 +543,11 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		// player, and cache the initial HLS playlist so the player's first GET is free.
 		probeCtx, probeCancel := context.WithTimeout(ctx, 8*time.Second)
 		defer probeCancel()
-		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, source, nil)
+		// The request lives with the route, so that a VOD's body can outlast
+		// the preflight (headRest); until detached, the probe's deadline ends it.
+		reqCtx, reqCancel := context.WithCancel(routeCtx)
+		detach := context.AfterFunc(probeCtx, reqCancel)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, source, nil)
 		if err != nil {
 			routeCancel()
 			return "", nil, err
@@ -522,7 +558,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		wantManifest := ext == ".m3u8" || ext == ".mpd"
 		if !wantManifest {
 			if vod {
-				req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", vodHeadCacheSize-1))
+				req.Header.Set("Range", "bytes=0-")
 			} else {
 				req.Header.Set("Range", "bytes=0-0")
 			}
@@ -537,8 +573,28 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			routeCancel()
 			return "", nil, HTTPStatusError(resp.StatusCode)
 		}
+		if !route.passthrough {
+			// An FLV, live or not, whatever its address says, which only
+			// its first bytes tell.
+			br := bufio.NewReaderSize(resp.Body, 64<<10)
+			resp.Body = struct {
+				io.Reader
+				io.Closer
+			}{br, resp.Body}
+			if sig, _ := br.Peek(9); isFLVHeader(sig) {
+				plan, ferr := newFLVPlan(probeCtx, routeCtx, client, source, hdrs, resp, vod, detach)
+				if ferr != nil {
+					routeCancel()
+					return "", nil, ferr
+				}
+				route.flv = plan
+				ext = ".m3u8"
+			}
+		}
 		ct := resp.Header.Get("Content-Type")
-		if isDASHManifestResponse(resp.Request.URL.String(), ct) {
+		if route.flv != nil {
+			// newFLVPlan has the body.
+		} else if isDASHManifestResponse(resp.Request.URL.String(), ct) {
 			body, rerr := io.ReadAll(io.LimitReader(resp.Body, maxPlaylistBytes+1))
 			resp.Body.Close()
 			if rerr != nil {
@@ -614,7 +670,6 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			if resp.StatusCode == http.StatusPartialContent {
 				total, hasTotal := parseContentRangeTotal(resp.Header.Get("Content-Range"))
 				head, rerr := io.ReadAll(io.LimitReader(resp.Body, vodHeadCacheSize))
-				resp.Body.Close()
 				if rerr == nil && len(head) > 0 && hasTotal && total > 0 {
 					route.headData = head
 					route.headTotal = total
@@ -626,6 +681,12 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 					if finalURL := resp.Request.URL.String(); finalURL != "" {
 						route.source = finalURL
 					}
+					if int64(len(head)) < total && wholeResponse(resp) && detach() {
+						route.headRest = resp.Body
+					}
+				}
+				if route.headRest == nil {
+					resp.Body.Close()
 				}
 			} else if resp.StatusCode == http.StatusOK && resp.ContentLength > 0 && resp.ContentLength <= vodHeadCacheSize {
 				head, rerr := io.ReadAll(io.LimitReader(resp.Body, vodHeadCacheSize))
@@ -642,25 +703,37 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				resp.Body.Close()
 			}
 			if isNonMediaTextHead(route.headType, route.headData) {
+				route.dropHeadRest()
 				routeCancel()
 				return "", nil, errors.New("media: upstream returned non-media text instead of video")
 			}
-			if !route.isLAN && isMKVHeader(route.headData) {
-				if plan, merr := newMKVPlan(probeCtx, client, route.source, hdrs, route.headData, route.headTotal); merr == nil && plan != nil {
+			if !route.passthrough && isMKVHeader(route.headData) {
+				// A deadline of its own: a netdisk MKV's Tracks and Cues can
+				// take more than what the preflight's has left.
+				mkvCtx, mkvCancel := context.WithTimeout(ctx, mkvProbeTimeout)
+				plan, merr := newMKVPlan(mkvCtx, client, route.source, hdrs, route.headData, route.headTotal)
+				mkvCancel()
+				if errors.Is(merr, ErrNeedsExternalPlayer) {
+					route.dropHeadRest()
+					routeCancel()
+					return "", nil, merr
+				}
+				if merr == nil {
 					route.mkvPlan = plan
+					route.dropHeadRest()
 					route.headData = nil
 					route.headTotal = 0
 					ext = ".m3u8"
-					route.cachedBody = []byte(plan.playlist(addr, token))
-					route.cachedType = "application/vnd.apple.mpegurl"
-					route.cachedAt = time.Now()
 				}
 			}
-			if route.mkvPlan == nil && runtime.GOOS == "darwin" && len(route.headData) > 0 {
+			if route.mkvPlan == nil && rewriteHEV1 && !route.passthrough {
 				patchHEV1InPlace(route.headData)
 			}
 		} else {
 			resp.Body.Close()
+		}
+		if route.headRest != nil {
+			context.AfterFunc(routeCtx, route.dropHeadRest)
 		}
 	}
 
@@ -719,7 +792,15 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		stop := context.AfterFunc(route.ctx, cancel)
 		defer stop()
-		route.mkvPlan.serve(reqCtx, w, r, route.addr, token, leaf)
+		route.mkvPlan.serve(reqCtx, w, r, leaf)
+		return
+	}
+	if route.flv != nil {
+		reqCtx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		stop := context.AfterFunc(route.ctx, cancel)
+		defer stop()
+		route.flv.serve(reqCtx, w, r, leaf)
 		return
 	}
 
@@ -922,7 +1003,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(resp.StatusCode)
 	if method == http.MethodGet {
-		if runtime.GOOS == "darwin" && isMP4Content(r.URL.Path, ct) {
+		if route.renamesHEV1(r.URL.Path, ct) {
 			pw := &hev1PatchWriter{dst: w}
 			_, _ = io.Copy(pw, body)
 			_ = pw.Flush()
@@ -1020,54 +1101,92 @@ func isMP4Content(urlPath, contentType string) bool {
 	return ext == ".mp4" || ext == ".m4v" || ext == ".mov"
 }
 
-// patchHEV1InPlace rewrites MP4 stsd sample-entry FourCC "hev1" -> "hvc1" in
-// place so macOS AVFoundation hardware-decodes FFmpeg-encoded HEVC MP4 files.
-func patchHEV1InPlace(buf []byte) {
-	// Pattern: "stsd" (4) + version/flags (4) + entry_count (4) + entry_size (4) + "hev1" (4) = 20 bytes.
-	for i := 0; i+20 <= len(buf); i++ {
-		if buf[i] == 's' && buf[i+1] == 't' && buf[i+2] == 's' && buf[i+3] == 'd' &&
-			buf[i+4] == 0 && buf[i+5] == 0 && buf[i+6] == 0 && buf[i+7] == 0 &&
-			buf[i+16] == 'h' && buf[i+17] == 'e' && buf[i+18] == 'v' && buf[i+19] == '1' {
-			buf[i+17] = 'v'
-			buf[i+18] = 'c'
+// rewriteHEV1 renames HEVC sample entries for AVFoundation, which
+// hardware-decodes hvc1/dvh1 but not the hev1/dvhe FFmpeg writes by default.
+var rewriteHEV1 = runtime.GOOS == "darwin"
+
+// renamesHEV1 reports whether a response of this route is renamed on its way.
+func (route *proxyRoute) renamesHEV1(urlPath, contentType string) bool {
+	return rewriteHEV1 && !route.passthrough && isMP4Content(urlPath, contentType)
+}
+
+// sampleEntryRenames maps the HEVC sample entries that may carry parameter
+// sets in band to the ones that keep them in the sample entry.
+var sampleEntryRenames = map[string]string{"hev1": "hvc1", "dvhe": "dvh1"}
+
+const (
+	stsdHead       = 12 // "stsd" + version/flags + entry_count
+	maxStsdEntries = 16
+	maxSampleEntry = 64 << 10
+)
+
+// patchHEV1InPlace renames, in every stsd box of buf, each of its
+// entry_count sample entries that is hev1 to hvc1 and dvhe to dvh1. It
+// returns how much of buf it is done with: past that lies an stsd whose
+// entries run on beyond buf, or the start of one buf cuts short, which a
+// streaming caller holds back for the bytes that follow.
+func patchHEV1InPlace(buf []byte) (done int) {
+	done = max(0, len(buf)-3)
+	for from := 0; ; {
+		k := bytes.Index(buf[from:], []byte("stsd"))
+		if k < 0 {
+			return done
+		}
+		i := from + k
+		from = i + 4
+		if i+stsdHead > len(buf) {
+			return min(done, i)
+		}
+		if binary.BigEndian.Uint32(buf[i+4:]) != 0 {
+			continue
+		}
+		count := binary.BigEndian.Uint32(buf[i+8:])
+		if count == 0 || count > maxStsdEntries {
+			continue
+		}
+		off := i + stsdHead
+		for range count {
+			if off+8 > len(buf) {
+				return min(done, i)
+			}
+			size := binary.BigEndian.Uint32(buf[off:])
+			if size < 8 || size > maxSampleEntry {
+				break
+			}
+			if to, ok := sampleEntryRenames[string(buf[off+4:off+8])]; ok {
+				copy(buf[off+4:off+8], to)
+			}
+			off += int(size)
 		}
 	}
 }
 
-// hev1PatchWriter streams bytes to dst while patching "stsd...hev1" -> "hvc1"
-// across arbitrary write chunk boundaries with a 19-byte overlap tail.
+// hev1PatchWriter streams bytes to dst through patchHEV1InPlace, holding
+// back an stsd until all its sample entries have arrived.
 type hev1PatchWriter struct {
-	dst  io.Writer
-	tail []byte
+	dst io.Writer
+	buf []byte
 }
 
 func (p *hev1PatchWriter) Write(b []byte) (int, error) {
-	if len(b) == 0 {
-		return 0, nil
-	}
-	buf := make([]byte, len(p.tail)+len(b))
-	copy(buf, p.tail)
-	copy(buf[len(p.tail):], b)
-	patchHEV1InPlace(buf)
-	const keep = 19
-	if len(buf) <= keep {
-		p.tail = buf
+	p.buf = append(p.buf, b...)
+	done := patchHEV1InPlace(p.buf)
+	if done == 0 {
 		return len(b), nil
 	}
-	emit := len(buf) - keep
-	if _, err := p.dst.Write(buf[:emit]); err != nil {
+	if _, err := p.dst.Write(p.buf[:done]); err != nil {
 		return 0, err
 	}
-	p.tail = append(p.tail[:0], buf[emit:]...)
+	p.buf = append(p.buf[:0], p.buf[done:]...)
 	return len(b), nil
 }
 
 func (p *hev1PatchWriter) Flush() error {
-	if len(p.tail) == 0 {
+	if len(p.buf) == 0 {
 		return nil
 	}
-	_, err := p.dst.Write(p.tail)
-	p.tail = nil
+	_, err := p.dst.Write(p.buf)
+	p.buf = p.buf[:0]
 	return err
 }
 
@@ -1128,13 +1247,33 @@ func (p *streamProxy) serveCachedHead(w http.ResponseWriter, r *http.Request, ro
 	if !route.headRanges {
 		return false
 	}
-	// Stream cached head bytes immediately (0 ms TTFB), then fetch only the tail.
+	// Stream cached head bytes immediately (0 ms TTFB), then the tail: the
+	// preflight's connection where it still runs on, else a request of its own.
+	// A moov at the end of the file has its stsd in the tail, so the head
+	// goes through the renamer too: an stsd may straddle the two.
 	writeMeta(reqLen)
-	if _, err := w.Write(route.headData[start:headLen]); err != nil {
+	out := io.Writer(w)
+	if route.renamesHEV1(r.URL.Path, route.headType) {
+		pw := &hev1PatchWriter{dst: w}
+		defer pw.Flush()
+		out = pw
+	}
+	if _, err := out.Write(route.headData[start:headLen]); err != nil {
 		return true
 	}
 	if fl, ok := w.(http.Flusher); ok {
 		fl.Flush()
+	}
+	pos := headLen
+	if rest := route.takeHeadRest(); rest != nil {
+		n, _ := io.CopyN(out, rest, end-pos+1)
+		rest.Close()
+		pos += n
+		// Short of end, the upstream dropped the connection while it
+		// waited, or the player left: ask again from where it got to.
+		if pos > end || r.Context().Err() != nil {
+			return true
+		}
 	}
 	reqCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -1148,17 +1287,17 @@ func (p *streamProxy) serveCachedHead(w http.ResponseWriter, r *http.Request, ro
 	for k, v := range route.headers {
 		upReq.Header.Set(k, v)
 	}
-	upReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", headLen, end))
+	upReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", pos, end))
 	resp, err := fetch(route.client, upReq)
 	if err != nil {
 		return true
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusPartialContent {
-		_, _ = io.CopyN(w, resp.Body, end-headLen+1)
+		_, _ = io.CopyN(out, resp.Body, end-pos+1)
 	} else if resp.StatusCode == http.StatusOK {
-		if _, err := io.CopyN(io.Discard, resp.Body, headLen); err == nil {
-			_, _ = io.CopyN(w, resp.Body, end-headLen+1)
+		if _, err := io.CopyN(io.Discard, resp.Body, pos); err == nil {
+			_, _ = io.CopyN(out, resp.Body, end-pos+1)
 		}
 	}
 	return true

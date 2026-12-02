@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"douyin/internal/dy"
 	"github.com/egoist/mygo"
@@ -36,6 +37,7 @@ type settings struct {
 	Quality        string   `json:"quality"`                // "" or 智能 for Douyin's pick
 	LiveQuality    string   `json:"liveQuality,omitempty"`  // "" or 智能 for live default
 	Volume         float64  `json:"volume"`
+	SpeedStep      float64  `json:"speedStep,omitempty"` // 调速步进 of the speed keys
 	Muted          bool     `json:"muted"`
 	Theme          string   `json:"theme,omitempty"` // "", "light", or "dark"
 	Mode           string   `json:"mode,omitempty"`
@@ -47,9 +49,13 @@ type settings struct {
 	TikTokRegion   string   `json:"tiktokRegion,omitempty"` // e.g. "US", "JP", "GB"
 	Subtitles      *bool    `json:"subtitles,omitempty"`    // nil or true shows WebVTT subtitles on TikTok
 	SubTranslate   *bool    `json:"subTranslate,omitempty"` // nil or true translates non-Chinese subtitles to Chinese
+	SubtitleSize   float32  `json:"subtitleSize,omitempty"` // 字幕大小, a scale of subSizes; 0 for 标准
 	SeeThrough     float64  `json:"seeThrough,omitempty"`   // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
 
 	PlaybackSpeeds map[string]float64 `json:"playbackSpeeds,omitempty"` // keyed by appMode.String()
+	// KeyBindings are the shortcuts bound to other keys than their defaults,
+	// by keyAction id, as "speedUp": "Shift+Period"; "" for none.
+	KeyBindings map[string]string `json:"keyBindings,omitempty"`
 }
 
 func (s settings) equal(other settings) bool {
@@ -86,6 +92,8 @@ func (s settings) equal(other settings) bool {
 		s.LiveQuality == other.LiveQuality &&
 		s.Volume == other.Volume &&
 		maps.Equal(s.PlaybackSpeeds, other.PlaybackSpeeds) &&
+		s.SpeedStep == other.SpeedStep &&
+		maps.Equal(s.KeyBindings, other.KeyBindings) &&
 		s.Muted == other.Muted &&
 		s.Theme == other.Theme &&
 		s.Mode == other.Mode &&
@@ -97,7 +105,9 @@ func (s settings) equal(other settings) bool {
 		s.TikTokRegion == other.TikTokRegion &&
 		eqBoolPtr(s.Subtitles, other.Subtitles, true) &&
 		eqBoolPtr(s.SubTranslate, other.SubTranslate, true) &&
-		s.SeeThrough == other.SeeThrough
+		s.SubtitleSize == other.SubtitleSize &&
+		s.SeeThrough == other.SeeThrough &&
+		maps.Equal(s.KeyBindings, other.KeyBindings)
 }
 
 // defaultSettings are a first launch's. HGDirect stays nil so unmarshaling
@@ -156,16 +166,22 @@ func (a *app) loadSettings(file string) {
 	a.loudnessNorm = s.LoudnessNorm
 	loudnessNormNow.Store(a.loudnessNorm)
 	a.setVolume(s.Volume, s.Muted)
-	// The legacy global speed has no source mode and cannot seed these choices.
+	// The speed keys may leave speeds between the presets; keep them within
+	// the bounds, and drop only what is not a speed at all.
 	for mode, speed := range s.PlaybackSpeeds {
-		if !slices.Contains(speeds, speed) {
+		if math.IsNaN(speed) || math.IsInf(speed, 0) || speed <= 0 {
 			delete(s.PlaybackSpeeds, mode)
+			continue
 		}
+		s.PlaybackSpeeds[mode] = clampSpeed(speed)
 	}
 	a.playbackSpeeds = s.PlaybackSpeeds
+	a.speedStep = s.SpeedStep
+	a.setKeyBindings(resolveKeys(s.KeyBindings))
 	a.restorePlaybackSpeed()
 	a.subtitlesOff = s.Subtitles != nil && !*s.Subtitles
 	a.subTranslateOff = s.SubTranslate != nil && !*s.SubTranslate
+	a.subSize = s.SubtitleSize
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
 	a.applyTikTokRegion(s.TikTokRegion)
 	if s.ProxyURL != "" {
@@ -178,19 +194,23 @@ func (a *app) loadSettings(file string) {
 
 // setSpeed remembers the choice for the active mode and applies it immediately.
 func (a *app) setSpeed(speed float64) {
-	if !slices.Contains(speeds, speed) {
-		speed = 1
-	}
+	speed = clampSpeed(speed)
+	a.rememberSpeed(speed)
+	a.speed = speed
+	a.speedDue = time.Time{}
+	a.applyRate()
+}
+
+// rememberSpeed keeps speed as the active mode's choice; the settings
+// snapshot may still hold the map it replaces.
+func (a *app) rememberSpeed(speed float64) {
 	mode := a.mode.String()
 	if a.playbackSpeeds[mode] != speed {
-		// The saved settings snapshot may still refer to the previous map.
 		next := make(map[string]float64, len(a.playbackSpeeds)+1)
 		maps.Copy(next, a.playbackSpeeds)
 		next[mode] = speed
 		a.playbackSpeeds = next
 	}
-	a.speed = speed
-	a.applyRate()
 }
 
 // restorePlaybackSpeed loads the active mode's choice at startup or on entry.
@@ -246,6 +266,8 @@ func (a *app) currentWithFlags(flags *settingsFlags) settings {
 		LiveQuality:    a.liveQuality,
 		Volume:         a.volume,
 		PlaybackSpeeds: a.playbackSpeeds,
+		SpeedStep:      a.playSpeedStep(),
+		KeyBindings:    a.keyOverrides,
 		Muted:          a.muted,
 		Theme:          a.orbit.theme,
 		Mode:           a.mode.String(),
@@ -257,6 +279,7 @@ func (a *app) currentWithFlags(flags *settingsFlags) settings {
 		TikTokRegion:   region,
 		Subtitles:      subs,
 		SubTranslate:   subTr,
+		SubtitleSize:   a.subSize,
 		SeeThrough:     a.seeThrough,
 	}
 }
@@ -378,6 +401,9 @@ func (a *app) settingsDialog(c *ui.Context) {
 						})
 						if b.Clicked() {
 							a.settingsPage = p
+							if p != settingsKeys {
+								a.keyRec = nil
+							}
 						}
 					}
 				})
@@ -397,6 +423,7 @@ func (a *app) settingsDialog(c *ui.Context) {
 		})
 	})
 	if a.settingsWasOpen && !a.settingsOpen {
+		a.keyRec = nil
 		a.hgSignerURLFocused, a.hgSignerTokenFocused = false, false
 		if a.hg != nil && a.hgConfig() != a.hg.cfg {
 			a.reconfigureHG()
@@ -468,18 +495,44 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 			})
 			row("倍速", "仅当前功能，切换及重启后保留，直播除外", func() {
-				labels := make([]string, len(speeds))
-				for i, speed := range speeds {
+				choices := speeds
+				if sp := a.playSpeed(); !slices.Contains(speeds, sp) { // set by the speed keys
+					i := slices.IndexFunc(speeds, func(p float64) bool { return p < sp })
+					if i < 0 {
+						i = len(speeds)
+					}
+					choices = slices.Insert(slices.Clone(speeds), i, sp)
+				}
+				labels := make([]string, len(choices))
+				for i, speed := range choices {
 					labels[i] = fmt.Sprintf("%gx", speed)
 				}
 				label := fmt.Sprintf("%gx", a.playSpeed())
 				if ui.Select(c.Key("playbackSpeed"), &label, labels).Width(120).Label("倍速选择").Changed() {
-					for i, choice := range labels {
-						if label == choice {
-							a.setSpeed(speeds[i])
-							break
-						}
+					a.setSpeed(choices[slices.Index(labels, label)])
+				}
+			})
+			row("调速步进", "加速、减速快捷键每按一次变化多少", func() {
+				labels := make([]string, len(speedSteps))
+				for i, step := range speedSteps {
+					labels[i] = fmt.Sprintf("%gx", step)
+				}
+				label := fmt.Sprintf("%gx", a.playSpeedStep())
+				if ui.Select(c.Key("speedStep"), &label, labels).Width(120).Label("调速步进选择").Changed() {
+					a.speedStep = speedSteps[slices.Index(labels, label)]
+				}
+			})
+			row("字幕大小", "所有播放页的字幕，会随画面大小自动缩放；播放时也能在字幕菜单里调", func() {
+				labels := make([]string, len(subSizes))
+				label := "标准"
+				for i, s := range subSizes {
+					labels[i] = s.label
+					if s.scale == a.subtitleScale() {
+						label = s.label
 					}
+				}
+				if ui.Select(c.Key("subtitleSize"), &label, labels).Width(120).Label("字幕大小选择").Changed() {
+					a.subSize = subSizes[slices.Index(labels, label)].scale
 				}
 			})
 			row("清晰度", "智能：按网速自动选择", func() {
@@ -618,17 +671,67 @@ func (a *app) settingsBody(c *ui.Context) {
 		})
 		a.hgPreferenceSettings(c, group, row)
 	case settingsKeys:
+		pill := func(e ui.Element, name string, color ui.Color) {
+			e.Height(26).PaddingX(10).Radius(6).AlignItems(ui.Center).Background(pal.raised).Border(1, color).Children(func() {
+				ui.Text(c, name).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
+			})
+		}
 		for _, g := range keyGroups {
 			group(g.title, func() {
-				for _, k := range g.keys {
-					row(k.what, "", func() {
-						ui.Row(c).Height(26).PaddingX(10).Radius(6).AlignItems(ui.Center).Background(pal.raised).Border(1, pal.hairline).Children(func() {
-							ui.Text(c, k.name).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
+				for _, k := range g.fixed {
+					row(k.what, "", func() { pill(ui.Row(c), k.name, pal.hairline) })
+				}
+				for _, id := range g.acts {
+					act := keyActions[id]
+					r := a.keyRec
+					if r == nil || r.id != id {
+						row(act.what, "", func() {
+							b := ui.ButtonBase(c.Key("key-" + act.id)).FocusRing(false).Label("修改" + act.what + "的快捷键")
+							pill(b, a.bound(id).name, onOff(b.Hovered(), pal.accent, pal.hairline))
+							if b.Clicked() {
+								a.keyRec = &keyRecording{id: id, focus: true, other: actNone}
+							}
+						})
+						continue
+					}
+					row(act.what, r.note, func() {
+						// It holds the focus, so that Escape comes to it before 设置,
+						// which would close.
+						rec := ui.Row(c.Key("key-rec")).Gap(8).Focusable().FocusRing(false).Label("录制" + act.what + "的快捷键").ObserveInput(a.recordKey)
+						rec.OnShortcut(0, ui.KeyEscape, func() { a.keyRec = nil })
+						if r.focus {
+							rec.Focus()
+							r.focus = false
+						} else if rec.FocusLeft() {
+							a.keyRec = nil
+						}
+						if r.other == actNone {
+							pill(rec, "按下新的快捷键，Esc 取消", pal.accent)
+							return
+						}
+						rec.Children(func() {
+							if ui.Button(c.Key("key-swap"), "交换").Clicked() {
+								a.bindKey(id, r.combo)
+								a.keyRec = nil
+							}
+							if ui.Button(c.Key("key-cancel"), "取消").Clicked() {
+								a.keyRec = nil
+							}
 						})
 					})
 				}
 			})
 		}
+		group("", func() {
+			row("恢复默认快捷键", "所有快捷键回到初始设置", func() {
+				b := ui.Button(c.Key("keys-reset"), "恢复默认")
+				if a.keyOverrides == nil {
+					b.Disabled(true)
+				} else if b.Clicked() {
+					a.resetKeys()
+				}
+			})
+		})
 	case settingsAccount:
 		if a.mode == modeHongguo {
 			group("", func() {

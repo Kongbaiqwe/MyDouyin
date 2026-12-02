@@ -331,6 +331,8 @@ func TestStepFollowsCommentsDrawer(t *testing.T) {
 			{v: dy.Video{ID: "v1", Author: "乙", Comments: 2}, loading: true},
 			{v: dy.Video{ID: "v2", Author: "丙", Comments: 3}, loading: true},
 			{v: dy.Video{ID: "live1", Author: "丁", Live: &dy.Live{RoomID: "r1"}}, loading: true},
+			{v: dy.Video{ID: "live2", Author: "戊", Live: &dy.Live{RoomID: "r2"}}, loading: true},
+			{v: dy.Video{ID: "v5", Author: "己", Comments: 4}, loading: true},
 		},
 	}
 	p.list[0].comments = &sheet{v: p.list[0].v, total: 1, done: true, items: []dy.Comment{{ID: "c0", Text: "评论0"}}}
@@ -363,6 +365,107 @@ func TestStepFollowsCommentsDrawer(t *testing.T) {
 	if p.idx != 3 || a.sheet != nil {
 		t.Fatalf("step onto live room should close comments: idx=%d sheet=%v", p.idx, a.sheet != nil)
 	}
+
+	// Past the live rooms the panel opens again as it was (#29).
+	for range 2 {
+		a.lastNav = time.Time{}
+		a.step(1)
+	}
+	if p.idx != 5 || a.sheet == nil || a.sheet.v.ID != "v5" || a.sheet.tab != sheetTabRelated {
+		t.Fatalf("step past the live rooms: idx=%d sheet=%+v", p.idx, a.sheet)
+	}
+
+	// Closed by hand, it stays closed past a live room.
+	a.sheet = nil
+	for _, d := range []int{-1, 1} {
+		a.lastNav = time.Time{}
+		a.step(d)
+	}
+	if p.idx != 5 || a.sheet != nil {
+		t.Fatalf("closed panel reopened: idx=%d sheet=%v", p.idx, a.sheet != nil)
+	}
+}
+
+// The rail's avatar opens TA的作品 beside the video and 评论 the comments,
+// each switching the open panel to its tab, or closing it on its own tab;
+// the comments button stays white while the panel is open (#29).
+func TestRailOpensPanelTabs(t *testing.T) {
+	p := stub("推荐", 1)
+	p.list[0].v = dy.Video{ID: "v0", Author: "作者", AuthorID: "sec-a", Comments: 1}
+	a := withRoots(&app{pages: []*page{p}})
+	tt := newTester(a)
+	tt.SetSize(1280, 820)
+	tt.Frame()
+	tab := func(how string, want sheetTab) {
+		t.Helper()
+		tt.Frame()
+		if a.sheet == nil || a.sheet.tab != want {
+			t.Fatalf("after %s: sheet=%v tab=%v, want %v", how, a.sheet != nil, a.sheet, want)
+		}
+	}
+	closed := func(how string) {
+		t.Helper()
+		tt.Frame()
+		if a.sheet != nil {
+			t.Fatalf("after %s: panel open on %v", how, a.sheet.tab)
+		}
+	}
+	// The panel's tabs are named as the rail's buttons: the rail's are left
+	// of them.
+	click := func(label string) {
+		t.Helper()
+		r := railButton(t, tt, label)
+		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	}
+	click("TA的作品")
+	tab("the avatar", sheetTabAuthor)
+	if len(a.pages) != 1 {
+		t.Fatalf("the avatar opened a page: %d pages", len(a.pages))
+	}
+	click("评论")
+	tab("评论 over TA的作品", sheetTabComments)
+	if n := redIn(tt, railButton(t, tt, "评论")); n > 0 {
+		t.Fatalf("评论 with the panel open: %d red pixels", n)
+	}
+	click("评论")
+	closed("评论 on its tab")
+	click("TA的作品")
+	click("TA的作品")
+	closed("the avatar on its tab")
+}
+
+// railButton is the box of the leftmost element named label: the rail's
+// button, where the side panel has a tab of that name too.
+func railButton(t *testing.T, tt *ui.Tester, label string) ui.Rect {
+	t.Helper()
+	var r ui.Rect
+	found := false
+	for _, in := range tt.AccessAll() {
+		if in.Name == label && (!found || in.Bounds.X < r.X) {
+			r, found = in.Bounds, true
+		}
+	}
+	if !found {
+		t.Fatalf("no %q in %q", label, tt.Texts())
+	}
+	return r
+}
+
+// redIn counts the red pixels drawn in r, as the accent paints them, in a
+// window SetSize made 1280 wide.
+func redIn(tt *ui.Tester, r ui.Rect) int {
+	img := tt.Image()
+	k := float32(img.Bounds().Dx()) / 1280
+	n := 0
+	for y := int(r.Y * k); y < int((r.Y+r.H)*k); y++ {
+		for x := int(r.X * k); x < int((r.X+r.W)*k); x++ {
+			c := img.RGBAAt(x, y)
+			if c.R > 180 && c.G < 110 && c.B < 130 {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // A video saves under its platform's name, without the characters a file
@@ -1727,6 +1830,56 @@ func TestToastReadable(t *testing.T) {
 	}
 	if strokes < 30 {
 		t.Fatalf("the toast shows %d pixels of its text", strokes)
+	}
+}
+
+// The speed keys show the speed in the middle of the video, one indicator
+// that each press sets anew and that fades out; over a grid, where no video
+// shows, in one toast (#26).
+func TestSpeedIndicator(t *testing.T) {
+	count := func(tt *ui.Tester, s string) (n int) {
+		for _, text := range tt.Texts() {
+			if text == s {
+				n++
+			}
+		}
+		return n
+	}
+
+	a := withRoots(&app{pages: []*page{stub("推荐", 3)}})
+	tt := newTester(a)
+	for range 3 {
+		a.nudgeSpeed(1)
+		tt.Frame()
+	}
+	// The indicator's label stands alone; the speed button's is "倍速：…".
+	want := fmt.Sprintf("%gx", a.playSpeed())
+	if count(tt, "倍速") != 1 || count(tt, want) != 2 || count(tt, "倍速 "+want) != 0 {
+		t.Fatalf("on the stage, want one indicator of %q and no toast; texts %q", want, tt.Texts())
+	}
+	tt.Advance(indicatorFade)
+	tt.Frame()
+	if count(tt, "倍速") != 0 {
+		t.Fatalf("the indicator still shows %v after it was set", indicatorFade)
+	}
+
+	g := stub("精选", 3)
+	g.grid = true
+	a = &app{pages: []*page{g}, feed: stub("推荐", 3), picks: g}
+	tt = newTester(a)
+	for range 3 {
+		a.nudgeSpeed(1)
+		tt.Frame()
+	}
+	want = fmt.Sprintf("倍速 %gx", a.playSpeed())
+	var toasts []string
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, "倍速 ") { // the toasts, not the speed button's "倍速：…"
+			toasts = append(toasts, s)
+		}
+	}
+	if len(toasts) != 1 || toasts[0] != want {
+		t.Fatalf("over the grid: toasts %q, want just %q", toasts, want)
 	}
 }
 

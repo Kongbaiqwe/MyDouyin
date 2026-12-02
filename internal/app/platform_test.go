@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -399,5 +400,100 @@ func TestTikTokFollowPageShowsAccountsFollowed(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("关注列表没载入：tiktok: need login") {
 		t.Fatal("a failed load should say why")
+	}
+}
+
+// #25: a follow made on the phone shows in MyTikTok without a restart. The
+// account card fetches the counts anew as it opens and 关注 the accounts
+// followed as it is entered, each at most once in accountCooldown and with
+// 我的's tabs kept; a follow made here fetches 关注's list at once.
+func TestTikTokAccountRefreshes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	var following, details, lists atomic.Int32
+	following.Store(4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/passport/web/account/info/":
+			_, _ = w.Write([]byte(`{"message":"success","data":{"user_id_str":"1","sec_user_id":"MS4w_me","username":"ikun","screen_name":"Me"}}`))
+		case "/api/user/detail/":
+			details.Add(1)
+			fmt.Fprintf(w, `{"statusCode":0,"userInfo":{"user":{"id":"1","uniqueId":"ikun","nickname":"Me","secUid":"MS4w_me"},"stats":{"followingCount":%d}}}`, following.Load())
+		case "/api/user/list/":
+			lists.Add(1)
+			users := `{"user":{"id":"6","uniqueId":"bob","nickname":"Bob","secUid":"MS4w_bob"}}`
+			if following.Load() == 5 {
+				users += `,{"user":{"id":"7","uniqueId":"carol","nickname":"Carol","secUid":"MS4w_carol"}}`
+			}
+			fmt.Fprintf(w, `{"statusCode":0,"hasMore":false,"userList":[%s]}`, users)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c, err := tiktok.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SaveCookies([]dy.Cookie{{Name: "sessionid", Value: "s", Domain: ".tiktok.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	c.SetBaseURLForTest(srv.URL)
+
+	feed, follow := &page{title: "For You", done: true}, &page{title: "关注", grid: true, done: true}
+	a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 16)})
+	a.tt, a.mode, a.ttFeed, a.ttFollow = c, modeTikTok, feed, follow
+	a.startTikTokLogin()
+	drain(t, a, func() bool { return a.me.Following == 4 && len(a.ttFollows) == 1 })
+	works := a.mine["作品"]
+
+	// Followed on the phone: the card, opened, shows it.
+	following.Store(5)
+	tt := newTester(a)
+	pic, ok := tt.Find("Me")
+	if !ok {
+		t.Fatal("no account picture in the top bar")
+	}
+	hover := func() { tt.Move(pic.X+pic.W/2, pic.Y+pic.H/2); tt.Frame() }
+	leave := func() { tt.Move(10, 700); tt.Advance(time.Second); tt.Frame() }
+	hover()
+	drain(t, a, func() bool { return a.me.Following == 5 })
+	if a.mine["作品"] != works {
+		t.Fatal("a refresh rebuilt 我的's tabs")
+	}
+	leave()
+	hover()
+	leave()
+	if n := details.Load(); n != 2 {
+		t.Fatalf("profile fetched %d times, want 2: once at login, once as the card opened", n)
+	}
+
+	// 关注 entered: the list anew, the counts not again within the cooldown.
+	if err := tt.Click("关注"); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, a, func() bool { return len(a.ttFollows) == 2 })
+	if details.Load() != 2 {
+		t.Fatal("关注 fetched the counts again within the cooldown")
+	}
+
+	// Followed here: the list again at once, cooldown or not.
+	a.setFollowed = func(string, string, bool) (int, error) { return 1, nil }
+	a.signedIn = true
+	a.toggleFollow("MS4w_dave", "8", "Dave", 0)
+	drain(t, a, func() bool { return lists.Load() == 3 })
+
+	// Past the cooldown the card asks again.
+	a.ttSync.me.at = time.Now().Add(-accountCooldown)
+	hover()
+	drain(t, a, func() bool { return details.Load() == 3 })
+
+	// Signed in again as the same account: 我的's tabs stay as they were.
+	n := lists.Load()
+	a.loadTikTokAccount()
+	drain(t, a, func() bool { return lists.Load() > n && len(a.posted) == 0 })
+	if a.mine["作品"] != works {
+		t.Fatal("signing in again rebuilt 我的's tabs")
 	}
 }

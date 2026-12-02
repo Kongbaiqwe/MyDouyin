@@ -100,7 +100,7 @@ func (a *app) view(c *ui.Context) {
 		((a.bili.player != nil && (c.Focused(a.bili.player.dmInputBox) || c.Focused(a.bili.player.cmInputBox))) ||
 			(a.bili.live != nil && c.Focused(a.bili.live.chatBox)))
 	ytSearchFocused := a.mode == modeYouTube && a.yt != nil && c.Focused(a.yt.searchBox)
-	modalOpen := a.settingsOpen || a.loginOpen || a.group.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.hubUI.open || a.mode == modeHongguo && a.hg != nil && a.hg.forYouOpen
+	modalOpen := a.settingsOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.hubUI.open || a.mode == modeHongguo && a.hg != nil && a.hg.forYouOpen
 	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
 	if a.hgSearchAvailable() && !modalOpen && !a.brandMenuOpen {
 		c.OnShortcut(ui.Cmd, ui.KeyF, func() { a.hg.findFocus = true })
@@ -112,7 +112,7 @@ func (a *app) view(c *ui.Context) {
 		c.OnShortcut(ui.Cmd, ui.Key4, func() { a.switchMode(modeBili) })
 		c.OnShortcut(ui.Cmd, ui.Key5, func() { a.switchMode(modeYouTube) })
 	}
-	if a.isShortVideo() && !giftOpen && !a.picViewer.open && !liveInputFocused && !commentInputFocused {
+	if a.isShortVideo() && !giftOpen && !a.relations.open && !a.picViewer.open && !liveInputFocused && !commentInputFocused {
 		letters := !modalOpen && !textFocused
 		onArrow(c, ui.KeyDown, letters, func() { a.step(1) })
 		onArrow(c, ui.KeyUp, letters, func() { a.step(-1) })
@@ -122,8 +122,6 @@ func (a *app) view(c *ui.Context) {
 		onArrow(c, ui.KeyUp, true, func() { a.hgNavigatePlayer(-1) })
 	}
 	if a.biliPlaying() && !modalOpen && !textFocused {
-		onArrow(c, ui.KeyLeft, true, func() { a.biliSeekRelative(-5 * time.Second) })
-		onArrow(c, ui.KeyRight, true, func() { a.biliSeekRelative(5 * time.Second) })
 		onArrow(c, ui.KeyDown, true, func() { a.biliStepPart(1) })
 		onArrow(c, ui.KeyUp, true, func() { a.biliStepPart(-1) })
 	}
@@ -137,29 +135,16 @@ func (a *app) view(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.pickSeeThrough(a.seeThrough - 0.1) })
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.pickSeeThrough(a.seeThrough + 0.1) })
 	root := ui.Box(c).Fill()
-	if a.isShortVideo() && !giftOpen && !a.picViewer.open && !liveInputFocused && !commentInputFocused && !c.Focused(a.searchBox) && !c.Focused(a.shareBox) && !c.Focused(a.dmBox) {
-		// Space pauses wherever the focus is, as in MySpotify: on the box
+	shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
+	if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
+		// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
 		// around everything it comes before a button the pointer focused,
-		// which would take it as a click; on the window, as nothing has
+		// which would take Space as a click; on the window, as nothing has
 		// the focus.
-		root.OnShortcut(0, ui.KeySpace, a.toggle)
-		c.OnShortcut(0, ui.KeySpace, a.toggle)
-	}
-	if a.hgPlaying() && !modalOpen && !textFocused {
-		root.OnShortcut(0, ui.KeySpace, a.hgTogglePlay)
-		c.OnShortcut(0, ui.KeySpace, a.hgTogglePlay)
-	}
-	if a.biliPlaying() && !modalOpen && !textFocused {
-		root.OnShortcut(0, ui.KeySpace, a.biliTogglePlay)
-		c.OnShortcut(0, ui.KeySpace, a.biliTogglePlay)
-	}
-	if a.biliLivePlaying() && !modalOpen && !textFocused {
-		root.OnShortcut(0, ui.KeySpace, a.biliToggleLivePlay)
-		c.OnShortcut(0, ui.KeySpace, a.biliToggleLivePlay)
-	}
-	if a.ytPlaying() && !modalOpen && !textFocused {
-		root.OnShortcut(0, ui.KeySpace, a.ytTogglePlay)
-		c.OnShortcut(0, ui.KeySpace, a.ytTogglePlay)
+		for _, k := range a.bound(actPlayPause).combos {
+			root.OnShortcut(k.mods, k.key, toggle)
+			c.OnShortcut(k.mods, k.key, toggle)
+		}
 	}
 	root.Children(func() {
 		if a.mode == modeHongguo {
@@ -328,6 +313,7 @@ func (a *app) view(c *ui.Context) {
 	a.picViewerDialog(c) // comment pictures, of whichever mode
 	if a.isShortVideo() {
 		a.commentGroupDialog(c)
+		a.relationsDialog(c)
 		if a.liveChat != nil && a.liveChat.gifts.open && p.idx < len(p.list) {
 			a.liveGiftDialog(c, a.liveChat, p.list[p.idx].v.Author)
 		}
@@ -348,6 +334,8 @@ func (a *app) view(c *ui.Context) {
 		a.ytVerifyDialog(c)
 	}
 	a.hubOverlay(c) // 历史 / 全部来源搜索, over whichever mode shows
+	a.indicatorElsewhere(c)
+	a.settleSpeed(c)
 	if a.toast != "" {
 		c.Toast(a.toast)
 		a.toast = ""
@@ -574,45 +562,11 @@ func (a *app) profileHeader(c *ui.Context, u dy.User, isSelf bool) {
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, u.Name).FontSize(20).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
 				if !isSelf && u.ID != "" && u.ID != a.me.ID {
-					status := a.followStatus(u.ID, u.FollowStatus)
-					busy := a.followBusy[u.ID]
-					followed := status > 0
-					label := "关注"
-					if status == 2 {
-						label = "互相关注"
-					} else if followed {
-						label = "已关注"
-					}
-					fb := ui.ButtonBase(c.Key("profile-follow:" + u.ID)).Height(32).PaddingX(16).Gap(5).Radius(8).
-						AlignItems(ui.Center).FocusRing(false).Label(onOff(followed, "取消关注", "关注"))
-					if followed {
-						text := label
-						if fb.Hovered() && !busy {
-							text = "取消关注"
-						}
-						fb.Background(onOff(fb.Hovered(), pal.press, pal.hover)).Border(1, pal.pillBorder).Children(func() {
-							ui.Text(c, text).FontSize(13).FontWeight(600).TextColor(pal.text).SingleLine()
-						})
-					} else {
-						fb.Background(onOff(fb.Hovered(), pal.accent.Alpha(0.9), pal.accent)).Children(func() {
-							ui.Icon(c, iconPlus).Size(13, 13).TextColor(white)
-							ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
-						})
-					}
-					if busy {
-						fb.Opacity(0.55)
-					} else if fb.Clicked() {
-						a.toggleFollow(u.ID, u.UID, u.Name, u.FollowStatus)
-					}
+					a.followPill(c, u.ID, u.UID, u.Name, u.FollowStatus)
 				}
 			})
 			ui.Row(c).Gap(18).Children(func() {
-				for _, kv := range [][2]string{{"关注", count(u.Following)}, {"粉丝", count(u.Followers)}, {"获赞", count(u.Liked)}} {
-					ui.Row(c).Gap(5).AlignItems(ui.Baseline).Children(func() {
-						ui.Text(c, kv[0]).FontSize(13).TextColor(pal.muted)
-						ui.Text(c, kv[1]).FontSize(15).FontWeight(700).TextColor(pal.text)
-					})
-				}
+				a.accountCounts(c, u, isSelf, 13, 15)
 			})
 			var ids []string
 			if u.Handle != "" {
@@ -634,6 +588,63 @@ func (a *app) profileHeader(c *ui.Context, u dy.User, isSelf bool) {
 			}
 		})
 	})
+}
+
+// followPill follows or unfollows secUID, labelled as Douyin's is: 关注,
+// or 已关注 and 互相关注, which turn to 取消关注 under the pointer.
+func (a *app) followPill(c *ui.Context, secUID, uid, name string, fallback int) {
+	status := a.followStatus(secUID, fallback)
+	busy := a.followBusy[secUID]
+	followed := status > 0
+	label := "关注"
+	if status == 2 {
+		label = "互相关注"
+	} else if followed {
+		label = "已关注"
+	}
+	fb := ui.ButtonBase(c.Key("follow-pill:" + secUID)).Height(32).PaddingX(16).Gap(5).Radius(8).
+		AlignItems(ui.Center).FocusRing(false).Label(onOff(followed, "取消关注", "关注"))
+	if followed {
+		text := label
+		if fb.Hovered() && !busy {
+			text = "取消关注"
+		}
+		fb.Background(onOff(fb.Hovered(), pal.press, pal.hover)).Border(1, pal.pillBorder).Children(func() {
+			ui.Text(c, text).FontSize(13).FontWeight(600).TextColor(pal.text).SingleLine()
+		})
+	} else {
+		fb.Background(onOff(fb.Hovered(), pal.accent.Alpha(0.9), pal.accent)).Children(func() {
+			ui.Icon(c, iconPlus).Size(13, 13).TextColor(white)
+			ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
+		})
+	}
+	if busy {
+		fb.Opacity(0.55)
+	} else if fb.Clicked() {
+		a.toggleFollow(secUID, uid, name, fallback)
+	}
+}
+
+// accountCounts is u's 关注, 粉丝 and 获赞, in a row the caller lays out.
+// On the signed-in account's own, a press on 关注 or 粉丝 lists them.
+func (a *app) accountCounts(c *ui.Context, u dy.User, own bool, nameSize, numSize float32) {
+	for i, kv := range [][2]string{{"关注", count(u.Following)}, {"粉丝", count(u.Followers)}, {"获赞", count(u.Liked)}} {
+		body := func(name, num ui.Color) {
+			ui.Text(c, kv[0]).FontSize(nameSize).TextColor(name)
+			ui.Text(c, kv[1]).FontSize(numSize).FontWeight(700).TextColor(num)
+		}
+		tab := relationTab(i)
+		if !own || tab > relFollowers {
+			ui.Row(c).Gap(4).AlignItems(ui.Baseline).Children(func() { body(pal.muted, pal.text) })
+			continue
+		}
+		b := ui.ButtonBase(c.Key("count:" + kv[0])).Row().Gap(4).AlignItems(ui.Baseline).FocusRing(false).
+			Label("查看" + kv[0]).Cursor(ui.CursorPointer)
+		b.Children(func() { body(onOff(b.Hovered(), pal.text, pal.muted), onOff(b.Hovered(), pal.accent, pal.text)) })
+		if b.Clicked() {
+			a.openRelations(tab)
+		}
+	}
 }
 
 // avatar is an account's picture in a circle, or its name's first character
@@ -1106,7 +1117,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			if !wantControls {
 				subBottom = 72
 			}
-			a.subtitleOverlay(c, s, subAt, subBottom)
+			a.subtitleOverlay(c, s, subAt, subBottom, bounds.H)
 		}
 		if !a.clear && (s.v.Live == nil || !a.paused) {
 			isLive := s.v.Live != nil && a.liveChat != nil
@@ -1160,6 +1171,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		if preview {
 			a.livePreview(c, p, s) // the stream plays here; only the entry to the room is added
 		}
+		a.stageIndicator(c)
 	})
 }
 
@@ -1249,9 +1261,9 @@ func (a *app) playbackStatus(c *ui.Context, s *slot) {
 	}
 	ui.Column(c.Key("playback-status")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(12).PassThrough().Children(func() {
 		ui.Text(c, msg).FontSize(14).TextColor(white).PassThrough()
-		if a.isTikTok() && err != nil {
-			ui.Text(c, err.Error()).FontSize(11.5).TextColor(vid.muted).PassThrough()
-		}
+		// The cause in small print, Douyin's as TikTok's: a screenshot of it
+		// says what failed (#32).
+		ui.Text(c, err.Error()).FontSize(11.5).TextColor(vid.muted).MaxLines(3).TextAlign(ui.Center).MaxWidth(420).PassThrough()
 		if ui.Button(c.Key("retry-video"), "重新加载").Clicked() {
 			s.liveFreshAt, s.liveFrom = time.Time{}, 0
 			a.release(s)
@@ -1569,7 +1581,9 @@ func (a *app) danmakuInput(c *ui.Context, s *slot) {
 // the pointer a play button and a close one. Escape closes it.
 func (a *app) pipView(c *ui.Context) {
 	c.OnShortcut(0, ui.KeyEscape, func() { a.setPip(false); a.redraw() })
-	c.OnShortcut(0, ui.KeySpace, func() { a.toggle(); a.redraw() })
+	for _, k := range a.bound(actPlayPause).combos {
+		c.OnShortcut(k.mods, k.key, func() { a.toggle(); a.redraw() })
+	}
 	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.pickSeeThrough(a.seeThrough - 0.1); a.redraw() })
 	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.pickSeeThrough(a.seeThrough + 0.1); a.redraw() })
 	t := *ui.DarkTheme()
@@ -2007,7 +2021,10 @@ func choice(c *ui.Context, label string, on bool) ui.Element {
 		b.Background(vid.press)
 	}
 	return b.Children(func() {
-		ui.Text(c, label).FontSize(13).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, vid.accent, vid.text))
+		// One line, cut short where the menu is too narrow: a wrapped label
+		// would spill over the items under it.
+		ui.Text(c, label).FontSize(13).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, vid.accent, vid.text)).
+			SingleLine().Shrink(1).MinWidth(0)
 	})
 }
 
@@ -2153,11 +2170,24 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 		avatarSize := icon + 16
 		canFollow := s.v.AuthorID != "" && s.v.AuthorID != a.me.ID
 		ui.Box(c.Key("author-wrap")).Size(avatarSize, avatarSize+onOff(canFollow, float32(10), float32(0))).Margin(0, 0, 2, 0).Children(func() {
-			ab := ui.ButtonBase(c.Key("avatar")).Absolute().Top(0).Left(0).FocusRing(false).Label("作者主页").
+			// The avatar opens TA的作品 beside the video (#29); the name
+			// under it and F open the author's page.
+			works := s.v.Live == nil && a.tabShows(sheetTabAuthor, s.v)
+			ab := ui.ButtonBase(c.Key("avatar")).Absolute().Top(0).Left(0).FocusRing(false).Label(onOff(works, "TA的作品", "作者主页")).
 				Radius(999).Border(2, white)
 			ab.Children(func() { a.avatar(c, vid, s.v.Avatar, s.v.Author, avatarSize) })
 			if ab.Clicked() {
-				a.openAuthor(p, s.v.Author, s.v.AuthorID)
+				switch {
+				case !works:
+					a.openAuthor(p, s.v.Author, s.v.AuthorID)
+				case a.sheet == nil:
+					a.comments(s)
+					a.showSheetTab(a.sheet, sheetTabAuthor)
+				case a.sheet.tab == sheetTabAuthor:
+					a.sheet = nil
+				default:
+					a.pickSheetTab(a.sheet, sheetTabAuthor)
+				}
 			}
 			if canFollow {
 				status := a.followStatus(s.v.AuthorID, s.v.AuthorFollow)
@@ -2209,15 +2239,14 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 			} else if b.Clicked() {
 				a.like(s)
 			}
-			color := white
-			if a.sheet != nil {
-				color = vid.accent
-			}
-			if action("comments", iconComment, "评论", count(s.v.Comments), color).Clicked() {
-				if a.sheet != nil {
-					a.sheet = nil
-				} else {
+			if action("comments", iconComment, "评论", count(s.v.Comments), white).Clicked() {
+				switch {
+				case a.sheet == nil:
 					a.comments(s)
+				case a.sheet.tab == sheetTabComments:
+					a.sheet = nil
+				default:
+					a.pickSheetTab(a.sheet, sheetTabComments)
 				}
 			}
 			if b := action("collects", iconStar, onOff(s.v.Saved, "取消收藏", "收藏"), count(s.v.Collects), onOff(s.v.Saved, starColor, white)); s.saving {

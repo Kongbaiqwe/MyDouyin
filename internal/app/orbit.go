@@ -532,6 +532,9 @@ func (a *app) accountCard(c *ui.Context, anchor ui.Element) {
 		a.accountMute = false // left it: over the picture again opens it
 	}
 	hover = hover && !a.accountMute
+	if hover {
+		a.refreshMe() // its counts as they are now, at most once in accountCooldown
+	}
 
 	// Leaving it is not closing it at once: a pointer on its way somewhere
 	// else crosses the gap first, which the fade's own delay covers, and is
@@ -581,12 +584,7 @@ func (a *app) accountCardBody(c *ui.Context) {
 		ui.Column(c).Gap(5).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			ui.Text(c, a.me.Name).FontSize(15.5).FontWeight(700).TextColor(pal.strong).SingleLine()
 			ui.Row(c).Gap(12).AlignItems(ui.Baseline).Children(func() {
-				for _, kv := range [][2]string{{"关注", count(a.me.Following)}, {"粉丝", count(a.me.Followers)}, {"获赞", count(a.me.Liked)}} {
-					ui.Row(c).Gap(4).AlignItems(ui.Baseline).Children(func() {
-						ui.Text(c, kv[0]).FontSize(11).TextColor(pal.muted)
-						ui.Text(c, kv[1]).FontSize(12).FontWeight(700).TextColor(pal.text)
-					})
-				}
+				a.accountCounts(c, a.me, true, 11, 12)
 			})
 		})
 	})
@@ -595,7 +593,7 @@ func (a *app) accountCardBody(c *ui.Context) {
 	}
 	var ids []string
 	if h := a.me.Handle; h != "" {
-		ids = append(ids, "抖音号 "+h)
+		ids = append(ids, onOff(a.isTikTok(), "@"+h, "抖音号 "+h))
 	}
 	if a.me.Place != "" {
 		ids = append(ids, "IP属地 "+a.me.Place)
@@ -627,6 +625,172 @@ func (a *app) accountCardBody(c *ui.Context) {
 		a.closeAccountCard()
 		a.logout()
 	}
+}
+
+// relationTab is a list of the 关注 / 粉丝 dialog, in its order.
+type relationTab int
+
+const (
+	relFollowing relationTab = iota
+	relFollowers
+)
+
+var relationNames = [...]string{relFollowing: "关注", relFollowers: "粉丝"}
+
+// relationList is one tab's accounts, a page at a time as it scrolls to its end.
+type relationList struct {
+	next          dy.Pager[dy.User]
+	users         []dy.User
+	loading, done bool
+	err           string
+	list          ui.ListState
+}
+
+// relationDialog lists the accounts the signed-in one follows and those
+// following it, as the web's does from the counts, on the platform it was
+// opened for.
+type relationDialog struct {
+	open   bool
+	tiktok bool
+	tab    relationTab
+	lists  [len(relationNames)]*relationList
+}
+
+// openRelations opens the 关注 / 粉丝 dialog at tab, over the account card,
+// which it closes.
+func (a *app) openRelations(tab relationTab) {
+	var following, followers dy.Pager[dy.User]
+	switch {
+	case a.isTikTok() && a.tt != nil:
+		following, followers = a.tt.Following(), a.tt.Followers()
+	case !a.isTikTok() && a.c != nil && a.me.ID != "":
+		following, followers = a.c.Following(a.me.ID), a.c.Followers(a.me.ID)
+	default:
+		return
+	}
+	a.closeAccountCard()
+	a.relations = relationDialog{open: true, tiktok: a.isTikTok(), tab: tab,
+		lists: [...]*relationList{relFollowing: {next: following}, relFollowers: {next: followers}}}
+}
+
+// moreRelations loads l's next page, unless one is on its way or there is none.
+func (a *app) moreRelations(l *relationList) {
+	if l.loading || l.done {
+		return
+	}
+	l.loading, l.err = true, ""
+	next := l.next
+	go func() {
+		us, err := next()
+		a.post(func() {
+			l.loading = false
+			switch {
+			case err != nil:
+				l.err = "没载入：" + err.Error()
+			case len(us) == 0:
+				l.done = true
+			default:
+				l.users = append(l.users, us...)
+			}
+		})
+	}()
+}
+
+// relationsDialog is the 关注 / 粉丝 dialog: a tab for each list, each
+// account in it a press away from its videos, with its follow button.
+func (a *app) relationsDialog(c *ui.Context) {
+	d := &a.relations
+	if !d.open {
+		return
+	}
+	if a.isTikTok() != d.tiktok { // its lists are the other platform's
+		d.open = false
+		return
+	}
+	ui.DialogBase(c.Key("relations"), &d.open, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, 0.45))
+		panel.Width(400).Height(560).Padding(14, 0, 0, 0).Gap(4).Radius(14).Background(pal.raised).Label("关注和粉丝")
+		ui.Row(c).Height(40).PaddingX(22).Gap(26).AlignItems(ui.Center).Children(func() {
+			for tab, name := range relationNames {
+				tab := relationTab(tab)
+				on := tab == d.tab
+				b := ui.ButtonBase(c.Key("rel-tab:" + name)).Column().Gap(5).AlignItems(ui.Center).FocusRing(false).Label(name + "列表")
+				b.Children(func() {
+					color := onOff(on || b.Hovered(), pal.strong, pal.muted)
+					ui.Text(c, name).FontSize(15).FontWeight(onOff(on, 700, 500)).TextColor(color).SingleLine()
+					bar := ui.Box(c).Width(16).Height(3).Radius(2)
+					if on {
+						bar.Background(pal.accent)
+					}
+				})
+				if b.Clicked() {
+					d.tab = tab
+				}
+			}
+			ui.Box(c).Grow(1)
+			if iconButton(c.Key("close"), iconClose, 16, pal.muted, "关闭关注和粉丝").Clicked() {
+				d.open = false
+			}
+		})
+		l := d.lists[d.tab]
+		ui.List(c.Key("rel-list:"+relationNames[d.tab]), &l.list, len(l.users)+1, func(i int) {
+			if i == len(l.users) {
+				a.relationsFoot(c, l)
+				return
+			}
+			u := l.users[i]
+			fallback := u.FollowStatus
+			if d.tab == relFollowing {
+				fallback = max(fallback, 1) // followed, whatever the list says
+			}
+			ui.Row(c.Key("rel:"+u.ID)).Padding(6, 18, 6, 14).Gap(10).AlignItems(ui.Center).Children(func() {
+				b := ui.ButtonBase(c.Key("open")).Row().Gap(12).Padding(6, 8).Radius(10).Grow(1).Shrink(1).MinWidth(0).
+					AlignItems(ui.Center).FocusRing(false).Label(u.Name).Cursor(ui.CursorPointer)
+				if b.Hovered() {
+					b.Background(pal.hover)
+				}
+				b.Children(func() {
+					a.avatar(c, pal, u.Avatar, u.Name, 40)
+					ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						ui.Text(c, u.Name).FontSize(14).FontWeight(600).TextColor(pal.text).SingleLine()
+						if sig := strings.Join(strings.Fields(u.Signature), " "); sig != "" {
+							ui.Text(c, sig).FontSize(12).TextColor(pal.faint).SingleLine()
+						}
+					})
+				})
+				if b.Clicked() {
+					d.open = false
+					a.openAuthor(a.cur(), u.Name, u.ID)
+				}
+				a.followPill(c, u.ID, u.UID, u.Name, fallback)
+			})
+		}).Grow(1)
+	})
+}
+
+// relationsFoot ends a list of the 关注 / 粉丝 dialog: loading, why it did
+// not load, or that there is no one. The list builds it only as it scrolls
+// into view, which is when the next page loads; the pager knows without
+// asking that there is none after the last.
+func (a *app) relationsFoot(c *ui.Context, l *relationList) {
+	if l.err == "" {
+		a.moreRelations(l)
+	}
+	ui.Row(c.Key("foot")).Padding(12, 16, 16, 16).Justify(ui.Center).Children(func() {
+		switch {
+		case l.loading:
+			ui.Text(c, "载入中…").FontSize(12).TextColor(pal.faint)
+		case l.err != "":
+			ui.Column(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, l.err).FontSize(12).TextColor(pal.faint)
+				if ui.Button(c.Key("retry"), "重试").Clicked() {
+					a.moreRelations(l)
+				}
+			})
+		case l.done && len(l.users) == 0:
+			ui.Text(c, "还没有人").FontSize(12).TextColor(pal.faint)
+		}
+	})
 }
 
 // accountLikeBlock is 我的喜欢 in the card: its first covers, a press away
@@ -668,8 +832,15 @@ func (a *app) accountLikeBlock(c *ui.Context, p *page) {
 }
 
 // accountRow is one of the card's lists: its mark, its name and its count,
-// a press away from the list itself.
+// a press away from the list itself. A list the platform does not keep has
+// no row.
 func (a *app) accountRow(c *ui.Context, tab, label string, icon *ui.SVG, value string) {
+	if a.mine[tab] == nil {
+		return
+	}
+	if a.isTikTok() { // its account says nothing of its saves or works
+		value = ""
+	}
 	b := ui.ButtonBase(c.Key("acc:" + tab)).Row().Height(32).PaddingX(8).Gap(9).Radius(8).
 		AlignItems(ui.Center).FocusRing(false).Label(label).Cursor(ui.CursorPointer)
 	if b.Hovered() {
@@ -750,9 +921,8 @@ func (a *app) topRight(c *ui.Context) {
 					a.closeAccountCard()
 					a.showMine(a.mineTab)
 				}
-				// Douyin's own: TikTok's account has no such card, and
-				// until 我的 is known the card would have nothing to open.
-				if !a.isTikTok() && a.mine != nil {
+				// Until 我的 is known the card would have nothing to open.
+				if a.mine != nil {
 					a.accountCard(c, b)
 				}
 			case a.c != nil || a.isTikTok():

@@ -131,10 +131,11 @@ func TestResolvePlaybackFallsBackToRemoteSigner(t *testing.T) {
 	defer apiSrv.Close()
 
 	tr := newDirectTransport()
-	c, err := New(Config{ProfileDir: dir, SignerURL: signerSrv.URL, SignerToken: "tok-123", Direct: true})
+	c, err := New(Config{ProfileDir: dir, SignerURL: signerSrv.URL, SignerToken: "tok-123", Direct: true, PlaybackConfigURL: "-"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.fallbackBase = apiSrv.URL
 	c.sdk, err = sdk.NewClient(sdk.Options{
 		Transport:      tr,
 		ProfileStore:   filestore.New(filepath.Join(dir, defaultProfileFile)),
@@ -883,10 +884,11 @@ func TestResolvePlaybackRemoteFallbackSurvivesSlowLocalTimeout(t *testing.T) {
 	}()
 
 	tr := newDirectTransport()
-	c, err := New(Config{ProfileDir: dir, SignerURL: signerSrv.URL, Direct: true})
+	c, err := New(Config{ProfileDir: dir, SignerURL: signerSrv.URL, Direct: true, PlaybackConfigURL: "-"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.fallbackBase = apiSrv.URL
 	c.sdk, err = sdk.NewClient(sdk.Options{
 		Transport:      tr,
 		ProfileStore:   newProfileStore(filepath.Join(dir, defaultProfileFile)),
@@ -942,10 +944,11 @@ func TestCorruptedDeviceProfileAutoRecovers(t *testing.T) {
 	}))
 	defer apiSrv.Close()
 
-	c, err := New(Config{ProfileDir: dir, Direct: true})
+	c, err := New(Config{ProfileDir: dir, Direct: true, PlaybackConfigURL: "-"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.fallbackBase = apiSrv.URL
 	c.sdk, err = sdk.NewClient(sdk.Options{
 		Transport:      newDirectTransport(),
 		ProfileStore:   newProfileStore(profilePath),

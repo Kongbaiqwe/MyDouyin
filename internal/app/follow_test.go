@@ -75,7 +75,7 @@ func TestFollowFromVideoRailAndProfileHeaderSyncsState(t *testing.T) {
 	}
 
 	// Open the author's profile and verify it immediately reflects 互相关注.
-	if err := tt.Click("作者主页"); err != nil {
+	if err := tt.Click("@博主甲"); err != nil {
 		t.Fatalf("open author profile: %v", err)
 	}
 	tt.Frame()

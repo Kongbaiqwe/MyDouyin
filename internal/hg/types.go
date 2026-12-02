@@ -54,10 +54,12 @@ func BookTypeForContent(contentType int) int {
 }
 
 type Config struct {
-	ProfileDir  string
-	SignerURL   string
-	SignerToken string
-	Direct      bool
+	ProfileDir              string
+	SignerURL               string
+	SignerToken             string
+	Direct                  bool
+	PlaybackConfigURL       string
+	PlaybackConfigPublicKey string
 }
 
 type Series struct {

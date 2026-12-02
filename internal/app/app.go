@@ -176,8 +176,9 @@ type page struct {
 	next         dy.Pager[dy.Video]
 	list         []*slot
 	grid         bool
-	playing      bool // a grid page playing its idx
-	liveOnly     bool // dedicated live tab or room page: never filtered by skipLive
+	playing      bool   // a grid page playing its idx
+	liveOnly     bool   // dedicated live tab or room page: never filtered by skipLive
+	sheetAway    *sheet // the panel the live room at idx put away: the next video opens it again (#29)
 	gridList     ui.ListState
 	idx          int
 	fetching     bool
@@ -271,9 +272,13 @@ type app struct {
 
 	searchBox ui.Handle
 	toast     string    // a message to show once
+	indicator indicator // the speed or volume a key set, in the stage's middle (#26)
 	me        dy.User   // the account logged in, once known
 	follows   []dy.User // the accounts it follows, atop 关注
 	followMsg string    // why they did not load
+
+	dySync, ttSync accountSync    // when each platform's account and follows were last fetched (platform.go)
+	relations      relationDialog // the 关注 / 粉丝 lists, opened from the counts (orbit.go)
 
 	picks, feed     *page      // the roots: 精选's covers, 推荐's videos one by one
 	home            *page      // 引力场: centered search with orbiting covers
@@ -307,8 +312,13 @@ type app struct {
 
 	playbackSpeeds map[string]float64 // saved choices by mode; replace on write for settings snapshots
 
-	speed          float64       // current mode's choice, before any temporary boost
+	speed          float64     // current mode's choice, before any temporary boost
+	speedStep      float64     // 调速步进, one of speedSteps; 0 for the default
+	keys           keyBindings // every action's keys (shortcuts.go); zero for the defaults
+	keyOverrides   map[string]string
+	keyRec         *keyRecording // 快捷键 waiting for a key, nil otherwise
 	speedBits      atomic.Uint64 // speed for the decoders
+	speedDue       time.Time     // when the speed the keys set reaches the players; zero once it has
 	fwd            forward       // → held down (shortcuts.go)
 	autoNext       bool          // 连播: the next video once one ends, rather than again
 	skipLive       bool          // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
@@ -434,6 +444,7 @@ type app struct {
 	dySnap                        *platformSnapshot
 	ttSnap                        *platformSnapshot
 	subtitlesOff                  bool
+	subSize                       float32 // 字幕大小, a scale of subSizes; 0 for 标准
 	subTranslateOff               bool
 	subtitleLang                  string
 	subtitleOpen                  bool
@@ -669,6 +680,11 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 				}
 			} else {
 				a.toast = "已取消关注"
+			}
+			// 关注's list has changed: fetched now, or as 关注 is next entered.
+			if a.isTikTok() == isTT {
+				a.accountSync().follows.at = time.Time{}
+				a.refreshFollows()
 			}
 		})
 	}()
@@ -1093,7 +1109,43 @@ func (a *app) toggleAlwaysOnTop() {
 	a.toast = onOff(a.alwaysOnTop, "已置顶窗口，"+seeThroughKeyName+" 调透明度", "已取消置顶")
 }
 
-// applyRate updates the effective playback rate of the active mode's players.
+// minSpeed and maxSpeed bound the speed; the menus' speeds are presets in it.
+const minSpeed, maxSpeed = 0.25, 4.0
+
+func clampSpeed(s float64) float64 {
+	if math.IsNaN(s) || math.IsInf(s, 0) || s <= 0 {
+		return 1
+	}
+	return math.Round(min(max(s, minSpeed), maxSpeed)*100) / 100
+}
+
+// speedSettle is how long the speed keys wait for another press before the
+// players take the speed, so a run of presses changes each rate once (#26).
+const speedSettle = 120 * time.Millisecond
+
+// keySpeed records the speed a key chose; settleSpeed plays it once the
+// presses stop.
+func (a *app) keySpeed(s float64) {
+	a.speed = clampSpeed(s)
+	a.speedDue = time.Now().Add(speedSettle)
+	a.rememberSpeed(a.speed)
+}
+
+// settleSpeed plays the speed the keys chose once speedSettle has passed
+// since the last press. Run every frame.
+func (a *app) settleSpeed(c *ui.Context) {
+	if a.speedDue.IsZero() {
+		return
+	}
+	if wait := time.Until(a.speedDue); wait > 0 {
+		c.After(wait)
+		return
+	}
+	a.speedDue = time.Time{}
+	a.applyRate()
+}
+
+// applyRate plays every video at rate(), and the ones to come.
 func (a *app) applyRate() {
 	r := a.rate()
 	a.speedBits.Store(math.Float64bits(r))
@@ -1788,6 +1840,10 @@ func (a *app) escape() {
 		a.group.open = false
 		return
 	}
+	if a.relations.open {
+		a.relations.open = false
+		return
+	}
 	if a.sheet != nil && a.sheet.draft.emojiOpen {
 		a.sheet.draft.emojiOpen = false
 		return
@@ -2136,6 +2192,10 @@ func picksPage(c *dy.Client, title string, id int) *page {
 // shown; pressed with pages over it, r alone; r shown already, it is
 // refreshed, as Douyin's sidebar does pressed again; the dock does the same.
 func (a *app) root(r *page) {
+	if r == a.follow || r == a.ttFollow { // who is followed may have changed elsewhere
+		a.refreshMe()
+		a.refreshFollows()
+	}
 	if len(a.pages) == 1 && a.cur() == r {
 		if r.grid && r.playing {
 			a.back() // to the covers first
@@ -2208,19 +2268,10 @@ func (a *app) loadAccount() {
 		later, _ := a.c.WatchLater()() // the first page, enough to mark most
 		unread, _ := a.c.Unread()
 		if err == nil {
-			next := a.c.Following(me.ID)
-			for {
-				page, perr := next()
-				if perr != nil {
-					err = perr
-				}
-				if perr != nil || len(page) == 0 {
-					break
-				}
-				us = append(us, page...)
-			}
+			us, err = allUsers(a.c.Following(me.ID))
 		}
 		a.post(func() {
+			a.setFollows(false, us, err)
 			if a.isTikTok() {
 				if a.dySnap == nil {
 					a.dySnap = &platformSnapshot{}
@@ -2268,9 +2319,6 @@ func (a *app) loadAccount() {
 					"稍后再看": list("稍后再看", a.c.WatchLater),
 				}
 				a.mineTab = "作品"
-			}
-			if err != nil {
-				a.followMsg = "关注列表没载入：" + err.Error()
 			}
 		})
 	}()
@@ -2671,7 +2719,7 @@ func (a *app) build(ctx context.Context, v dy.Video, quality string, resume time
 	switch {
 	case useNative:
 		if preload != nil {
-			pl.live, _ = preload.Open()
+			pl.live, _ = preload.OpenContext(ctx, true)
 		}
 	default:
 		if preload != nil {
@@ -2865,6 +2913,10 @@ func (a *app) step(d int) {
 	}
 	a.lastNav = now
 	prev := a.sheet
+	if prev == nil {
+		prev = p.sheetAway
+	}
+	p.sheetAway = nil
 	if p.idx < len(p.list) { // past the end, 载入中… shows: nothing slides away
 		a.slides++
 		a.slide = &slide{n: a.slides, from: p.list[p.idx].v.Poster, to: p.list[i], dir: d}
@@ -2875,6 +2927,9 @@ func (a *app) step(d int) {
 	}
 	if prev != nil {
 		a.followSheet(p.list[i], prev)
+		if a.sheet == nil { // a live room, which has no panel
+			p.sheetAway = prev
+		}
 	}
 	a.fill()
 }

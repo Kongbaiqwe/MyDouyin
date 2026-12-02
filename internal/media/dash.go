@@ -162,6 +162,11 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 		if vState.meta == nil || (vState.meta.Codec != "avc" && vState.meta.Codec != "hevc") {
 			return nil, fmt.Errorf("media: MPEG-TS DASH bridge requires H.264/HEVC video (got %q)", vState.track.Codecs)
 		}
+		if aState != nil {
+			if err := tsAudioSupported(aState.meta); err != nil {
+				return nil, err
+			}
+		}
 		p.masterM3U8 = buildTSPlaylist(vState)
 	} else {
 		p.masterM3U8 = buildFMP4MasterPlaylist(vState, aState)
@@ -935,7 +940,7 @@ func hlsCodec(declared string, init []byte) string {
 }
 
 // initCodecString derives the RFC 6381 codec string of an init segment's
-// first AVC, HEVC or AAC sample entry, or "".
+// first AVC, HEVC, Dolby Vision, AV1, AAC, (E-)AC-3 or FLAC sample entry, or "".
 func initCodecString(init []byte) string {
 	entries, payload := findInitStsdEntries(init)
 	for _, e := range entries {
@@ -950,6 +955,33 @@ func initCodecString(init []byte) string {
 			if c := sampleEntryChild(ep, 78, "hvcC"); len(c) >= 13 {
 				return typ + "." + hevcCodecSuffix(c)
 			}
+		case "dvh1", "dvhe":
+			// Dolby Vision profile and level, ETSI TS 103 572 §5.2: dvcC up
+			// to profile 7, dvvC above it, laid out alike.
+			c := sampleEntryChild(ep, 78, "dvcC")
+			if len(c) < 4 {
+				c = sampleEntryChild(ep, 78, "dvvC")
+			}
+			if len(c) >= 4 {
+				return fmt.Sprintf("%s.%02d.%02d", typ, c[2]>>1, (c[2]&1)<<5|c[3]>>3)
+			}
+		case "av01":
+			// AV1 ISOBMFF binding §5: av01.P.LLT.DD.
+			if c := sampleEntryChild(ep, 78, "av1C"); len(c) >= 3 {
+				tier, depth := "M", 8
+				if c[2]&0x80 != 0 {
+					tier = "H"
+				}
+				if c[2]&0x40 != 0 {
+					depth = 10
+					if c[1]>>5 == 2 && c[2]&0x20 != 0 {
+						depth = 12
+					}
+				}
+				return fmt.Sprintf("av01.%d.%02d%s.%02d", c[1]>>5, c[1]&0x1f, tier, depth)
+			}
+		case "ec-3", "ac-3", "fLaC":
+			return typ // their RFC 6381 names carry no parameters
 		case "mp4a":
 			if meta, err := ParseInitTrack(init); err == nil && meta.Codec == "aac" && meta.AudioObjectType > 0 {
 				return fmt.Sprintf("mp4a.40.%d", meta.AudioObjectType)

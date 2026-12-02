@@ -543,9 +543,22 @@ func parseInitStsd(payload []byte, meta *InitTrackMeta) error {
 					return parseESDS(kb.payload(ep[hdrLen:], 0), meta)
 				}
 			}
+		default:
+			if name, ok := tsUncarriedCodecs[entry.typ]; ok {
+				return fmt.Errorf("media: the MPEG-TS bridge cannot carry %s; pick an H.264/HEVC + AAC track", name)
+			}
 		}
 	}
 	return errors.New("media: no supported avc/hevc/mp4a entry in stsd")
+}
+
+// tsUncarriedCodecs are the sample entries DASH and SABR sources offer that
+// the MPEG-TS bridge has no stream type or framing for.
+var tsUncarriedCodecs = map[[4]byte]string{
+	fourCC("dvh1"): "Dolby Vision", fourCC("dvhe"): "Dolby Vision",
+	fourCC("av01"): "AV1", fourCC("vp09"): "VP9",
+	fourCC("ec-3"): "E-AC-3 (Dolby Digital Plus)", fourCC("ac-3"): "AC-3",
+	fourCC("fLaC"): "FLAC", fourCC("Opus"): "Opus",
 }
 
 func parseAVCC(p []byte, meta *InitTrackMeta) error {
@@ -638,8 +651,16 @@ func parseESDS(payload []byte, meta *InitTrackMeta) error {
 		return errors.New("media: truncated esds")
 	}
 	asc, ok := findAudioSpecificConfig(payload[4:])
-	if !ok || len(asc) < 2 {
+	if !ok {
 		return errors.New("media: missing AudioSpecificConfig in esds")
+	}
+	return parseASC(asc, meta)
+}
+
+// parseASC reads an AAC AudioSpecificConfig into meta.
+func parseASC(asc []byte, meta *InitTrackMeta) error {
+	if len(asc) < 2 {
+		return errors.New("media: truncated AudioSpecificConfig")
 	}
 	aot := (asc[0] >> 3) & 0x1f
 	freqIdx := ((asc[0] & 0x07) << 1) | (asc[1] >> 7)

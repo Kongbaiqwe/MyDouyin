@@ -94,17 +94,17 @@ type biliLivePlayer struct {
 	followBusy bool
 
 	// Real-time WebSocket danmaku & live chat
-	startedAt  time.Time
-	wsStop     func()
-	wsGen      int
-	wsOnline   bool
-	msgSeq     int64
-	messages   []biliLiveMsg
-	screenDMs  []bili.Danmaku // live bullets fed to GPU danmakuLayer
-	dm         dmField
-	chatList   ui.ListState
-	chatDraft  string
-	chatBox    ui.Handle
+	startedAt   time.Time
+	wsStop      func()
+	wsGen       int
+	wsOnline    bool
+	msgSeq      int64
+	messages    []biliLiveMsg
+	screenDMs   []bili.Danmaku // live bullets fed to GPU danmakuLayer
+	dm          dmField
+	chatList    ui.ListState
+	chatDraft   string
+	chatBox     ui.Handle
 	chatSending bool
 }
 
@@ -657,7 +657,7 @@ func (a *app) biliLiveCard(c *ui.Context, b *biliApp, r bili.LiveRoom) ui.Elemen
 	return ui.Column(c).AlignItems(ui.Stretch).Gap(6).Children(func() {
 		mainBtn := ui.ButtonBase(c.Key("blive-main")).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(r.Title)
 		mainBtn.Children(func() {
-			cover := ui.Box(c).AspectRatio(16.0 / 9.0).Radius(6).Clip().Background(pal.well).
+			cover := ui.Box(c).AspectRatio(16.0/9.0).Radius(6).Clip().Background(pal.well).
 				Border(1, onOff(mainBtn.Hovered(), pal.cardHoverBd, pal.cardBorder))
 			cover.Children(func() {
 				if bmp := b.img.getSized(bili.ResizeImageURL(r.Cover, 640, 360), coverEdge); bmp != nil {
@@ -916,6 +916,12 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 			})
 		}
 
+		// 网页全屏 draws no top bar: the stage's top edge moves the window,
+		// over an error too, as the top HUD does when it shows (#31).
+		if a.theater && !a.fullScreen() {
+			ui.Box(c.Key("bili-live-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
+		}
+
 		// Top HUD (only in theater / fullscreen; normal mode shows Anchor Header Bar above video)
 		if !a.clear && (a.theater || a.fullScreen()) && (alpha > 0.01 || wantControls) {
 			padL, padR := a.windowButtonsInset(c, 16)
@@ -923,6 +929,8 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				AlignItems(ui.Center).Opacity(alpha).Gradient(ui.RGBA(0, 0, 0, 0.56), ui.RGBA(0, 0, 0, 0), 180)
 			if !wantControls {
 				topHUD.PassThrough()
+			} else if a.theater && !a.fullScreen() {
+				topHUD.DragWindow()
 			}
 			topHUD.Children(func() {
 				ui.Row(c).Height(22).PaddingX(7).Gap(5).Radius(11).AlignItems(ui.Center).Background(pal.accent).Children(func() {
@@ -1001,6 +1009,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				}
 			})
 		}
+		a.stageIndicator(c)
 	})
 }
 

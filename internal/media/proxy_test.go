@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net/http"
@@ -369,18 +370,96 @@ func TestStreamProxyCachesVODHeadAndStreamsTail(t *testing.T) {
 		t.Fatalf("HEAD + cached head range made upstream requests: hits=%d, want 1", hits.Load())
 	}
 
-	// Full GET spanning cached head + uncached tail must stitch seamlessly.
-	fresp, err := http.Get(pu)
+	// Full GETs spanning cached head + uncached tail must stitch seamlessly:
+	// the first continues the preflight's connection, a later one (a seek
+	// back to the start) asks the upstream for the tail.
+	for i, wantHits := range []int32{1, 2} {
+		fresp, err := http.Get(pu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		full, _ := io.ReadAll(fresp.Body)
+		fresp.Body.Close()
+		if fresp.StatusCode != http.StatusOK || len(full) != len(payload) || string(full) != string(payload) {
+			t.Fatalf("full stitched GET %d mismatch: status=%d len=%d want=%d", i, fresp.StatusCode, len(full), len(payload))
+		}
+		if hits.Load() != wantHits {
+			t.Fatalf("after full GET %d: hits=%d, want %d", i, hits.Load(), wantHits)
+		}
+	}
+}
+
+// Playing from the start doesn't wait on the upstream a second time once
+// the cached head runs out (#28): the bytes past it are already coming.
+func TestStreamProxyPlayFromStartDoesNotStallAfterHead(t *testing.T) {
+	const ttfb = 400 * time.Millisecond
+	payload := bytes.Repeat([]byte("0123456789abcdef"), (2<<20)/16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(ttfb)
+		http.ServeContent(w, r, "clip.mp4", time.Unix(1700000000, 0), bytes.NewReader(payload))
+	}))
+	defer srv.Close()
+
+	pu, release, err := localProxy.register(context.Background(), srv.URL+"/clip.mp4", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	full, _ := io.ReadAll(fresp.Body)
-	fresp.Body.Close()
-	if fresp.StatusCode != http.StatusOK || len(full) != len(payload) || string(full) != string(payload) {
-		t.Fatalf("full stitched GET mismatch: status=%d len=%d want=%d", fresp.StatusCode, len(full), len(payload))
+	defer release()
+	resp, err := http.Get(pu)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if hits.Load() != 2 {
-		t.Fatalf("expected exactly 1 extra upstream request for tail, got hits=%d", hits.Load())
+	defer resp.Body.Close()
+	if _, err := io.ReadFull(resp.Body, make([]byte, vodHeadCacheSize)); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	rest, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(start); waited >= ttfb/2 {
+		t.Fatalf("the bytes past the cached head took %v, the upstream's first-byte time is %v", waited, ttfb)
+	}
+	if !bytes.Equal(rest, payload[vodHeadCacheSize:]) {
+		t.Fatalf("the bytes past the cached head differ: got %d bytes, want %d", len(rest), len(payload)-vodHeadCacheSize)
+	}
+}
+
+// A preloaded video's held connection may be gone by its turn: the read
+// still gets the whole video, from a request of its own.
+func TestStreamProxyHeadRestDroppedUpstreamResumes(t *testing.T) {
+	payload := bytes.Repeat([]byte("fedcba9876543210"), (1<<20)/16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "bytes=0-" {
+			http.ServeContent(w, r, "clip.mp4", time.Unix(1700000000, 0), bytes.NewReader(payload))
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(payload)-1, len(payload)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(payload[:vodHeadCacheSize+64<<10])
+		w.(http.Flusher).Flush()
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+	}))
+	defer srv.Close()
+
+	pu, release, err := localProxy.register(context.Background(), srv.URL+"/clip.mp4", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	resp, err := http.Get(pu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("read %d bytes, want the whole %d", len(got), len(payload))
 	}
 }
 
@@ -422,8 +501,8 @@ func TestStreamProxyRouteClient(t *testing.T) {
 		t.Fatalf("a stream without a Client went through another stream's: %d requests", own.Load())
 	}
 	read(StreamOptions{Client: client})
-	if own.Load() != 2 { // the preflight head, then the tail
-		t.Fatalf("a stream with a Client made %d requests through it, want 2", own.Load())
+	if own.Load() != 1 { // the preflight, whose connection the read continues
+		t.Fatalf("a stream with a Client made %d requests through it, want 1", own.Load())
 	}
 }
 
@@ -493,4 +572,83 @@ func TestStreamProxyRejectsNonMediaTextHead(t *testing.T) {
 	}
 	rel()
 	_ = pu
+}
+
+// testStsd is an stsd box whose sample entries are of types, 0x56 bytes each.
+func testStsd(types ...string) []byte {
+	b := binary.BigEndian.AppendUint32([]byte("stsd\x00\x00\x00\x00"), uint32(len(types)))
+	for _, typ := range types {
+		entry := make([]byte, 0x56)
+		binary.BigEndian.PutUint32(entry, 0x56)
+		copy(entry[4:], typ)
+		b = append(b, entry...)
+	}
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(b)+4)), b...)
+}
+
+func TestHEV1PatchRenamesEveryStsdEntry(t *testing.T) {
+	join := func(stsd []byte) []byte {
+		return bytes.Join([][]byte{[]byte("ftyp....moov....trak"), stsd, []byte("mdat: hev1 dvhe stay as they are")}, nil)
+	}
+	src := join(testStsd("avc1", "hev1", "dvhe"))
+	want := join(testStsd("avc1", "hvc1", "dvh1"))
+
+	inPlace := bytes.Clone(src)
+	patchHEV1InPlace(inPlace)
+	if !bytes.Equal(inPlace, want) {
+		t.Fatalf("in place:\n got %q\nwant %q", inPlace, want)
+	}
+	for _, chunk := range []int{1, 7, 33, len(src)} {
+		var out bytes.Buffer
+		pw := &hev1PatchWriter{dst: &out}
+		for rest := src; len(rest) > 0; {
+			n := min(chunk, len(rest))
+			if _, err := pw.Write(rest[:n]); err != nil {
+				t.Fatal(err)
+			}
+			rest = rest[n:]
+		}
+		if err := pw.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(out.Bytes(), want) {
+			t.Fatalf("%d-byte writes:\n got %q\nwant %q", chunk, out.Bytes(), want)
+		}
+	}
+}
+
+// A moov at the end of the file has its stsd past the cached head: the built-in
+// player gets it renamed, an external player gets the file as it is.
+func TestStreamProxyRenamesHEV1PastTheHeadButNotForExternalPlayers(t *testing.T) {
+	defer func(old bool) { rewriteHEV1 = old }(rewriteHEV1)
+	rewriteHEV1 = true
+
+	at := vodHeadCacheSize - 20 // the stsd straddles the head and the tail
+	file := bytes.Repeat([]byte{'x'}, vodHeadCacheSize+4096)
+	want := bytes.Clone(file)
+	copy(file[at:], testStsd("hev1", "dvhe"))
+	copy(want[at:], testStsd("hvc1", "dvh1"))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(file))
+	}))
+	defer srv.Close()
+
+	pu, release, err := localProxy.register(context.Background(), srv.URL+"/moov-at-end.mp4", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if got := getText(t, pu); got != string(want) {
+		t.Fatalf("built-in player: stsd at %d not renamed (%q)", at, got[at:at+120])
+	}
+
+	ext, extRelease, err := ExposeProxy(context.Background(), srv.URL+"/moov-at-end.mp4", StreamOptions{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer extRelease()
+	if got := getText(t, ext); got != string(file) {
+		t.Fatal("external player did not get the file's own bytes")
+	}
 }

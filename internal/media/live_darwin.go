@@ -21,6 +21,43 @@ import (
 // PreferH264 prefers H.264 HLS live variants compatible with system decoders.
 const PreferH264 = true
 
+// SupportsHEVCHardware reports whether VideoToolbox decodes HEVC in
+// hardware, as every Apple silicon Mac does.
+func SupportsHEVCHardware() bool { return hevcHardware() }
+
+// SupportsAV1Hardware reports whether VideoToolbox decodes AV1 in hardware,
+// as Macs from M3 on do. AVPlayer plays AV1 in fMP4 HLS there.
+func SupportsAV1Hardware() bool { return av1Hardware() }
+
+var (
+	hevcHardware = sync.OnceValue(func() bool { return vtHardwareDecodes("hvc1") })
+	av1Hardware  = sync.OnceValue(func() bool { return vtHardwareDecodes("av01") })
+)
+
+func vtHardwareDecodes(codec string) bool {
+	h, err := purego.Dlopen("/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		return false
+	}
+	var supported func(codecType uint32) bool
+	purego.RegisterLibFunc(&supported, h, "VTIsHardwareDecodeSupported")
+	return supported(uint32(codec[0])<<24 | uint32(codec[1])<<16 | uint32(codec[2])<<8 | uint32(codec[3]))
+}
+
+// Buffering of on-demand video. A short one plays from the 3 s it has as soon
+// as it can, which a feed swiped every few seconds wants. A long or 4K one
+// plays from a longer buffer and waits for the network when AVPlayer judges
+// it should, rather than stall again every few seconds.
+const (
+	quickForwardBuffer = 3  // seconds
+	longForwardBuffer  = 30 // seconds, bounding the memory the buffer takes
+	longVOD            = 5 * time.Minute
+	largeVODPixels     = 2560 * 1440
+)
+
+// AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
+const waitingToPlay = 1
+
 // Live plays HLS or an on-demand video with AVPlayer, which plays its
 // sound itself, and hands its pictures to ui.VideoPlayer as they come due:
 // both follow AVPlayer's clock, so they keep together.
@@ -32,6 +69,7 @@ type Live struct {
 	closed   bool
 	last     float64 // the host time of the last picture handed out
 	vod      bool
+	tuned    bool // the buffer suits the length and size, known once the item is ready
 	paused   bool
 	speed    float32
 	seekDone *atomic.Bool
@@ -114,7 +152,7 @@ func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod,
 	}
 	isHTTP := strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://")
 	ext := urlExt(url, "")
-	needsProxy := isHTTP && (ext == ".m3u8" || ext == ".mpd" || ext == ".mkv" || ext == ".webm")
+	needsProxy := isHTTP && (ext == ".m3u8" || ext == ".mpd" || ext == ".mkv" || ext == ".webm" || isFLVURL(url))
 	if len(opts.DecryptKey) == 0 && opts.Client == nil && opts.DASH == nil && opts.SABR == nil && !opts.FilterAds && !needsProxy { // AVFoundation fetches it itself
 		l, err := openStream(url, opts.Headers, vod, pixels)
 		if err == nil {
@@ -193,7 +231,7 @@ func openAsset(asset objc.ID, vod, pixels bool) (*Live, error) {
 	l.player.Send(sel("setMuted:"), true)
 	if vod {
 		l.player.Send(sel("setAutomaticallyWaitsToMinimizeStalling:"), false)
-		l.item.Send(sel("setPreferredForwardBufferDuration:"), float64(3))
+		l.item.Send(sel("setPreferredForwardBufferDuration:"), float64(quickForwardBuffer))
 		l.player.Send(sel("play"))
 	} else {
 		// Start with the first decodable segment. AVPlayer still handles rebuffering.
@@ -456,7 +494,13 @@ func (l *Live) poll(deadline *time.Time) (ui.VideoFrame, error, bool) {
 		if at.valid() && end.valid() && end.dur() > 0 && at.dur() >= end.dur() {
 			return ui.VideoFrame{}, io.EOF, true
 		}
-		if status == 1 && objc.Send[float32](l.player, sel("rate")) == 0 {
+		if status == 1 && !l.tuned {
+			l.tuneBufferLocked(end)
+		}
+		// A stall stops a quick-start video (rate 0, not waiting): start it
+		// again. A long one waiting for its buffer is left to wait.
+		if status == 1 && objc.Send[float32](l.player, sel("rate")) == 0 &&
+			objc.Send[int](l.player, sel("timeControlStatus")) != waitingToPlay {
 			l.player.Send(sel("setRate:"), l.speed)
 		}
 	}
@@ -486,6 +530,21 @@ func (l *Live) poll(deadline *time.Time) (ui.VideoFrame, error, bool) {
 		return ui.VideoFrame{Image: img, Duration: dur}, nil, true
 	}
 	return ui.VideoFrame{}, nil, false
+}
+
+// tuneBufferLocked gives a ready item that turns out long or 4K the longer
+// buffer, which AVPlayer then waits to fill when the network falls behind.
+func (l *Live) tuneBufferLocked(end cmTime) {
+	l.tuned = true
+	size := objc.Send[struct {
+		_    structs.HostLayout
+		W, H float64
+	}](l.item, sel("presentationSize"))
+	long := end.valid() && end.Flags&(4|8|16) == 0 && end.dur() >= longVOD
+	if long || size.W*size.H >= largeVODPixels {
+		l.item.Send(sel("setPreferredForwardBufferDuration:"), float64(longForwardBuffer))
+		l.player.Send(sel("setAutomaticallyWaitsToMinimizeStalling:"), true)
+	}
 }
 
 // WaitReady waits until the item can play and returns its picture size, for

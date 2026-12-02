@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Matroska / EBML Element IDs.
@@ -28,34 +30,43 @@ const (
 	ebmlIDTimestampScale uint32 = 0x2AD7B1
 	ebmlIDDuration       uint32 = 0x4489
 
-	ebmlIDTracks                uint32 = 0x1654AE6B
-	ebmlIDTrackEntry            uint32 = 0xAE
-	ebmlIDTrackNumber           uint32 = 0xD7
-	ebmlIDTrackType             uint32 = 0x83
-	ebmlIDFlagEnabled           uint32 = 0xB9
-	ebmlIDFlagDefault           uint32 = 0x88
-	ebmlIDDefaultDuration       uint32 = 0x23E383
-	ebmlIDCodecID               uint32 = 0x86
-	ebmlIDCodecPrivate          uint32 = 0x63A2
-	ebmlIDVideo                 uint32 = 0xE0
-	ebmlIDPixelWidth            uint32 = 0xB0
-	ebmlIDPixelHeight           uint32 = 0xBA
-	ebmlIDDisplayWidth          uint32 = 0x54B0
-	ebmlIDDisplayHeight         uint32 = 0x54BA
-	ebmlIDColour                uint32 = 0x55B0
-	ebmlIDMatrixCoefficients    uint32 = 0x55B1
-	ebmlIDColourRange           uint32 = 0x55B9
-	ebmlIDTransferChar          uint32 = 0x55BA
-	ebmlIDColourPrimaries       uint32 = 0x55BB
-	ebmlIDAudio                 uint32 = 0xE1
-	ebmlIDSamplingFreq          uint32 = 0xB5
-	ebmlIDOutputSamplingFreq    uint32 = 0x78B5
-	ebmlIDChannels              uint32 = 0x9F
-	ebmlIDContentEncodings      uint32 = 0x6D80
-	ebmlIDContentEncoding       uint32 = 0x6240
-	ebmlIDContentCompression    uint32 = 0x5034
-	ebmlIDContentCompAlgo       uint32 = 0x4254
-	ebmlIDContentCompSettings   uint32 = 0x4255
+	ebmlIDTracks               uint32 = 0x1654AE6B
+	ebmlIDTrackEntry           uint32 = 0xAE
+	ebmlIDTrackNumber          uint32 = 0xD7
+	ebmlIDTrackType            uint32 = 0x83
+	ebmlIDFlagEnabled          uint32 = 0xB9
+	ebmlIDFlagDefault          uint32 = 0x88
+	ebmlIDDefaultDuration      uint32 = 0x23E383
+	ebmlIDCodecID              uint32 = 0x86
+	ebmlIDCodecPrivate         uint32 = 0x63A2
+	ebmlIDVideo                uint32 = 0xE0
+	ebmlIDPixelWidth           uint32 = 0xB0
+	ebmlIDPixelHeight          uint32 = 0xBA
+	ebmlIDDisplayWidth         uint32 = 0x54B0
+	ebmlIDDisplayHeight        uint32 = 0x54BA
+	ebmlIDColour               uint32 = 0x55B0
+	ebmlIDMatrixCoefficients   uint32 = 0x55B1
+	ebmlIDColourRange          uint32 = 0x55B9
+	ebmlIDTransferChar         uint32 = 0x55BA
+	ebmlIDColourPrimaries      uint32 = 0x55BB
+	ebmlIDMaxCLL               uint32 = 0x55BC
+	ebmlIDMaxFALL              uint32 = 0x55BD
+	ebmlIDMasteringMetadata    uint32 = 0x55D0
+	ebmlIDPrimaryRChromaX      uint32 = 0x55D1 // ..0x55D8: R, G, B, white point x/y
+	ebmlIDLuminanceMax         uint32 = 0x55D9
+	ebmlIDLuminanceMin         uint32 = 0x55DA
+	ebmlIDBlockAdditionMapping uint32 = 0x41E4
+	ebmlIDBlockAddIDType       uint32 = 0x41E7
+	ebmlIDBlockAddIDExtraData  uint32 = 0x41ED
+	ebmlIDAudio                uint32 = 0xE1
+	ebmlIDSamplingFreq         uint32 = 0xB5
+	ebmlIDOutputSamplingFreq   uint32 = 0x78B5
+	ebmlIDChannels             uint32 = 0x9F
+	ebmlIDContentEncodings     uint32 = 0x6D80
+	ebmlIDContentEncoding      uint32 = 0x6240
+	ebmlIDContentCompression   uint32 = 0x5034
+	ebmlIDContentCompAlgo      uint32 = 0x4254
+	ebmlIDContentCompSettings  uint32 = 0x4255
 
 	ebmlIDCues              uint32 = 0x1C53BB6B
 	ebmlIDCuePoint          uint32 = 0xBB
@@ -84,7 +95,20 @@ const (
 	mkvMaxElementFetch = 16 << 20 // 16 MiB cap for fetching Cues / Tracks
 	mkvCuesInitialRead = 512 << 10
 	ac3FrameSamples    = 1536
+
+	// mkvProbeTimeout bounds reading a netdisk MKV's Tracks and Cues.
+	mkvProbeTimeout = 20 * time.Second
+
+	// A seek back replays the last few segments from RAM rather than the
+	// netdisk: at most mkvSegCacheLen of them, mkvSegCacheBytes in all.
+	mkvSegCacheLen   = 3
+	mkvSegCacheBytes = 96 << 20
 )
+
+// ErrNeedsExternalPlayer is returned for a stream the built-in player cannot
+// play right, such as an MKV whose only audio is TrueHD or DTS, or whose video
+// is 10-bit H.264: an external player can.
+var ErrNeedsExternalPlayer = errors.New("media: needs an external player")
 
 // mkvPlan holds parsed Matroska metadata, prebuilt fMP4 init.mp4, and the
 // byte-range segment table needed to stream any MKV as VOD HLS + fMP4.
@@ -101,6 +125,14 @@ type mkvPlan struct {
 	audio          *mkvTrack
 	initMP4        []byte
 	segments       []mkvSegment
+
+	cacheMu sync.Mutex
+	cache   []mkvFragment // least recently used first
+}
+
+type mkvFragment struct {
+	idx  int
+	data []byte
 }
 
 type mkvTrack struct {
@@ -114,18 +146,19 @@ type mkvTrack struct {
 	flagEnabled     bool
 
 	// Video fields
-	width     uint16
-	height    uint16
-	primaries uint16
-	transfer  uint16
-	matrix    uint16
-	fullRange bool
-	hasColour bool
+	width        uint16
+	height       uint16
+	colour       *videoColour
+	mastering    []byte // mdcv payload (SMPTE ST 2086)
+	contentLight []byte // clli payload (MaxCLL, MaxFALL)
+	dovi         []byte // DOVIDecoderConfigurationRecord
+	doviBox      string // "dvcC" or "dvvC"
 
 	// Audio fields
 	sampleRate   uint32
 	channels     uint16
 	frameSamples uint32
+	audioConfig  []byte // dac3/dec3 box read from the first frame
 
 	// Optional ContentCompression header stripping (algo 3)
 	stripPrefix []byte
@@ -138,8 +171,8 @@ type mkvCue struct {
 }
 
 type mkvSegment struct {
-	start    int64   // inclusive file byte offset
-	end      int64   // exclusive file byte offset
+	start    int64 // inclusive file byte offset
+	end      int64 // exclusive file byte offset
 	startSec float64
 	duration float64
 }
@@ -371,6 +404,15 @@ func newMKVPlan(ctx context.Context, client *http.Client, source string, hdrs ma
 		return nil, errors.New("media: MKV produced no playable segments")
 	}
 
+	// dac3/dec3 describe the stream as its frames do (sub-streams, Atmos,
+	// blocks per frame), which only the first frame tells.
+	if audioTrack != nil && (audioTrack.mp4Codec == "ac-3" || audioTrack.mp4Codec == "ec-3") {
+		s := segments[0]
+		if data, err := fetchMKVRange(ctx, client, source, hdrs, head, s.start, min(s.end, s.start+mkvCuesInitialRead)); err == nil {
+			configureDolbyAudio(audioTrack, firstMKVFrame(data, audioTrack))
+		}
+	}
+
 	// 5. Build ISO-BMFF init.mp4.
 	initMP4, err := buildMKVInitMP4(videoTrack, audioTrack)
 	if err != nil {
@@ -392,9 +434,43 @@ func newMKVPlan(ctx context.Context, client *http.Client, source string, hdrs ma
 	}, nil
 }
 
-// playlist generates the virtual VOD HLSv7 playlist referencing init.mp4 and
-// each /mkv/<idx>.m4s segment.
-func (p *mkvPlan) playlist(addr, token string) string {
+// masterPlaylist is the stream's one variant, declared with its codecs and
+// video range so the player sets up HDR or Dolby Vision before it loads a
+// segment.
+func (p *mkvPlan) masterPlaylist() string {
+	var total int64
+	var dur, peak float64
+	for _, s := range p.segments {
+		total += s.end - s.start
+		dur += s.duration
+		peak = max(peak, float64(s.end-s.start)*8/s.duration)
+	}
+	avg := 1.0
+	if dur > 0 {
+		avg = max(avg, float64(total)*8/dur)
+	}
+	codecs := p.video.codecString()
+	if p.audio != nil {
+		codecs += "," + p.audio.codecString()
+	}
+
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n#EXT-X-VERSION:7\n")
+	fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,RESOLUTION=%dx%d,CODECS=%q",
+		int64(math.Ceil(max(peak, avg))), int64(math.Ceil(avg)), p.video.width, p.video.height, codecs)
+	if s := p.video.supplementalCodecs(); s != "" {
+		fmt.Fprintf(&b, ",SUPPLEMENTAL-CODECS=%q", s)
+	}
+	if vr := p.video.videoRange(); vr != "" {
+		fmt.Fprintf(&b, ",VIDEO-RANGE=%s", vr)
+	}
+	b.WriteString("\nmedia.m3u8\n")
+	return b.String()
+}
+
+// playlist generates the virtual VOD HLSv7 media playlist referencing
+// init.mp4 and each mkv/<idx>.m4s segment.
+func (p *mkvPlan) playlist() string {
 	maxDur := 1.0
 	for _, s := range p.segments {
 		if s.duration > maxDur {
@@ -413,24 +489,27 @@ func (p *mkvPlan) playlist(addr, token string) string {
 	b.WriteString("#EXT-X-PLAYLIST-TYPE:VOD\n")
 	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", targetDur)
 	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n")
-	fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"http://%s/s/%s/init.mp4\"\n", addr, token)
+	b.WriteString("#EXT-X-MAP:URI=\"init.mp4\"\n")
 	for i, seg := range p.segments {
 		fmt.Fprintf(&b, "#EXTINF:%.3f,\n", seg.duration)
-		fmt.Fprintf(&b, "http://%s/s/%s/mkv/%d.m4s\n", addr, token, i)
+		fmt.Fprintf(&b, "mkv/%d.m4s\n", i)
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	return b.String()
 }
 
-// serve handles HTTP requests for stream.m3u8, init.mp4, and mkv/<idx>.m4s.
-func (p *mkvPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Request, addr, token, leaf string) {
+// serve handles HTTP requests for stream.m3u8 (the master playlist),
+// media.m3u8, init.mp4, and mkv/<idx>.m4s.
+func (p *mkvPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Request, leaf string) {
 	switch {
 	case leaf == "init.mp4":
 		serveBytesWithRange(w, r, "video/mp4", p.initMP4)
 		return
 	case strings.HasPrefix(leaf, "stream"):
-		pl := []byte(p.playlist(addr, token))
-		serveBytesWithRange(w, r, "application/vnd.apple.mpegurl", pl)
+		serveBytesWithRange(w, r, "application/vnd.apple.mpegurl", []byte(p.masterPlaylist()))
+		return
+	case leaf == "media.m3u8":
+		serveBytesWithRange(w, r, "application/vnd.apple.mpegurl", []byte(p.playlist()))
 		return
 	case strings.HasPrefix(leaf, "mkv/") && strings.HasSuffix(leaf, ".m4s"):
 		idxStr := strings.TrimSuffix(strings.TrimPrefix(leaf, "mkv/"), ".m4s")
@@ -452,18 +531,47 @@ func (p *mkvPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Requ
 }
 
 // remuxSegment fetches the MKV byte range for segment idx and remuxes its
-// Clusters into an ISO-BMFF fMP4 fragment (moof + mdat).
+// Clusters into an ISO-BMFF fMP4 fragment (moof + mdat), or takes it from
+// the cache of the last few.
 func (p *mkvPlan) remuxSegment(ctx context.Context, idx int) ([]byte, error) {
+	p.cacheMu.Lock()
+	for i, f := range p.cache {
+		if f.idx == idx {
+			p.cache = append(append(p.cache[:i:i], p.cache[i+1:]...), f)
+			p.cacheMu.Unlock()
+			return f.data, nil
+		}
+	}
+	p.cacheMu.Unlock()
+
 	seg := p.segments[idx]
 	data, err := fetchMKVRange(ctx, p.client, p.source, p.headers, p.head, seg.start, seg.end)
 	if err != nil {
 		return nil, err
 	}
-	var nextStart90k int64
-	if idx+1 < len(p.segments) {
-		nextStart90k = int64(math.Round(p.segments[idx+1].startSec * mkvTimescale))
+	frag, err := p.remuxClustersToFMP4(data, uint32(idx+1))
+	if err != nil {
+		return nil, err
 	}
-	return p.remuxClustersToFMP4(data, uint32(idx+1), nextStart90k)
+
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+	for _, f := range p.cache {
+		if f.idx == idx { // a request alongside remuxed it too
+			return f.data, nil
+		}
+	}
+	p.cache = append(p.cache, mkvFragment{idx: idx, data: frag})
+	size := 0
+	for _, f := range p.cache {
+		size += len(f.data)
+	}
+	for len(p.cache) > 1 && (len(p.cache) > mkvSegCacheLen || size > mkvSegCacheBytes) {
+		size -= len(p.cache[0].data)
+		p.cache[0] = mkvFragment{}
+		p.cache = p.cache[1:]
+	}
+	return frag, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -639,6 +747,20 @@ func parseMKVTracks(data []byte) []mkvTrack {
 				tr.codecID = ebmlString(cp)
 			case ebmlIDCodecPrivate:
 				tr.codecPrivate = append([]byte(nil), cp...)
+			case ebmlIDBlockAdditionMapping:
+				var typ uint64
+				var extra []byte
+				iterEBMLChildren(cp, func(bid uint32, bp []byte) {
+					switch bid {
+					case ebmlIDBlockAddIDType:
+						typ = ebmlUint(bp)
+					case ebmlIDBlockAddIDExtraData:
+						extra = bp
+					}
+				})
+				if box := string(binary.BigEndian.AppendUint32(nil, uint32(typ))); (box == "dvcC" || box == "dvvC") && len(extra) >= 5 {
+					tr.dovi, tr.doviBox = append([]byte(nil), extra...), box
+				}
 			case ebmlIDVideo:
 				iterEBMLChildren(cp, func(vid uint32, vp []byte) {
 					switch vid {
@@ -651,21 +773,7 @@ func parseMKVTracks(data []byte) []mkvTrack {
 					case ebmlIDDisplayHeight:
 						dispH = uint16(ebmlUint(vp))
 					case ebmlIDColour:
-						iterEBMLChildren(vp, func(colID uint32, colP []byte) {
-							switch colID {
-							case ebmlIDColourPrimaries:
-								tr.primaries = uint16(ebmlUint(colP))
-								tr.hasColour = true
-							case ebmlIDTransferChar:
-								tr.transfer = uint16(ebmlUint(colP))
-								tr.hasColour = true
-							case ebmlIDMatrixCoefficients:
-								tr.matrix = uint16(ebmlUint(colP))
-								tr.hasColour = true
-							case ebmlIDColourRange:
-								tr.fullRange = ebmlUint(colP) == 2
-							}
-						})
+						tr.colour, tr.mastering, tr.contentLight = parseMKVColour(vp)
 					}
 				})
 			case ebmlIDAudio:
@@ -723,9 +831,126 @@ func parseMKVTracks(data []byte) []mkvTrack {
 	return tracks
 }
 
+// parseMKVColour reads a Colour element: the colr description, unspecified
+// (2) where it leaves a field out, and the mdcv and clli payloads it holds.
+func parseMKVColour(data []byte) (c *videoColour, mdcv, clli []byte) {
+	col := videoColour{primaries: 2, transfer: 2, matrix: 2}
+	described := false
+	var maxCLL, maxFALL uint64
+	var md [10]float64 // R, G, B, white point x/y; luminance max, min
+	iterEBMLChildren(data, func(id uint32, p []byte) {
+		switch id {
+		case ebmlIDColourPrimaries:
+			if v := ebmlUint(p); v != 0 { // 0 is reserved
+				col.primaries, described = uint16(v), true
+			}
+		case ebmlIDTransferChar:
+			if v := ebmlUint(p); v != 0 {
+				col.transfer, described = uint16(v), true
+			}
+		case ebmlIDMatrixCoefficients: // 0 is identity (RGB)
+			col.matrix, described = uint16(ebmlUint(p)), true
+		case ebmlIDColourRange:
+			col.fullRange = ebmlUint(p) == 2
+		case ebmlIDMaxCLL:
+			maxCLL = ebmlUint(p)
+		case ebmlIDMaxFALL:
+			maxFALL = ebmlUint(p)
+		case ebmlIDMasteringMetadata:
+			iterEBMLChildren(p, func(mid uint32, mp []byte) {
+				if mid >= ebmlIDPrimaryRChromaX && mid <= ebmlIDLuminanceMin {
+					md[mid-ebmlIDPrimaryRChromaX] = ebmlFloat(mp)
+				}
+			})
+		}
+	})
+	if described || col.fullRange {
+		c = &col
+	}
+	if md[8] > 0 {
+		// mdcv: G, B, R then white point in 0.00002 steps, luminance in
+		// 0.0001 cd/m².
+		chroma := func(v float64) uint16 { return uint16(min(math.Round(v/0.00002), 50000)) }
+		for _, i := range []int{2, 3, 4, 5, 0, 1, 6, 7} {
+			mdcv = binary.BigEndian.AppendUint16(mdcv, chroma(md[i]))
+		}
+		mdcv = binary.BigEndian.AppendUint32(mdcv, uint32(min(math.Round(md[8]*10000), math.MaxUint32)))
+		mdcv = binary.BigEndian.AppendUint32(mdcv, uint32(min(math.Round(md[9]*10000), math.MaxUint32)))
+	}
+	if maxCLL > 0 || maxFALL > 0 {
+		clli = binary.BigEndian.AppendUint16(nil, uint16(min(maxCLL, math.MaxUint16)))
+		clli = binary.BigEndian.AppendUint16(clli, uint16(min(maxFALL, math.MaxUint16)))
+	}
+	return c, mdcv, clli
+}
+
+// doviProfile reads a DOVIDecoderConfigurationRecord's profile, level and
+// base-layer compatibility (0 none, 1 HDR10, 2 SDR, 4 HLG).
+func doviProfile(rec []byte) (profile, level, compat byte) {
+	return rec[2] >> 1, (rec[2]&1)<<5 | rec[3]>>3, rec[4] >> 4
+}
+
+// codecString is the track's RFC 6381 codec, for the HLS CODECS attribute.
+func (t *mkvTrack) codecString() string {
+	cp := t.codecPrivate
+	switch t.mp4Codec {
+	case "hvc1":
+		return "hvc1." + hevcCodecSuffix(cp)
+	case "dvh1":
+		profile, level, _ := doviProfile(t.dovi)
+		return fmt.Sprintf("dvh1.%02d.%02d", profile, level)
+	case "avc1":
+		return fmt.Sprintf("avc1.%02x%02x%02x", cp[1], cp[2], cp[3])
+	case "mp4a":
+		aot := byte(2)
+		if len(cp) > 0 && cp[0]>>3 != 0 && cp[0]>>3 != 31 {
+			aot = cp[0] >> 3
+		}
+		return fmt.Sprintf("mp4a.40.%d", aot)
+	}
+	return t.mp4Codec // ac-3, ec-3
+}
+
+// supplementalCodecs names the Dolby Vision layer of a profile 8 stream,
+// whose hvc1 base layer plays as HDR10, SDR or HLG without it.
+func (t *mkvTrack) supplementalCodecs() string {
+	if t.mp4Codec != "hvc1" || t.dovi == nil {
+		return ""
+	}
+	_, level, compat := doviProfile(t.dovi)
+	brand := map[byte]string{1: "db1p", 2: "db2g", 4: "db4h"}[compat]
+	if brand == "" {
+		return ""
+	}
+	return fmt.Sprintf("dvh1.08.%02d/%s", level, brand)
+}
+
+// videoRange is the HLS VIDEO-RANGE of the track, "" for SDR.
+func (t *mkvTrack) videoRange() string {
+	if t.dovi != nil {
+		switch _, _, compat := doviProfile(t.dovi); compat {
+		case 0, 1:
+			return "PQ"
+		case 4:
+			return "HLG"
+		}
+	}
+	if t.colour != nil {
+		switch t.colour.transfer {
+		case 16:
+			return "PQ"
+		case 18:
+			return "HLG"
+		}
+	}
+	return ""
+}
+
 func selectMKVTracks(tracks []mkvTrack) (video mkvTrack, audio *mkvTrack, err error) {
 	var bestVideo *mkvTrack
 	var bestAudio *mkvTrack
+	var highBitAVC bool
+	var otherAudio []string
 
 	for i := range tracks {
 		tr := tracks[i]
@@ -740,8 +965,25 @@ func selectMKVTracks(tracks []mkvTrack) (video mkvTrack, audio *mkvTrack, err er
 					continue
 				}
 				tr.mp4Codec = "hvc1"
+				if tr.dovi != nil {
+					// Profile 5 is Dolby Vision alone; profile 8 has a base
+					// layer any HEVC decoder plays. Others (7's enhancement
+					// layer) play here as their HDR10 base layer.
+					switch profile, _, _ := doviProfile(tr.dovi); profile {
+					case 5:
+						tr.mp4Codec = "dvh1"
+					case 8:
+					default:
+						tr.dovi, tr.doviBox = nil, ""
+					}
+				}
 			case "V_MPEG4/ISO/AVC":
 				if len(tr.codecPrivate) < 7 {
+					continue
+				}
+				// High 10, High 4:2:2 and High 4:4:4: no hardware decodes them.
+				if p := tr.codecPrivate[1]; p == 110 || p == 122 || p == 244 {
+					highBitAVC = true
 					continue
 				}
 				tr.mp4Codec = "avc1"
@@ -767,6 +1009,7 @@ func selectMKVTracks(tracks []mkvTrack) (video mkvTrack, audio *mkvTrack, err er
 				tr.mp4Codec = "ec-3"
 				tr.frameSamples = ac3FrameSamples
 			default:
+				otherAudio = append(otherAudio, tr.codecID)
 				continue
 			}
 			if tr.sampleRate == 0 {
@@ -781,15 +1024,18 @@ func selectMKVTracks(tracks []mkvTrack) (video mkvTrack, audio *mkvTrack, err er
 			} else if tr.flagDefault && !bestAudio.flagDefault {
 				cp := tr
 				bestAudio = &cp
-			} else if tr.flagDefault == bestAudio.flagDefault && tr.mp4Codec == "mp4a" && bestAudio.mp4Codec != "mp4a" {
-				cp := tr
-				bestAudio = &cp
 			}
 		}
 	}
 
 	if bestVideo == nil {
+		if highBitAVC {
+			return video, nil, fmt.Errorf("%w: MKV video is 10-bit (or 4:2:2/4:4:4) H.264", ErrNeedsExternalPlayer)
+		}
 		return video, nil, errors.New("media: MKV has no supported HEVC or H.264 video track")
+	}
+	if bestAudio == nil && len(otherAudio) > 0 {
+		return video, nil, fmt.Errorf("%w: MKV audio is %s", ErrNeedsExternalPlayer, strings.Join(otherAudio, ", "))
 	}
 	return *bestVideo, bestAudio, nil
 }
@@ -1078,10 +1324,10 @@ func isMKVTopLevelID(id uint32) bool {
 	}
 }
 
-func (p *mkvPlan) remuxClustersToFMP4(data []byte, seqNum uint32, nextSegStart90k int64) ([]byte, error) {
-	var videoSamps []mkvVideoSample
-	var audioSamps []mkvAudioSample
-
+// walkMKVBlocks calls fn with each Block of the Clusters in data, in order,
+// with its Cluster's timestamp, whether it is a SimpleBlock and, for a
+// BlockGroup's, whether it references no other. data may end mid-Cluster.
+func walkMKVBlocks(data []byte, fn func(blk []byte, clusterTime uint64, isSimple, groupKey bool)) {
 	pos := 0
 	for pos < len(data) {
 		id, idLen, ok := readEBMLID(data[pos:])
@@ -1139,7 +1385,7 @@ func (p *mkvPlan) remuxClustersToFMP4(data []byte, seqNum uint32, nextSegStart90
 			case ebmlIDTimestamp:
 				clusterTime = ebmlUint(cp)
 			case ebmlIDSimpleBlock:
-				p.parseMKVBlock(cp, clusterTime, true, false, &videoSamps, &audioSamps)
+				fn(cp, clusterTime, true, false)
 			case ebmlIDBlockGroup:
 				var blk []byte
 				hasRef := false
@@ -1152,13 +1398,36 @@ func (p *mkvPlan) remuxClustersToFMP4(data []byte, seqNum uint32, nextSegStart90
 					}
 				})
 				if len(blk) > 0 {
-					p.parseMKVBlock(blk, clusterTime, false, !hasRef, &videoSamps, &audioSamps)
+					fn(blk, clusterTime, false, !hasRef)
 				}
 			}
 			cpos = cPayEnd
 		}
 		pos = clusterEnd
 	}
+}
+
+// firstMKVFrame is the first frame of track in the Clusters of data, or nil.
+func firstMKVFrame(data []byte, track *mkvTrack) []byte {
+	var frame []byte
+	walkMKVBlocks(data, func(blk []byte, _ uint64, _, _ bool) {
+		num, n, _, ok := readEBMLVINT(blk)
+		if frame != nil || !ok || num != track.number || len(blk) < n+3 {
+			return
+		}
+		if fs := splitMKVLacedFrames(blk[n+3:], (blk[n+2]>>1)&0x03); len(fs) > 0 {
+			frame = prependStripPrefix(track.stripPrefix, fs[0])
+		}
+	})
+	return frame
+}
+
+func (p *mkvPlan) remuxClustersToFMP4(data []byte, seqNum uint32) ([]byte, error) {
+	var videoSamps []mkvVideoSample
+	var audioSamps []mkvAudioSample
+	walkMKVBlocks(data, func(blk []byte, clusterTime uint64, isSimple, groupKey bool) {
+		p.parseMKVBlock(blk, clusterTime, isSimple, groupKey, &videoSamps, &audioSamps)
+	})
 
 	if len(videoSamps) == 0 {
 		return nil, errors.New("media: MKV segment has no video samples")
@@ -1197,14 +1466,10 @@ func (p *mkvPlan) remuxClustersToFMP4(data []byte, seqNum uint32, nextSegStart90
 			vDurs[i] = lastValidDur
 		}
 	}
-	lastDur := lastValidDur
-	if nextSegStart90k > 0 {
-		d := nextSegStart90k - videoSamps[len(videoSamps)-1].dts90k
-		if d > 0 && d <= int64(lastValidDur)*4 {
-			lastDur = uint32(d)
-		}
-	}
-	vDurs[len(vDurs)-1] = lastDur
+	// The last sample lasts one frame. The next segment's first DTS is its
+	// lowest PTS, which for an open GOP is a leading B-frame's, before the
+	// keyframe its cue names: running up to the cue overlapped the two.
+	vDurs[len(vDurs)-1] = lastValidDur
 
 	var vPayloadLen, aPayloadLen int
 	for _, s := range videoSamps {
@@ -1524,82 +1789,50 @@ func buildMKVInitMP4(video mkvTrack, audio *mkvTrack) ([]byte, error) {
 }
 
 func buildMKVVideoTrak(trackID, timescale uint32, v mkvTrack) ([]byte, error) {
-	var configBox []byte
+	var config []byte
 	switch v.mp4Codec {
-	case "hvc1":
-		configBox = buildMP4Box("hvcC", v.codecPrivate)
+	case "hvc1", "dvh1":
+		config = buildMP4Box("hvcC", v.codecPrivate)
 	case "avc1":
-		configBox = buildMP4Box("avcC", v.codecPrivate)
+		config = buildMP4Box("avcC", v.codecPrivate)
 	default:
 		return nil, fmt.Errorf("media: unsupported video codec %s", v.mp4Codec)
 	}
-
-	var entry bytes.Buffer
-	entry.Write(make([]byte, 6))                         // reserved
-	_ = binary.Write(&entry, binary.BigEndian, uint16(1)) // data_reference_index
-	entry.Write(make([]byte, 16))                        // pre_defined + reserved
-	_ = binary.Write(&entry, binary.BigEndian, v.width)
-	_ = binary.Write(&entry, binary.BigEndian, v.height)
-	_ = binary.Write(&entry, binary.BigEndian, uint32(0x00480000)) // horizresolution 72 dpi
-	_ = binary.Write(&entry, binary.BigEndian, uint32(0x00480000)) // vertresolution 72 dpi
-	_ = binary.Write(&entry, binary.BigEndian, uint32(0))          // reserved
-	_ = binary.Write(&entry, binary.BigEndian, uint16(1))          // frame_count
-	entry.Write(make([]byte, 32))                                  // compressorname
-	_ = binary.Write(&entry, binary.BigEndian, uint16(0x0018))     // depth
-	_ = binary.Write(&entry, binary.BigEndian, uint16(0xFFFF))     // pre_defined = -1
-	entry.Write(configBox)
-
-	// Emit ISO/IEC 23091-2 nclx colour info when present (e.g. HDR10 PQ BT.2020).
-	if v.hasColour && v.primaries > 0 && v.transfer > 0 && v.matrix > 0 {
-		var colr bytes.Buffer
-		colr.WriteString("nclx")
-		_ = binary.Write(&colr, binary.BigEndian, v.primaries)
-		_ = binary.Write(&colr, binary.BigEndian, v.transfer)
-		_ = binary.Write(&colr, binary.BigEndian, v.matrix)
-		if v.fullRange {
-			colr.WriteByte(0x80)
-		} else {
-			colr.WriteByte(0x00)
-		}
-		entry.Write(buildMP4Box("colr", colr.Bytes()))
+	boxes := [][]byte{config, v.colour.colrBox()}
+	if v.mastering != nil {
+		boxes = append(boxes, buildMP4Box("mdcv", v.mastering))
 	}
-
-	var minf bytes.Buffer
-	minf.Write(buildMP4FullBox("vmhd", 0, 1, make([]byte, 8)))
-	minf.Write(buildDINF())
-	minf.Write(buildEmptySampleTables(buildMP4Box(v.mp4Codec, entry.Bytes())))
-
-	var mdia bytes.Buffer
-	mdia.Write(buildMDHD(timescale))
-	mdia.Write(buildHDLR("vide", "VideoHandler"))
-	mdia.Write(buildMP4Box("minf", minf.Bytes()))
-
-	var trak bytes.Buffer
-	trak.Write(buildTKHD(trackID, 0, v.width, v.height))
-	trak.Write(buildMP4Box("mdia", mdia.Bytes()))
-	return buildMP4Box("trak", trak.Bytes()), nil
+	if v.contentLight != nil {
+		boxes = append(boxes, buildMP4Box("clli", v.contentLight))
+	}
+	if v.dovi != nil {
+		boxes = append(boxes, buildMP4Box(v.doviBox, v.dovi))
+	}
+	return buildVideoTrak(trackID, timescale, v.mp4Codec, v.width, v.height, boxes...), nil
 }
 
 func buildMKVAudioTrak(trackID uint32, a mkvTrack) []byte {
 	var entry bytes.Buffer
-	entry.Write(make([]byte, 6))                         // reserved
+	entry.Write(make([]byte, 6))                          // reserved
 	_ = binary.Write(&entry, binary.BigEndian, uint16(1)) // data_reference_index
-	entry.Write(make([]byte, 8))                         // reserved
+	entry.Write(make([]byte, 8))                          // reserved
 	_ = binary.Write(&entry, binary.BigEndian, a.channels)
 	_ = binary.Write(&entry, binary.BigEndian, uint16(16)) // samplesize
 	entry.Write(make([]byte, 4))                           // pre_defined + reserved
 	_ = binary.Write(&entry, binary.BigEndian, a.sampleRate<<16)
 
-	switch a.mp4Codec {
-	case "mp4a":
+	switch {
+	case a.audioConfig != nil:
+		entry.Write(a.audioConfig)
+	case a.mp4Codec == "mp4a":
 		asc := a.codecPrivate
 		if len(asc) < 2 {
 			asc = synthesizeAACASC(a.sampleRate, a.channels)
 		}
 		entry.Write(buildESDSBytes(asc))
-	case "ac-3":
+	case a.mp4Codec == "ac-3":
 		entry.Write(buildDAC3(a.sampleRate, a.channels))
-	case "ec-3":
+	case a.mp4Codec == "ec-3":
 		entry.Write(buildDEC3(a.sampleRate, a.channels))
 	}
 
@@ -1725,4 +1958,267 @@ func buildDEC3(sampleRate uint32, channels uint16) []byte {
 		byte(hdr >> 8), byte(hdr),
 		byte(sub >> 16), byte(sub >> 8), byte(sub),
 	})
+}
+
+// ---------------------------------------------------------------------------
+// AC-3 / E-AC-3 syncframes (ETSI TS 102 366 4.4.2, E.1.2)
+// ---------------------------------------------------------------------------
+
+var ac3SampleRates = [3]uint32{48000, 44100, 32000}
+
+// ac3Syncframe is what a syncframe's header tells of its (sub)stream.
+type ac3Syncframe struct {
+	eac3        bool
+	strmtyp     uint8 // E-AC-3: 0 independent, 1 dependent, 2 converted from AC-3
+	substreamID uint8
+	size        int // E-AC-3 only
+	fscod       uint8
+	sampleRate  uint32
+	blocks      int // of 256 samples
+	acmod       uint8
+	lfeon       uint8
+	bsid        uint8
+	bsmod       uint8
+	frmsizecod  uint8 // AC-3 only
+	chanmap     uint16
+	hasChanmap  bool
+	joc         bool // flag_ec3_extension_type_a: Dolby Atmos
+	complexity  uint8
+}
+
+func parseAC3Syncframe(f []byte) (h ac3Syncframe, ok bool) {
+	if len(f) < 8 || f[0] != 0x0B || f[1] != 0x77 {
+		return h, false
+	}
+	if f[5]>>3 > 10 {
+		return parseEAC3Syncframe(f)
+	}
+	h.fscod, h.frmsizecod = f[4]>>6, f[4]&0x3F
+	h.bsid, h.bsmod = f[5]>>3, f[5]&0x07
+	if h.fscod == 3 {
+		return h, false
+	}
+	h.sampleRate, h.blocks = ac3SampleRates[h.fscod], 6
+	b := &bitFields{br: bitReader{data: f[6:]}}
+	h.acmod = uint8(b.u(3))
+	if h.acmod&1 != 0 && h.acmod != 1 {
+		b.skip(2) // cmixlev
+	}
+	if h.acmod&4 != 0 {
+		b.skip(2) // surmixlev
+	}
+	if h.acmod == 2 {
+		b.skip(2) // dsurmod
+	}
+	h.lfeon = uint8(b.u(1))
+	return h, b.err == nil
+}
+
+func parseEAC3Syncframe(f []byte) (h ac3Syncframe, ok bool) {
+	h.eac3 = true
+	b := &bitFields{br: bitReader{data: f[2:]}}
+	h.strmtyp = uint8(b.u(2))
+	h.substreamID = uint8(b.u(3))
+	h.size = (int(b.u(11)) + 1) * 2
+	h.fscod = uint8(b.u(2))
+	numblkscod := uint64(3)
+	if h.fscod == 3 {
+		fscod2 := b.u(2)
+		if fscod2 == 3 {
+			return h, false
+		}
+		h.sampleRate = ac3SampleRates[fscod2] / 2
+	} else {
+		numblkscod = b.u(2)
+		h.sampleRate = ac3SampleRates[h.fscod]
+	}
+	h.blocks = [4]int{1, 2, 3, 6}[numblkscod]
+	h.acmod = uint8(b.u(3))
+	h.lfeon = uint8(b.u(1))
+	h.bsid = uint8(b.u(5))
+	programs := 1
+	if h.acmod == 0 { // 1+1: two mono programs
+		programs = 2
+	}
+	for range programs {
+		b.skip(5) // dialnorm
+		if b.u(1) == 1 {
+			b.skip(8) // compr
+		}
+	}
+	if h.strmtyp == 1 && b.u(1) == 1 {
+		h.chanmap, h.hasChanmap = uint16(b.u(16)), true
+	}
+	if b.u(1) == 1 { // mixmdate
+		if h.acmod > 2 {
+			b.skip(2) // dmixmod
+		}
+		if h.acmod&1 != 0 && h.acmod > 2 {
+			b.skip(6) // ltrtcmixlev, lorocmixlev
+		}
+		if h.acmod&4 != 0 {
+			b.skip(6) // ltrtsurmixlev, lorosurmixlev
+		}
+		if h.lfeon == 1 && b.u(1) == 1 {
+			b.skip(5) // lfemixlevcod
+		}
+		if h.strmtyp == 0 {
+			for range programs {
+				if b.u(1) == 1 {
+					b.skip(6) // pgmscl
+				}
+			}
+			if b.u(1) == 1 {
+				b.skip(6) // extpgmscl
+			}
+			switch b.u(2) { // mixdef
+			case 1:
+				b.skip(5)
+			case 2:
+				b.skip(12)
+			case 3:
+				b.skip(8 * (int(b.u(5)) + 2))
+			}
+			if h.acmod < 2 {
+				for range programs {
+					if b.u(1) == 1 {
+						b.skip(14) // panmean, paninfo
+					}
+				}
+			}
+			if b.u(1) == 1 { // frmmixcfginfoe
+				if numblkscod == 0 {
+					b.skip(5)
+				} else {
+					for range h.blocks {
+						if b.u(1) == 1 {
+							b.skip(5)
+						}
+					}
+				}
+			}
+		}
+	}
+	if b.u(1) == 1 { // infomdate
+		h.bsmod = uint8(b.u(3))
+		b.skip(2) // copyrightb, origbs
+		if h.acmod == 2 {
+			b.skip(4) // dsurmod, dheadphonmod
+		}
+		if h.acmod >= 6 {
+			b.skip(2) // dsurexmod
+		}
+		for range programs {
+			if b.u(1) == 1 {
+				b.skip(8) // mixlevel, roomtyp, adconvtyp
+			}
+		}
+		if h.fscod < 3 {
+			b.skip(1) // sourcefscod
+		}
+	}
+	if h.strmtyp == 0 && numblkscod != 3 {
+		b.skip(1) // convsync
+	}
+	if h.strmtyp == 2 && (numblkscod == 3 || b.u(1) == 1) {
+		b.skip(6) // frmsizecod
+	}
+	if b.u(1) == 1 { // addbsie
+		addbsil := b.u(6)
+		b.skip(7)
+		if h.joc = b.u(1) == 1; h.joc && addbsil >= 1 {
+			h.complexity = uint8(b.u(8))
+		}
+	}
+	return h, b.err == nil && h.size <= len(f)
+}
+
+// configureDolbyAudio sets a's dac3 or dec3, sample rate and samples per
+// frame from its first frame: an independent substream, then the dependent
+// ones that add channels (7.1), maybe more syncframes. A frame that does not
+// parse leaves a as it is, with the boxes its channel count implies.
+func configureDolbyAudio(a *mkvTrack, frame []byte) {
+	first, ok := parseAC3Syncframe(frame)
+	if !ok || first.strmtyp == 1 {
+		return
+	}
+	if !first.eac3 {
+		var w bitWriter
+		w.put(uint64(first.fscod), 2)
+		w.put(uint64(first.bsid), 5)
+		w.put(uint64(first.bsmod), 3)
+		w.put(uint64(first.acmod), 3)
+		w.put(uint64(first.lfeon), 1)
+		w.put(uint64(first.frmsizecod>>1), 5) // bit_rate_code
+		w.put(0, 5)
+		a.mp4Codec, a.audioConfig = "ac-3", buildMP4Box("dac3", w.buf)
+		a.sampleRate, a.frameSamples = first.sampleRate, ac3FrameSamples
+		return
+	}
+
+	var numDep, chanLoc uint64
+	samples, size, independent := 0, 0, 0
+	for size < len(frame) {
+		h, ok := parseAC3Syncframe(frame[size:])
+		if !ok || !h.eac3 {
+			break
+		}
+		size += h.size
+		switch {
+		case h.strmtyp != 1 && h.substreamID == 0:
+			independent++
+			samples += h.blocks * 256
+		case h.strmtyp == 1 && independent == 1:
+			// chan_loc as FFmpeg writes it.
+			numDep++
+			if h.hasChanmap {
+				chanLoc |= uint64(h.chanmap>>5) & 0x1F
+			} else {
+				chanLoc |= uint64(h.acmod)
+			}
+		}
+	}
+	dataRate := uint64(size) * 8 * uint64(first.sampleRate) / uint64(samples) / 1000
+
+	var w bitWriter
+	w.put(dataRate, 13)
+	w.put(0, 3) // num_ind_sub - 1
+	w.put(uint64(first.fscod), 2)
+	w.put(uint64(first.bsid), 5)
+	w.put(0, 2) // reserved, asvc
+	w.put(uint64(first.bsmod), 3)
+	w.put(uint64(first.acmod), 3)
+	w.put(uint64(first.lfeon), 1)
+	w.put(0, 3)
+	w.put(numDep, 4)
+	if numDep > 0 {
+		w.put(chanLoc, 9)
+	} else {
+		w.put(0, 1)
+	}
+	if first.joc {
+		w.put(0, 7)
+		w.put(1, 1) // flag_ec3_extension_type_a
+		w.put(uint64(first.complexity), 8)
+	}
+	a.mp4Codec, a.audioConfig = "ec-3", buildMP4Box("dec3", w.buf)
+	a.sampleRate, a.frameSamples = first.sampleRate, uint32(samples)
+}
+
+// bitWriter appends fields MSB first.
+type bitWriter struct {
+	buf []byte
+	n   int
+}
+
+func (w *bitWriter) put(v uint64, bits int) {
+	for i := bits - 1; i >= 0; i-- {
+		if w.n%8 == 0 {
+			w.buf = append(w.buf, 0)
+		}
+		if v>>i&1 == 1 {
+			w.buf[len(w.buf)-1] |= 0x80 >> (w.n % 8)
+		}
+		w.n++
+	}
 }

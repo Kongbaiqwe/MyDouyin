@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -511,5 +512,47 @@ func TestPlayURLAutoCapsSDRAndBuildsFallbacks(t *testing.T) {
 	}
 	if pbHDR.Quality != 125 || pbHDR.DASH.Video.Codecs != "hvc1.2.4.L153.90" || len(pbHDR.FallbackDASH) == 0 {
 		t.Fatalf("expected explicit 125 HDR + fallbacks, got qn=%d fb=%d", pbHDR.Quality, len(pbHDR.FallbackDASH))
+	}
+}
+
+// Dolby (E-AC-3 / Atmos) and Hi-Res FLAC are parsed and chosen where the
+// player carries them; Windows' MPEG-TS bridge keeps to AAC.
+func TestPlayURLPicksDolbyAudioWhereCarried(t *testing.T) {
+	for _, c := range []struct {
+		name, dolby, flac string
+		want              int
+	}{
+		{"dolby and flac", `{"type":1,"audio":[{"id":30250,"baseUrl":"https://upos.bilivideo.com/dolby.m4s","bandwidth":448000,"codecs":"ec-3","SegmentBase":{"Initialization":"0-700","indexRange":"701-900"}}]}`,
+			`{"display":true,"audio":{"id":30251,"baseUrl":"https://upos.bilivideo.com/flac.m4s","bandwidth":1500000,"codecs":"fLaC","SegmentBase":{"Initialization":"0-700","indexRange":"701-900"}}}`, 30250},
+		{"flac only", `{"type":0,"audio":null}`,
+			`{"display":true,"audio":{"id":30251,"baseUrl":"https://upos.bilivideo.com/flac.m4s","bandwidth":1500000,"codecs":"fLaC","SegmentBase":{"Initialization":"0-700","indexRange":"701-900"}}}`, 30251},
+		{"neither", `null`, `{"display":false,"audio":null}`, 30280},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"code":0,"result":{"video_info":{"quality":80,"timelength":60000,"accept_quality":[80],
+				"dash":{"duration":60,
+					"video":[{"id":80,"baseUrl":"https://upos.bilivideo.com/v.m4s","bandwidth":3000000,"codecs":"avc1.640032","codecid":7,"width":1920,"height":1080,"SegmentBase":{"Initialization":"0-999","indexRange":"1000-1500"}}],
+					"audio":[{"id":30280,"baseUrl":"https://upos.bilivideo.com/a192.m4s","bandwidth":192000,"codecs":"mp4a.40.2","SegmentBase":{"Initialization":"0-600","indexRange":"601-900"}}],
+					"dolby":` + c.dolby + `,"flac":` + c.flac + `}}}}`))
+		}))
+		cl := New(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
+		cl.SetSession(Session{SESSDATA: "s", BiliJCT: "j", Account: Account{MID: 77, VIPType: 2}})
+		pb, err := cl.PGCPlayURL(context.Background(), 1, 2, 0)
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		want := c.want
+		if runtime.GOOS == "windows" {
+			want = 30280
+		}
+		if pb.DASH == nil || pb.DASH.Audio == nil || pb.DASH.Audio.ID != want {
+			t.Fatalf("%s: audio %+v, want id %d", c.name, pb.DASH, want)
+		}
+		for _, fb := range pb.FallbackDASH {
+			if fb.Audio == nil || fb.Audio.ID != want {
+				t.Fatalf("%s: a fallback plays audio %+v, want id %d", c.name, fb.Audio, want)
+			}
+		}
 	}
 }

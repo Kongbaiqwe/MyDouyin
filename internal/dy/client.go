@@ -1334,6 +1334,34 @@ func (c *Client) Following(secUID string) Pager[User] {
 	})
 }
 
+// Followers pages through the accounts following secUID, newest first, each
+// page from the min_time the last one answered. The first page can come back
+// empty with more to come (seen 2026-12-02): its min_time is where the list
+// starts.
+func (c *Client) Followers(secUID string) Pager[User] {
+	var maxTime int64
+	sourceType := 2
+	return pager(func() ([]User, bool, error) {
+		var r struct {
+			status
+			List    []profile `json:"followers"`
+			HasMore bool      `json:"has_more"`
+			MinTime int64     `json:"min_time"`
+		}
+		q := fmt.Sprintf("user_id=&sec_user_id=%s&offset=0&min_time=0&max_time=%d&count=20&source_type=%d&gps_access=0&address_book_access=0", url.QueryEscape(secUID), maxTime, sourceType)
+		if err := c.getJSON("/aweme/v1/web/user/follower/list/", q, &r); err != nil {
+			return nil, false, err
+		}
+		out := make([]User, len(r.List))
+		for i, p := range r.List {
+			out[i] = p.user()
+		}
+		more := r.HasMore && r.MinTime != 0 && r.MinTime != maxTime
+		maxTime, sourceType = r.MinTime, 1
+		return out, more, nil
+	})
+}
+
 // CommentPic is a picture or sticker carried by a comment.
 type CommentPic struct {
 	Thumb   string // medium or thumbnail URL for the comment list
