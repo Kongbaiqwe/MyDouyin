@@ -134,6 +134,69 @@ func TestControls(t *testing.T) {
 	if len(a.pages) != 1 {
 		t.Fatal("Escape closed the feed")
 	}
+
+	a.pages = append(a.pages, stub("@作者", 2)) // a mouse's back button goes back as Esc does
+	tt.Frame()
+	tt.Key(0, ui.KeyBack)
+	tt.Frame()
+	if len(a.pages) != 1 || !tt.HasText("推荐") {
+		t.Fatalf("after the mouse's back button: %d pages", len(a.pages))
+	}
+}
+
+// Closing the window quits, unless 关闭窗口时缩到托盘 is on: then it pauses
+// the video and the app stays in the tray, though a quit still closes it.
+func TestCloseToTray(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 3)}})
+	tt := newTester(a)
+	tt.Frame()
+	if a.paused || a.keepInTray() {
+		t.Fatalf("off: paused %v, kept", a.paused)
+	}
+	a.closeToTray = true
+	if !a.keepInTray() || !a.paused {
+		t.Fatalf("on: not kept or still playing (paused %v)", a.paused)
+	}
+	if !a.keepInTray() || !a.paused {
+		t.Fatal("a second close played the paused video again")
+	}
+	a.quitting = true
+	if a.keepInTray() {
+		t.Fatal("a quit was kept in the tray")
+	}
+}
+
+// ⌘= and ⌘- step 界面大小 up and down, ⌘0 puts it back, and the view lays
+// out in the zoomed size; the choice is kept across a restart (#37).
+func TestUIScale(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 3)}, settingsFile: file})
+	tt := newTester(a)
+	tt.SetSize(1400, 900) // room for the regular layout at 125%
+	tt.Frame()
+	step := func(mods ui.Modifiers, k ui.Key, want float32) {
+		t.Helper()
+		tt.Key(mods, k)
+		tt.Frame()
+		tt.Frame()
+		if got := a.zoomScale(); got != want {
+			t.Fatalf("scale = %v, want %v", got, want)
+		}
+		if w, exp := float64(a.regularSize[0]), float64(1400/want); math.Abs(w-exp) > 1 {
+			t.Fatalf("at %v the view is %v wide, want %v", want, w, exp)
+		}
+	}
+	step(ui.Cmd, ui.KeyEqual, 1.1)
+	step(ui.Cmd|ui.Shift, ui.KeyEqual, 1.25) // ⌘+ on a US keyboard
+	step(ui.Cmd, ui.KeyMinus, 1.1)
+	step(ui.Cmd, ui.Key0, 1)
+	step(ui.Cmd, ui.KeyMinus, 0.9)
+	a.saveSettings()
+	again := withRoots(&app{pages: []*page{stub("推荐", 3)}})
+	again.loadSettings(file)
+	if got := again.zoomScale(); got != 0.9 {
+		t.Fatalf("after restart scale = %v", got)
+	}
 }
 
 // Enter in the search box opens the search. Live: the search runs in the background.
@@ -1951,7 +2014,7 @@ func TestWatchedBatches(t *testing.T) {
 		a.watch(s, watchedAfter+time.Second)
 		a.watch(s, watchedAfter+2*time.Second)
 	}
-	if !a.watchSending {
+	if a.telling == nil {
 		t.Fatalf("a full batch not sent: %d waiting", len(a.watched))
 	}
 	select {
@@ -1960,14 +2023,38 @@ func TestWatchedBatches(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the batch never finished")
 	}
-	if len(told) != watchBatch || told[0] != "0/u" || a.watchSending || len(a.watched) != 0 {
-		t.Fatalf("told %q, sending %v, waiting %d", told, a.watchSending, len(a.watched))
+	if len(told) != watchBatch || told[0] != "0/u" || a.telling != nil || len(a.watched) != 0 {
+		t.Fatalf("told %q, sending %v, waiting %d", told, a.telling != nil, len(a.watched))
 	}
 	a.signedIn = false
 	a.watch(&slot{v: dy.Video{ID: "x"}}, time.Minute)
 	if len(a.watched) != 0 {
 		t.Fatal("queued while logged out")
 	}
+}
+
+func TestWatchedFlushDuringSend(t *testing.T) {
+	a := &app{signedIn: true, posted: make(chan func(), 2)}
+	a.sendWatched = func(id, uid string) error { return nil }
+	a.markWatched(dy.Video{ID: "first"})
+	a.sendWatchedNow()
+	a.markWatched(dy.Video{ID: "second"})
+	defer a.watchTimer.Stop()
+	a.sendWatchedNow()
+	finish := func() {
+		t.Helper()
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatal("watch batch did not finish")
+		}
+	}
+	finish()
+	if len(a.telling) != 1 || a.telling[0].ID != "second" {
+		t.Fatal("queued record did not start sending after the first batch")
+	}
+	finish()
 }
 
 // 观看历史 shown from elsewhere loads anew from Douyin, after what was
@@ -1994,7 +2081,7 @@ func TestHistoryLoadsAnew(t *testing.T) {
 	a.mine["观看历史"] = h
 	settle := func() {
 		t.Helper()
-		for h.fetching || a.watchSending {
+		for h.fetching || a.telling != nil {
 			select {
 			case fn := <-a.posted:
 				fn()
@@ -2051,6 +2138,26 @@ func TestWatchedKeptOverQuit(t *testing.T) {
 	c.resumeWatched("me")
 	if len(c.watched) != 0 {
 		t.Fatal("kept after another account came")
+	}
+
+	// The window losing focus as it closes sets a batch off that the closing
+	// page cuts short: it is kept, with what came after it.
+	d := launch("me")
+	hold := make(chan struct{})
+	defer close(hold)
+	d.sendWatched = func(id, uid string) error { <-hold; return errors.New("窗口已关闭") }
+	d.markWatched(dy.Video{ID: "v3", AuthorUID: "u3"})
+	d.sendWatchedNow()
+	d.markWatched(dy.Video{ID: "v4", AuthorUID: "u4"})
+	d.watchTimer.Stop()
+	d.keepWatched()
+	e := launch("me")
+	e.resumeWatched("me")
+	if e.watchTimer != nil {
+		e.watchTimer.Stop()
+	}
+	if got := fmt.Sprint(e.watched); len(e.watched) != 2 || !strings.Contains(got, "v3") || !strings.Contains(got, "v4") {
+		t.Fatalf("queued after a close mid-batch: %v", got)
 	}
 }
 

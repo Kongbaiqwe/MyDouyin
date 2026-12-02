@@ -152,7 +152,10 @@ func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod,
 	}
 	isHTTP := strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://")
 	ext := urlExt(url, "")
-	needsProxy := isHTTP && (ext == ".m3u8" || ext == ".mpd" || ext == ".mkv" || ext == ".webm" || isFLVURL(url))
+	// A live address with no extension or .ts may be an endless MPEG-TS,
+	// which AVPlayer cannot play and the proxy cuts into HLS (#30).
+	needsProxy := isHTTP && (ext == ".m3u8" || ext == ".mpd" || ext == ".mkv" || ext == ".webm" || isFLVURL(url) ||
+		!vod && (ext == "" || ext == ".ts"))
 	if len(opts.DecryptKey) == 0 && opts.Client == nil && opts.DASH == nil && opts.SABR == nil && !opts.FilterAds && !needsProxy { // AVFoundation fetches it itself
 		l, err := openStream(url, opts.Headers, vod, pixels)
 		if err == nil {

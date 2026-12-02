@@ -33,22 +33,26 @@ type Log struct {
 	mu       sync.Mutex
 	watched  map[string]Item
 	searches []Query
-	dirty    bool
-	timer    *time.Timer
-	now      func() time.Time
-	writeFn  func(path string, data []byte) error
+	// cleared is when each source's history was last cleared: what its
+	// site still lists from before then stays hidden.
+	cleared map[Source]time.Time
+	dirty   bool
+	timer   *time.Timer
+	now     func() time.Time
+	writeFn func(path string, data []byte) error
 }
 
 type logFile struct {
-	Version  int     `json:"version"`
-	Watched  []Item  `json:"watched"`
-	Searches []Query `json:"searches,omitempty"`
+	Version  int                  `json:"version"`
+	Watched  []Item               `json:"watched"`
+	Searches []Query              `json:"searches,omitempty"`
+	Cleared  map[Source]time.Time `json:"cleared,omitempty"`
 }
 
 // OpenLog reads path, or starts an empty log when it is missing. An empty
 // path keeps the log in memory only, as tests and a settings-less run do.
 func OpenLog(path string) (*Log, error) {
-	l := &Log{path: path, watched: map[string]Item{}, now: time.Now, writeFn: writeAtomic}
+	l := &Log{path: path, watched: map[string]Item{}, cleared: map[Source]time.Time{}, now: time.Now, writeFn: writeAtomic}
 	if path == "" {
 		return l, nil
 	}
@@ -70,6 +74,9 @@ func OpenLog(path string) (*Log, error) {
 		l.watched[it.Key()] = it
 	}
 	l.searches = f.Searches
+	for src, t := range f.Cleared {
+		l.cleared[src] = t
+	}
 	return l, nil
 }
 
@@ -132,6 +139,47 @@ func (l *Log) RecordSearch(q string, source Source) {
 	}
 	l.searches = kept
 	l.scheduleLocked()
+}
+
+// Clear empties src's watch history, or every source's when src is "": its
+// records here go, and Visible hides what its site lists from before now.
+// The sites' own histories are not touched.
+func (l *Log) Clear(src Source) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	for _, s := range allSources {
+		if src == "" || s == src {
+			l.cleared[s] = now
+		}
+	}
+	for k, it := range l.watched {
+		if src == "" || it.Source == src {
+			delete(l.watched, k)
+		}
+	}
+	l.scheduleLocked()
+}
+
+// Visible drops from items what was watched before its source was cleared,
+// and the undated ones of a cleared source, which may be as old.
+func (l *Log) Visible(items []Item) []Item {
+	if l == nil {
+		return items
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := items[:0:0]
+	for _, it := range items {
+		if t, ok := l.cleared[it.Source]; ok && !it.WatchedAt.After(t) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
 }
 
 // ForgetSearch drops q from the visible recent searches; ForgetSearch("")
@@ -212,11 +260,15 @@ func (l *Log) write() error {
 	}
 	sortNewest(items)
 	searches := append([]Query(nil), l.searches...)
+	cleared := make(map[Source]time.Time, len(l.cleared))
+	for src, t := range l.cleared {
+		cleared[src] = t
+	}
 	l.dirty = false
 	path, writeFn := l.path, l.writeFn
 	l.mu.Unlock()
 
-	data, err := json.Marshal(logFile{Version: 1, Watched: items, Searches: searches})
+	data, err := json.Marshal(logFile{Version: 1, Watched: items, Searches: searches, Cleared: cleared})
 	if err != nil {
 		return err
 	}

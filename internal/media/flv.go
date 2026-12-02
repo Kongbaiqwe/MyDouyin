@@ -74,6 +74,22 @@ type flvReader struct {
 	hdr          [11]byte
 }
 
+// frameReader is what a live stream's frames are read from: an FLV's tags,
+// or an MPEG-TS's packets (ts_live.go).
+type frameReader interface {
+	next() (flvFrame, error)
+	// tracks are the configs of the frames next returned last.
+	tracks() (video, audio *InitTrackMeta)
+}
+
+func (d *flvReader) tracks() (video, audio *InitTrackMeta) { return d.video, d.audio }
+
+// openFLVReader starts reading an FLV, its header first.
+func openFLVReader(r io.Reader) (frameReader, error) {
+	d := &flvReader{r: r}
+	return d, d.readHeader()
+}
+
 func (d *flvReader) readHeader() error {
 	var h [9]byte
 	if _, err := io.ReadFull(d.r, h[:]); err != nil {
@@ -423,7 +439,7 @@ type flvCutter struct {
 }
 
 // add takes f, read by d, and returns the chunk a keyframe ended, if one did.
-func (c *flvCutter) add(f flvFrame, d *flvReader) *flvChunk {
+func (c *flvCutter) add(f flvFrame, d frameReader) *flvChunk {
 	c.last = max(c.last, f.dts)
 	var done *flvChunk
 	if f.video && f.key && (c.cur == nil || f.dts-c.start >= c.target) {
@@ -431,9 +447,14 @@ func (c *flvCutter) add(f flvFrame, d *flvReader) *flvChunk {
 			done = c.cur
 			done.dur = f.dts - c.start
 		}
-		c.cur, c.start = &flvChunk{video: d.video, audio: d.audio}, f.dts
+		video, audio := d.tracks()
+		c.cur, c.start = &flvChunk{video: video, audio: audio}, f.dts
 	}
 	if c.cur != nil { // before the first keyframe nothing decodes
+		if !f.video && c.cur.audio == nil {
+			// An MPEG-TS's audio can come after its first keyframe.
+			_, c.cur.audio = d.tracks()
+		}
 		c.cur.add(f)
 	}
 	return done
@@ -476,6 +497,9 @@ type flvPlan struct {
 	// MPEG-TS, remuxed by remux, which the first segment makes.
 	hevcFMP4 bool
 
+	// reader reads the source again, once a live stream broke.
+	reader func(io.Reader) (frameReader, error)
+
 	mu       sync.Mutex
 	remux    *tsFMP4Plan
 	segs     []flvSeg
@@ -497,30 +521,11 @@ func newFLVPlan(ctx, routeCtx context.Context, client *http.Client, source strin
 		body.Close()
 		return nil, err
 	}
-	var pending []flvFrame
-	for {
-		f, err := d.next()
-		if err != nil {
-			body.Close()
-			if errors.Is(err, io.EOF) {
-				err = fmt.Errorf("%w: FLV has no H.264 or HEVC video", ErrNeedsExternalPlayer)
-			}
-			return nil, err
-		}
-		pending = append(pending, f)
-		if f.video && f.key {
-			break
-		}
-		if len(pending) > 2000 {
-			body.Close()
-			return nil, fmt.Errorf("%w: FLV has no H.264 or HEVC video", ErrNeedsExternalPlayer)
-		}
-		if ctx.Err() != nil {
-			body.Close()
-			return nil, ctx.Err()
-		}
+	pending, err := firstKeyframe(ctx, d, body, "FLV")
+	if err != nil {
+		return nil, err
 	}
-	p := &flvPlan{ctx: routeCtx, client: client, source: source, hdrs: hdrs, grew: make(chan struct{})}
+	p := &flvPlan{ctx: routeCtx, client: client, source: source, hdrs: hdrs, grew: make(chan struct{}), reader: openFLVReader}
 	p.hevcFMP4 = enableHEVCToFMP4 && d.video.Codec == "hevc"
 	total, ranged := parseContentRangeTotal(resp.Header.Get("Content-Range"))
 	if vod && resp.StatusCode == http.StatusPartialContent && ranged && total > 0 {
@@ -544,6 +549,34 @@ func newFLVPlan(ctx, routeCtx context.Context, client *http.Client, source strin
 	p.live = true
 	go p.follow(d, pending, body, !vod)
 	return p, nil
+}
+
+// firstKeyframe reads d's frames, as long as ctx lets it, up to its first
+// video keyframe, closing body if it fails; kind names the format.
+func firstKeyframe(ctx context.Context, d frameReader, body io.Closer, kind string) ([]flvFrame, error) {
+	var pending []flvFrame
+	for {
+		f, err := d.next()
+		if err != nil {
+			body.Close()
+			if errors.Is(err, io.EOF) {
+				err = fmt.Errorf("%w: %s has no H.264 or HEVC video", ErrNeedsExternalPlayer, kind)
+			}
+			return nil, err
+		}
+		pending = append(pending, f)
+		if f.video && f.key {
+			return pending, nil
+		}
+		if len(pending) > 2000 {
+			body.Close()
+			return nil, fmt.Errorf("%w: %s has no H.264 or HEVC video", ErrNeedsExternalPlayer, kind)
+		}
+		if ctx.Err() != nil {
+			body.Close()
+			return nil, ctx.Err()
+		}
+	}
 }
 
 // indexByMeta lays the file's segments out by its onMetaData's keyframes,
@@ -637,7 +670,7 @@ func (p *flvPlan) addFileSeg(start, end, dur int64) {
 // follow reads a stream on, muxing each segment as it ends. A live stream
 // that breaks is opened again, its timeline going on from where it broke;
 // anything else ends where its body does.
-func (p *flvPlan) follow(d *flvReader, pending []flvFrame, body io.ReadCloser, live bool) {
+func (p *flvPlan) follow(d frameReader, pending []flvFrame, body io.ReadCloser, live bool) {
 	c := flvCutter{target: flvLiveTarget}
 	var offset, base int64 = 0, -1 // the timeline: a connection's times, less its first, and offset
 	disc, fails := false, 0
@@ -690,8 +723,8 @@ func (p *flvPlan) follow(d *flvReader, pending []flvFrame, body io.ReadCloser, l
 			if b, err = p.open(-1); err != nil {
 				continue
 			}
-			nd := &flvReader{r: bufio.NewReaderSize(b, 64<<10)}
-			if err = nd.readHeader(); err != nil {
+			nd, rerr := p.reader(bufio.NewReaderSize(b, 64<<10))
+			if err = rerr; err != nil {
 				b.Close()
 				continue
 			}

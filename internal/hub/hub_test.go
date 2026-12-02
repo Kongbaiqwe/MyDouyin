@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -148,6 +149,55 @@ func TestForgetSearch(t *testing.T) {
 	if got := l.Searches(0); len(got) != 0 {
 		t.Fatalf("after clearing: %+v", got)
 	}
+}
+
+// Clearing a source drops its local records and hides what its site's own
+// history still holds from before the clear, dated or not; what is watched
+// after shows again. Clear("") does every source, and the clear survives a
+// restart.
+func TestClearHidesUpToNow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.json")
+	l, _ := OpenLog(path)
+	now := at(10)
+	l.now = func() time.Time { return now }
+	l.Record(Item{Source: Douyin, ID: "d1", WatchedAt: at(5)})
+	l.Record(Item{Source: Bili, ID: "b1", WatchedAt: at(6)})
+	l.Clear(Douyin)
+	if got := l.Recent(0); len(got) != 1 || got[0].ID != "b1" {
+		t.Fatalf("after clearing 抖音: %+v", got)
+	}
+	server := []Item{
+		{Source: Douyin, ID: "old", WatchedAt: at(9)},
+		{Source: Douyin, ID: "undated"},
+		{Source: Douyin, ID: "new", WatchedAt: at(11)},
+		{Source: Bili, ID: "b2", WatchedAt: at(8)},
+	}
+	if got := ids(l.Visible(server)); got != "new b2" {
+		t.Fatalf("visible = %q", got)
+	}
+	if err := l.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := OpenLog(path)
+	if got := ids(again.Visible(server)); got != "new b2" {
+		t.Fatalf("visible after reopen = %q", got)
+	}
+	again.now = func() time.Time { return at(12) }
+	again.Clear("")
+	if got := len(again.Recent(0)); got != 0 {
+		t.Fatalf("after clearing all: %d left", got)
+	}
+	if got := ids(again.Visible(server)); got != "" {
+		t.Fatalf("visible after clearing all = %q", got)
+	}
+}
+
+func ids(items []Item) string {
+	var s []string
+	for _, it := range items {
+		s = append(s, it.ID)
+	}
+	return strings.Join(s, " ")
 }
 
 func TestLogPersists(t *testing.T) {

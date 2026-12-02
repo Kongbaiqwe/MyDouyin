@@ -105,6 +105,51 @@ func TestHubHistoryPanel(t *testing.T) {
 	}
 }
 
+// 清空 in the panel's head asks once, then empties the timeline: only the
+// chosen chip's source while one is chosen.
+func TestHubHistoryClear(t *testing.T) {
+	a := newHubApp(t)
+	a.hub.Record(hub.Item{Source: hub.Douyin, ID: "v1", Title: "抖音看过的视频"})
+	a.hub.Record(hub.Item{Source: hub.Hongguo, ID: "s1", Title: "红果看过的短剧"})
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("历史"); err != nil {
+		t.Fatal(err)
+	}
+	drainPost(t, a)
+	tt.Frame()
+	clear := func(label string) {
+		t.Helper()
+		if err := tt.Click("清空观看历史"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%v; texts = %q", err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	if err := tt.Click("红果"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	clear("确认清空")
+	if tt.HasText("红果看过的短剧") || len(a.hub.Recent(0)) != 1 {
+		t.Fatalf("after clearing 红果: texts = %q", tt.Texts())
+	}
+	if err := tt.Click("全部"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("抖音看过的视频") {
+		t.Fatalf("抖音 went with 红果: %q", tt.Texts())
+	}
+	clear("确认清空")
+	if tt.HasText("抖音看过的视频") || len(a.hub.Recent(0)) != 0 {
+		t.Fatalf("after clearing all: texts = %q", tt.Texts())
+	}
+}
+
 // A short video on the timeline is read again by id before it plays: the
 // timeline keeps no play address, so the page opened carries the one the site
 // gives now, not the bare record.

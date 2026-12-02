@@ -589,6 +589,19 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				}
 				route.flv = plan
 				ext = ".m3u8"
+			} else if !vod {
+				// A live MPEG-TS, which plays only cut into HLS, as a live
+				// FLV does (#30). Peek returns what there is of a shorter
+				// body, as a playlist's.
+				if sig, _ := br.Peek(3 * tsPacketSize); isTSStart(sig) {
+					plan, terr := newTSLivePlan(probeCtx, routeCtx, client, source, hdrs, resp, detach)
+					if terr != nil {
+						routeCancel()
+						return "", nil, terr
+					}
+					route.flv = plan
+					ext = ".m3u8"
+				}
 			}
 		}
 		ct := resp.Header.Get("Content-Type")

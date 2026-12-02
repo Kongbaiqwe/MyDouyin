@@ -69,7 +69,16 @@ func TestHubShot(t *testing.T) {
 	}
 	settle(tt, pics)
 	shoot(t, tt, filepath.Join(dir, "hub-history-douyin.png"))
-	a.hubUI.filter = ""
+	if err := tt.Click("清空观看历史"); err != nil { // the confirmation, wide and narrow
+		t.Fatal(err)
+	}
+	settle(tt, pics)
+	shoot(t, tt, filepath.Join(dir, "hub-history-clear.png"))
+	tt.SetSize(900, 700)
+	settle(tt, pics)
+	shoot(t, tt, filepath.Join(dir, "hub-history-clear-narrow.png"))
+	tt.SetSize(1280, 820)
+	a.hubUI.filter, a.hubUI.clearAsk = "", false
 
 	// The cross-source search, as it shows while B站 still answers and
 	// YouTube has failed.

@@ -67,6 +67,7 @@ func (a *app) view(c *ui.Context) {
 		a.winBg = pal.bgHex
 		a.win.SetBackgroundColor(pal.bgHex)
 	}
+	c.SetZoom(a.fitZoom())
 	a.syncMinSize(c)
 	var p *page
 	if a.isShortVideo() {
@@ -126,6 +127,7 @@ func (a *app) view(c *ui.Context) {
 		onArrow(c, ui.KeyUp, true, func() { a.biliStepPart(-1) })
 	}
 	c.OnShortcut(0, ui.KeyEscape, a.escape)
+	c.OnShortcut(0, ui.KeyBack, a.escape) // a mouse's back button
 	a.playerKeys(c, modalOpen || textFocused)
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
 		if !c.ShortcutRepeated() {
@@ -134,6 +136,10 @@ func (a *app) view(c *ui.Context) {
 	})
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.pickSeeThrough(a.seeThrough - 0.1) })
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.pickSeeThrough(a.seeThrough + 0.1) })
+	c.OnWindowShortcut(ui.Cmd, ui.KeyEqual, func() { a.stepZoom(1) })
+	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { a.stepZoom(1) }) // ⌘+ where + takes Shift
+	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1) })
+	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0) })
 	root := ui.Box(c).Fill()
 	shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
 	if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
@@ -1699,17 +1705,87 @@ func (a *app) syncMinSize(c *ui.Context) {
 	if a.win == nil {
 		return
 	}
-	least := [2]int{minWinW, minWinH}
+	// The window's sizes are in its own units, z times the view's.
+	z := c.Zoom()
+	zoomed := func(w, h int) [2]int {
+		return [2]int{int(math.Ceil(float64(float32(w) * z))), int(math.Ceil(float64(float32(h) * z)))}
+	}
+	least := zoomed(minWinW, minWinH)
 	if player {
-		least = [2]int{theaterMinW, theaterMinH}
+		least = zoomed(theaterMinW, theaterMinH)
 	}
 	if least != a.minSize {
 		a.minSize = least
 		a.win.SetMinimumSize(least[0], least[1])
 	}
 	if !videoOnly && small {
-		a.win.SetSize(max(a.regularSize[0], minWinW), max(a.regularSize[1], minWinH))
+		size := zoomed(max(a.regularSize[0], minWinW), max(a.regularSize[1], minWinH))
+		a.win.SetSize(size[0], size[1])
 	}
+}
+
+// uiScales are 界面大小's steps (#37): the whole view zooms, text, icons
+// and spacing alike, as a browser zooms a page.
+var uiScales = []float32{0.9, 1, 1.1, 1.25, 1.5}
+
+// zoomScale is 界面大小, 1 unless chosen.
+func (a *app) zoomScale() float32 { return onOff(a.uiScale > 0, a.uiScale, 1) }
+
+// stepZoom moves 界面大小 d steps; 0 puts it back to 100%.
+func (a *app) stepZoom(d int) {
+	z := float32(1)
+	if d != 0 {
+		i := 1
+		for j, s := range uiScales {
+			if s == a.zoomScale() {
+				i = j
+			}
+		}
+		z = uiScales[min(len(uiScales)-1, max(0, i+d))]
+	}
+	a.uiScale = z
+	a.toast = fmt.Sprintf("界面大小 %d%%", int(math.Round(float64(z)*100)))
+}
+
+// installZoomMenu makes the zoom items of macOS's 显示 menu step 界面大小.
+// The default menu's items zoom web pages only and do nothing here, yet
+// take ⌘= ⌘- ⌘0 before the view sees them. Elsewhere there is no menu and
+// the view's own shortcuts take the keys.
+func (a *app) installZoomMenu() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	zoom := func(d int) func(*mygo.MenuItem, *mygo.Window) {
+		return func(*mygo.MenuItem, *mygo.Window) { a.post(func() { a.stepZoom(d) }) }
+	}
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+		{Role: mygo.RoleAppMenu},
+		{Role: mygo.RoleFileMenu},
+		{Role: mygo.RoleEditMenu},
+		{Role: mygo.RoleViewMenu, Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleToggleDevTools},
+			mygo.Separator(),
+			{Role: mygo.RoleResetZoom, Click: zoom(0)},
+			{Role: mygo.RoleZoomIn, Click: zoom(1)},
+			{Role: mygo.RoleZoomOut, Click: zoom(-1)},
+			mygo.Separator(),
+			{Role: mygo.RoleToggleFullScreen},
+		}},
+		{Role: mygo.RoleWindowMenu},
+	}))
+}
+
+// fitZoom is the zoom the view takes: 界面大小, but no larger than lets the
+// regular layout fit on the window's screen.
+func (a *app) fitZoom() float32 {
+	z := a.zoomScale()
+	if z <= 1 || a.win == nil {
+		return z
+	}
+	b, cb := a.win.Bounds(), a.win.ContentBounds()
+	work := mygo.Screen.DisplayMatching(b).WorkArea
+	room := min(float32(work.Width-(b.Width-cb.Width))/minWinW, float32(work.Height-(b.Height-cb.Height))/minWinH)
+	return max(1, min(z, room))
 }
 
 // showsPlayer tells whether the mode plays a video, which 网页全屏 fills.

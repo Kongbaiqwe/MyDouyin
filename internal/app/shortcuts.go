@@ -146,6 +146,7 @@ func reservedKey(k keyCombo) (string, bool) {
 var (
 	pinKeyName        = onOff(runtime.GOOS == "darwin", "⌘⇧T", "Ctrl + Shift + T")
 	seeThroughKeyName = onOff(runtime.GOOS == "darwin", "⌘⇧[ / ⌘⇧]", "Ctrl + Shift + [ / ]")
+	zoomKeyName       = onOff(runtime.GOOS == "darwin", "⌘= / ⌘- / ⌘0", "Ctrl + = / - / 0")
 )
 
 // keyGroups are 快捷键's lists: the keys that cannot be bound, then the
@@ -165,6 +166,7 @@ var keyGroups = []struct {
 		{onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5", "Ctrl + 1 / 2 / 3 / 4 / 5"), "切换抖音 / 红果短剧 / TikTok / 哔哩哔哩 / YouTube"},
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
+		{zoomKeyName, "放大 / 缩小 / 还原界面"},
 	}, nil},
 }
 

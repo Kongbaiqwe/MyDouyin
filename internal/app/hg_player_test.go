@@ -1031,6 +1031,12 @@ func TestHGPlayerDanmakuStaysWhenHUDHidden(t *testing.T) {
 	if n := bullets(); n < 1000 {
 		t.Fatalf("comments should stay when 清屏 is on, %d pixels changed", n)
 	}
+	a.uiScale = 1.25
+	tt.SetSize(1600, 1000)
+	tt.Frame()
+	if n := bullets(); n < 1000 {
+		t.Fatalf("comments should stay with 清屏 at 125%%, %d pixels changed", n)
+	}
 }
 
 func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
@@ -1852,7 +1858,7 @@ func TestHGTheaterFitWindow(t *testing.T) {
 			waitUntil(t, a, tt, "player ready", func() bool { return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading })
 			hp := a.hg.player
 			hp.drawerOpen, hp.drawerInit, hp.paused, a.theater = tc.drawer, true, true, true
-			tt.SetZoom(tc.zoom)
+			a.uiScale = tc.zoom // 界面大小, which the view zooms by
 			tt.SetSize(tc.w, tc.h)
 			tt.Frame()
 			tt.Frame()

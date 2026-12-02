@@ -355,7 +355,13 @@ type app struct {
 	pipOn       bool
 	alwaysOnTop bool    // 窗口置顶: session-only, resets to false on restart
 	seeThrough  float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
-	dmText      string  // the bullet comment being written
+	// closeToTray keeps the app in the tray when the window closes (#33);
+	// quitting is set once a quit is under way, which closes it all the same.
+	closeToTray bool
+	quitting    bool
+	uiScale     float32 // 界面大小, one of uiScales; 0 for 100% (#37)
+	tray        *mygo.Tray
+	dmText      string // the bullet comment being written
 	dmBox       ui.Handle
 	later       map[string]bool // the videos in 稍后再看, by ID, as far as known
 	laterBusy   map[string]bool // those with a change on its way
@@ -408,11 +414,12 @@ type app struct {
 	moreOpen bool // the rail's 更多 menu
 
 	// sendWatched tells Douyin a video was watched; a test puts its own (watched.go).
-	sendWatched  func(id, authorUID string) error
-	watched      []dy.Video // watched, not yet told
-	watchSending bool
-	watchTimer   *time.Timer
-	historyWait  int // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
+	sendWatched func(id, authorUID string) error
+	watched     []dy.Video // watched, not yet told
+	telling     []dy.Video // the batch being told, nil when none
+	watchFlush  bool
+	watchTimer  *time.Timer
+	historyWait int // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
 
 	settingsOpen bool         // the settings dialog (settings.go)
 	settingsPage settingsPage // the page of it shown
@@ -3314,6 +3321,7 @@ func Run() error {
 	if os.Getenv("DY_LIVE_WRITE") != "" {
 		mygo.App.SetActivationPolicy(mygo.ActivationPolicyProhibited)
 	}
+	a.installZoomMenu()
 	// A click on a notification of a reserved series coming out opens it; one
 	// that launched the app comes before the window, which opens it then.
 	var launchNotice string
@@ -3352,6 +3360,15 @@ func Run() error {
 		hgTracef("stage=window-new-after")
 		a.applyThemeSource()
 		stopReleases := a.hgWatchReleases()
+		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
+		a.win.OnClose(func(e *mygo.CloseEvent) {
+			if a.keepInTray() {
+				e.PreventDefault()
+				a.hideToTray()
+			}
+		})
+		// Leaving the window, the user may look for what was watched on the phone.
+		a.win.OnBlur(a.sendWatchedNow)
 		a.win.OnClosed(func() {
 			stopReleases()
 			a.hgClose()

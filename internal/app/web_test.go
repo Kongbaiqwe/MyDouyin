@@ -78,8 +78,8 @@ func TestWatchedPiggybacksOnWarmWeb(t *testing.T) {
 	a.sendWatched = func(id, uid string) error { told = append(told, id+"/"+uid); return nil }
 
 	a.markWatched(dy.Video{ID: "v1", AuthorUID: "u1"})
-	if a.watchSending || len(a.watched) != 1 || a.watchTimer == nil {
-		t.Fatalf("cold queue: sending=%v waiting=%d timer=%v", a.watchSending, len(a.watched), a.watchTimer != nil)
+	if a.telling != nil || len(a.watched) != 1 || a.watchTimer == nil {
+		t.Fatalf("cold queue: sending=%v waiting=%d timer=%v", a.telling != nil, len(a.watched), a.watchTimer != nil)
 	}
 
 	a.web.v = &mygo.WebView{}
@@ -106,8 +106,8 @@ func TestWatchedPiggybacksOnWarmWeb(t *testing.T) {
 		}
 	}
 	<-done
-	if !a.watchSending || a.watchTimer != nil {
-		t.Fatalf("warm release did not flush watched: sending=%v timer=%v", a.watchSending, a.watchTimer != nil)
+	if a.telling == nil || a.watchTimer != nil {
+		t.Fatalf("warm release did not flush watched: sending=%v timer=%v", a.telling != nil, a.watchTimer != nil)
 	}
 	select {
 	case fn := <-a.posted:
@@ -122,8 +122,8 @@ func TestWatchedPiggybacksOnWarmWeb(t *testing.T) {
 	// Each send uses the page, which would keep it up as long as videos are
 	// watched: what comes after waits for the next batch.
 	a.markWatched(dy.Video{ID: "v2", AuthorUID: "u2"})
-	if a.watchSending || len(a.watched) != 1 || a.watchTimer == nil || len(told) != 1 {
-		t.Fatalf("watched while warm: sending=%v waiting=%d timer=%v told=%q", a.watchSending, len(a.watched), a.watchTimer != nil, told)
+	if a.telling != nil || len(a.watched) != 1 || a.watchTimer == nil || len(told) != 1 {
+		t.Fatalf("watched while warm: sending=%v waiting=%d timer=%v told=%q", a.telling != nil, len(a.watched), a.watchTimer != nil, told)
 	}
 }
 

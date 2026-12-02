@@ -42,11 +42,19 @@ type web struct {
 const (
 	douyinHome = "https://www.douyin.com/user/self" // no video plays there; logged out, it shows the login
 	webIdle    = 10 * time.Second
-	// safariUA ends WebKit's own user agent as Safari's, which Douyin's pages
-	// expect. Fixed, not read from Safari: the user agent is part of the
-	// device the login is bound to.
-	safariUA = "Version/27.2 Safari/605.1.15"
 )
+
+// safariUA ends WebKit's own user agent as Safari's, which Douyin's pages
+// expect. Fixed, not read from Safari: the user agent is part of the device
+// the login is bound to. WebView2's own is Edge's, whole: a Safari token after
+// it names a browser there is none of, which ByteDance's captcha rejects as
+// a forged environment ([5014], #34).
+var safariUA = func() string {
+	if runtime.GOOS == "darwin" {
+		return "Version/27.2 Safari/605.1.15"
+	}
+	return ""
+}()
 
 // call runs fn on the UI goroutine and waits for it; not from there.
 // On a real window it uses RunOnMain so non-visual state updates (web busy/idle)

@@ -58,7 +58,7 @@ func (a *app) hubHistoryNow(ctx context.Context) []hub.Item {
 		local = a.hub.Recent(0)
 	}
 	server, _ := hub.RecentAll(ctx, a.hubProviders())
-	return hub.Merge(local, server)
+	return a.hub.Visible(hub.Merge(local, server))
 }
 
 // dyHubProvider is MyDouyin's (and, swapped in, MyTikTok's) way into the hub.

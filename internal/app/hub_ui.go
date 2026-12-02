@@ -186,6 +186,9 @@ type hubUIState struct {
 	gen       int
 	loaded    time.Time
 	loadedRev int // a.hubRev as of that load
+	// clearAsk shows the 清空 confirmation, for the chip clearFor.
+	clearAsk bool
+	clearFor hub.Source
 
 	query     string
 	sections  []hub.Section       // one per source searched, in hub.Sources order
@@ -195,7 +198,7 @@ type hubUIState struct {
 
 // openHubHistory shows the merged timeline, reloading it when stale.
 func (a *app) openHubHistory() {
-	a.hubUI.open, a.hubUI.mode = true, hubPanelHistory
+	a.hubUI.open, a.hubUI.mode, a.hubUI.clearAsk = true, hubPanelHistory, false
 	if a.hubUI.loading || (time.Since(a.hubUI.loaded) < time.Minute && a.hubUI.loadedRev == a.hubRev) {
 		return
 	}
@@ -444,6 +447,7 @@ func (a *app) hubOverlay(c *ui.Context) {
 					if a.hubUI.loading {
 						ui.Text(c, "正在同步各站历史…").FontSize(12).TextColor(pal.faint).SingleLine()
 					}
+					a.hubClearControl(c)
 					if iconButton(c.Key("hub-reload"), iconRefresh, 15, pal.muted, "刷新历史").Clicked() {
 						a.refreshHubHistory()
 					}
@@ -460,6 +464,36 @@ func (a *app) hubOverlay(c *ui.Context) {
 			a.hubSearchBody(c, panelW, cols)
 		})
 	})
+}
+
+// hubClearControl is 清空 in the panel's head, which asks once: it clears
+// the chip's source, or every source under 全部.
+func (a *app) hubClearControl(c *ui.Context) {
+	u := &a.hubUI
+	if !u.clearAsk || u.clearFor != u.filter {
+		if len(u.items) > 0 {
+			hubPressText(c, "hub-clear", "清空", "清空观看历史", func() { u.clearAsk, u.clearFor = true, u.filter })
+		}
+		return
+	}
+	scope := "全部"
+	if u.filter != "" {
+		scope = u.filter.Label()
+	}
+	ui.Text(c, "清空"+scope+"观看记录？各网站账号里的历史不受影响").FontSize(12).TextColor(pal.faint).SingleLine()
+	hubPressText(c, "hub-clear-no", "取消", "取消", func() { u.clearAsk = false })
+	b := ui.ButtonBase(c.Key("hub-clear-yes")).Height(26).PaddingX(10).Radius(7).Center().FocusRing(false).Label("确认清空")
+	b.Background(onOff(b.Hovered(), pal.hover, ui.Transparent)).Border(1, pal.accent).Children(func() {
+		ui.Text(c, "确认清空").FontSize(12).FontWeight(600).TextColor(pal.accent).SingleLine()
+	})
+	if b.Clicked() {
+		u.clearAsk = false
+		a.hub.Clear(u.filter)
+		u.items = a.hub.Visible(u.items)
+		if u.loading { // a load under way read the history before the clear
+			a.refreshHubHistory()
+		}
+	}
 }
 
 // hubFilters is the source row: 全部 and one per mode, with how many each has.
