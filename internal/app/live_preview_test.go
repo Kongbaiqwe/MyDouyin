@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,20 +25,29 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 	next.v = testNormalVideo("after", "后一条短视频")
 	preview.v = testLiveVideo("11", "测试主播")
 	preview.v.Live.WebRID = "111"
+	preview.v.Live.HLS = "https://streams.test/card.m3u8"
 	preview.v.Cover = "https://images.test/live-cover.png"
 	preview.v.Poster = "https://images.test/live-cover.png"
 	preview.loading = false
 	ready(t, first)
 
 	var refreshes, streams atomic.Int32
+	allowRefresh := make(chan struct{})
+	opened := make(chan string, 8)
 	a := withRoots(&app{
 		pages: []*page{feed}, posted: make(chan func(), 16), volume: 0.65, signedIn: true,
-		fetchLiveRoom: func(_ context.Context, rid string) (dy.Video, error) {
+		fetchLiveRoom: func(ctx context.Context, rid string) (dy.Video, error) {
 			refreshes.Add(1)
+			select {
+			case <-allowRefresh:
+			case <-ctx.Done():
+				return dy.Video{}, ctx.Err()
+			}
 			return dy.Video{Live: &dy.Live{RoomID: "11", WebRID: rid, Viewers: "256", HLS: "https://streams.test/room.m3u8"}}, nil
 		},
-		openLive: func(context.Context, string, bool) (players, error) {
+		openLive: func(_ context.Context, url string, _ bool) (players, error) {
 			streams.Add(1)
+			opened <- url
 			vp, err := ui.NewVideoPlayer(still{})
 			return players{vp: vp}, err
 		},
@@ -62,6 +72,15 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 	a.lastNav = time.Time{}
 	tt.Key(0, ui.KeyDown)
 	waitPosted(t, a, func() bool { return preview.vp != nil && !preview.loading })
+	if url := <-opened; url != preview.v.Live.HLS || !preview.vp.Playing() || preview.v.Live.Viewers != "128" {
+		t.Fatalf("preview did not play the card URL while refresh was pending: %s", url)
+	}
+	player := preview.vp
+	close(allowRefresh)
+	waitPosted(t, a, func() bool { return !preview.liveFreshAt.IsZero() })
+	if preview.vp != player || preview.v.Live.HLS != "https://streams.test/room.m3u8" {
+		t.Fatal("refresh did not update the room URL without restarting the active player")
+	}
 	tt.Frame()
 	if a.cur() != feed || feed.idx != 1 || !preview.vp.Playing() || refreshes.Load() != 1 || streams.Load() != 1 {
 		t.Fatalf("preview did not stream in place: idx=%d playing=%v fetches=%d streams=%d",
@@ -170,6 +189,53 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 	}
 	if s.vp != nil || !cancelled || a.liveChat != nil {
 		t.Fatal("leaving the room did not release playback and cancel interactions")
+	}
+}
+
+func TestDouyinLivePreviewRefreshOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"failure", errors.New("temporary failure")},
+		{"ended", dy.ErrLiveEnded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := stub("preview", 1)
+			s := p.list[0]
+			s.v = testLiveVideo("11", "host")
+			s.v.Live.HLS = "https://streams.test/card.m3u8"
+			s.loading = false
+			allowRefresh := make(chan struct{})
+			a := withRoots(&app{
+				pages: []*page{p}, posted: make(chan func(), 16),
+				fetchLiveRoom: func(ctx context.Context, _ string) (dy.Video, error) {
+					select {
+					case <-allowRefresh:
+						return dy.Video{}, tc.err
+					case <-ctx.Done():
+						return dy.Video{}, ctx.Err()
+					}
+				},
+				openLive: func(context.Context, string, bool) (players, error) {
+					vp, err := ui.NewVideoPlayer(still{})
+					return players{vp: vp}, err
+				},
+			})
+			t.Cleanup(func() { a.release(s) })
+			a.fill()
+			waitPosted(t, a, func() bool { return s.vp != nil })
+			player := s.vp
+			close(allowRefresh)
+			waitPosted(t, a, func() bool { return s.liveRefreshCancel == nil })
+			if errors.Is(tc.err, dy.ErrLiveEnded) {
+				if s.vp != nil || !s.v.Live.Ended || !errors.Is(s.err, dy.ErrLiveEnded) {
+					t.Fatal("explicit end did not stop the preview")
+				}
+			} else if s.vp != player || !s.vp.Playing() || s.err != nil || !s.liveFreshAt.IsZero() {
+				t.Fatal("temporary refresh failure interrupted playback")
+			}
+		})
 	}
 }
 

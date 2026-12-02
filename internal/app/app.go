@@ -36,15 +36,16 @@ import (
 type slot struct {
 	v dy.Video
 	players
-	loading     bool
-	cached      bool // seeded from disk fast-start cache: refresh PlayURL before playing
-	cancel      context.CancelFunc
-	loadGen     int
-	gone        bool // dropped while loading: close what arrives
-	err         error
-	liveFreshAt time.Time // when LiveRoom last refreshed this live slot's streams
-	liveFrom    int       // the first of liveCandidates to open: those before showed no picture
-	saved       string    // what saving to Downloads came to: "" before the click
+	loading           bool
+	cached            bool // seeded from disk fast-start cache: refresh PlayURL before playing
+	cancel            context.CancelFunc
+	loadGen           int
+	gone              bool // dropped while loading: close what arrives
+	err               error
+	liveFreshAt       time.Time // when LiveRoom last refreshed this live slot's streams
+	liveRefreshCancel context.CancelFunc
+	liveFrom          int    // the first of liveCandidates to open: those before showed no picture
+	saved             string // what saving to Downloads came to: "" before the click
 
 	liking, saving bool // a like or a save of it on its way to Douyin
 
@@ -2296,6 +2297,11 @@ func (a *app) prepare(s *slot) {
 	if s.loading || s.vp != nil || s.err != nil {
 		return
 	}
+	preview := len(a.pages) != 0 && a.isLivePreview(a.cur(), s)
+	if preview && s.v.Live.Ended {
+		s.err = dy.ErrLiveEnded
+		return
+	}
 	s.loading = true
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
@@ -2318,6 +2324,11 @@ func (a *app) prepare(s *slot) {
 				fetchLive = a.c.LiveRoom
 			}
 		}
+	}
+	var previewRefresh <-chan *dy.Video
+	if fetchLive != nil && preview && len(liveCandidates(v, quality, media.PreferH264)) != 0 {
+		previewRefresh = a.refreshLivePreview(s, gen, v.Live.WebRID, quality, fetchLive)
+		fetchLive = nil
 	}
 	var preload *media.WarmVideo
 	if v.Live == nil && a.preload.slot == s && a.preload.url == videoQuality(v, quality).URL {
@@ -2364,6 +2375,16 @@ func (a *app) prepare(s *slot) {
 			}
 		}
 		pl, err := a.build(ctx, v, quality, resume, from, preload)
+		if err != nil && previewRefresh != nil {
+			select {
+			case fv := <-previewRefresh:
+				if fv != nil && !slices.Equal(liveCandidates(v, quality, media.PreferH264), liveCandidates(*fv, quality, media.PreferH264)) {
+					v.Live = fv.Live
+					pl, err = a.build(ctx, v, quality, resume, 0, nil)
+				}
+			case <-ctx.Done():
+			}
+		}
 		if err != nil && (cached || shortVideoURLRejected(err)) && !needsURL && v.Live == nil && v.ID != "" && fetchVideo != nil && ctx.Err() == nil {
 			if fv, ferr := fetchVideo(v.ID); ferr == nil && fv.ID == v.ID && fv.PlayURL != "" {
 				v = fv
@@ -2378,22 +2399,7 @@ func (a *app) prepare(s *slot) {
 				return
 			}
 			if fresh != nil && s.v.Live != nil && fresh.Live != nil {
-				// Update Live fields in place so a.liveChat.room == s.v.Live stays intact.
-				if fresh.Live.RoomID != "" {
-					s.v.Live.RoomID = fresh.Live.RoomID
-				}
-				if fresh.Live.OwnerID != "" {
-					s.v.Live.OwnerID = fresh.Live.OwnerID
-				}
-				if fresh.Live.Viewers != "" {
-					s.v.Live.Viewers = fresh.Live.Viewers
-				}
-				s.v.Live.HLS = fresh.Live.HLS
-				s.v.Live.H264HLS = fresh.Live.H264HLS
-				s.v.Live.DefaultQuality = fresh.Live.DefaultQuality
-				s.v.Live.Ended = fresh.Live.Ended
-				s.v.Live.Streams = fresh.Live.Streams
-				s.v.Qualities = fresh.Qualities
+				updateLiveInfo(s, *fresh)
 				if err == nil {
 					s.liveFreshAt = freshAt
 				}
@@ -2405,6 +2411,9 @@ func (a *app) prepare(s *slot) {
 			s.loading, s.cancel = false, nil
 			cancel()
 			s.players, s.err = pl, err
+			if previewRefresh != nil && err == nil {
+				alignPreviewStreams(s, v, quality)
+			}
 			if err == nil {
 				s.lastAt, s.resume = resume, 0
 			}
@@ -2716,6 +2725,11 @@ func (a *app) release(s *slot) {
 		a.held = nil
 	}
 	s.gone = s.loading
+	if s.liveRefreshCancel != nil {
+		s.liveRefreshCancel()
+		s.liveRefreshCancel = nil
+		s.loadGen++
+	}
 	if s.cancel != nil {
 		s.cancel()
 		s.cancel, s.loading = nil, false

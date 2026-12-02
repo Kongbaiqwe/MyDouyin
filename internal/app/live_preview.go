@@ -1,15 +1,90 @@
 package app
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/dy"
+	"douyin/internal/media"
 )
 
 // isLivePreview keeps mixed Douyin feeds separate from explicitly opened rooms:
 // a live room scrolled onto in any feed but the dedicated 直播 page.
 func (a *app) isLivePreview(p *page, s *slot) bool {
 	return a.mode == modeDouyin && s.v.Live != nil && !p.isLiveOnly()
+}
+
+func (a *app) refreshLivePreview(s *slot, gen int, rid, quality string, fetch func(context.Context, string) (dy.Video, error)) <-chan *dy.Video {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	s.liveRefreshCancel = cancel
+	result := make(chan *dy.Video, 1)
+	go func() {
+		defer close(result)
+		defer cancel()
+		v, err := fetch(ctx, rid)
+		ended := errors.Is(err, dy.ErrLiveEnded) || err == nil && v.Live != nil && v.Live.Ended
+		fresh := !ended && err == nil && ctx.Err() == nil && v.Live != nil
+		freshAt := time.Now()
+		a.post(func() {
+			if s.loadGen != gen || s.gone {
+				return
+			}
+			if ended {
+				a.release(s)
+				s.v.Live.Ended = true
+				s.err = dy.ErrLiveEnded
+				a.fill()
+				return
+			}
+			s.liveRefreshCancel = nil
+			if fresh {
+				old := s.v
+				live := *old.Live
+				old.Live = &live
+				updateLiveInfo(s, v)
+				s.liveFreshAt = freshAt
+				if s.vp != nil {
+					alignPreviewStreams(s, old, quality)
+				}
+				a.fill()
+			}
+		})
+		if fresh {
+			result <- &v
+		}
+	}()
+	return result
+}
+
+func alignPreviewStreams(s *slot, opened dy.Video, quality string) {
+	current := liveCandidates(s.v, quality, media.PreferH264)
+	if !slices.Equal(liveCandidates(opened, quality, media.PreferH264), current) {
+		s.stream, s.more = -1, len(current) != 0
+	}
+}
+
+func updateLiveInfo(s *slot, fresh dy.Video) {
+	live := s.v.Live
+	if fresh.Live.RoomID != "" {
+		live.RoomID = fresh.Live.RoomID
+	}
+	if fresh.Live.OwnerID != "" {
+		live.OwnerID = fresh.Live.OwnerID
+	}
+	if fresh.Live.Viewers != "" {
+		live.Viewers = fresh.Live.Viewers
+	}
+	live.HLS = fresh.Live.HLS
+	live.H264HLS = fresh.Live.H264HLS
+	live.DefaultQuality = fresh.Live.DefaultQuality
+	live.Ended = fresh.Live.Ended
+	live.Streams = fresh.Live.Streams
+	s.v.Qualities = fresh.Qualities
 }
 
 func (a *app) enterLiveRoomFromPreview(p *page, s *slot) {
