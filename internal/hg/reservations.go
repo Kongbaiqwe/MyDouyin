@@ -223,3 +223,11 @@ func (s *ReservationStore) saveLocked() error {
 	}
 	return atomicWriteFile(s.path, data)
 }
+
+// Flush checkpoints the reservations to disk. Every change already writes
+// synchronously; this makes the file's state explicit before its folder moves.
+func (s *ReservationStore) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveLocked()
+}

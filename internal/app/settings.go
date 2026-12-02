@@ -42,6 +42,7 @@ type settings struct {
 	HGDirect       *bool    `json:"hgDirect,omitempty"`
 	HGSignerURL    string   `json:"hgSignerURL,omitempty"`
 	HGSignerToken  string   `json:"hgSignerToken,omitempty"`
+	HGDataDir      string   `json:"hgDataDir,omitempty"`    // 红果's own cache folder; "" is the system defaults
 	ProxyURL       string   `json:"proxyUrl,omitempty"`     // TikTok's proxy, http(s):// or socks5://; "" finds the system's
 	TikTokRegion   string   `json:"tiktokRegion,omitempty"` // e.g. "US", "JP", "GB"
 	Subtitles      *bool    `json:"subtitles,omitempty"`    // nil or true shows WebVTT subtitles on TikTok
@@ -89,6 +90,7 @@ func (s settings) equal(other settings) bool {
 		d1 == d2 &&
 		s.HGSignerURL == other.HGSignerURL &&
 		s.HGSignerToken == other.HGSignerToken &&
+		s.HGDataDir == other.HGDataDir &&
 		s.ProxyURL == other.ProxyURL &&
 		s.TikTokRegion == other.TikTokRegion &&
 		eqBoolPtr(s.Subtitles, other.Subtitles, true) &&
@@ -144,6 +146,10 @@ func (a *app) loadSettings(file string) {
 	a.hgDirect = hgDirect
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
 	a.hgSignerToken = strings.TrimSpace(s.HGSignerToken)
+	a.setHGConfiguredDataDir(s.HGDataDir)
+	if dir := a.hgConfiguredDataDir(); dir != "" && a.hgDataRoot() == "" {
+		a.toast = "红果本地缓存目录不存在，已回落到默认位置：" + dir
+	}
 	a.applyThemeSource()
 	a.loudnessNorm = s.LoudnessNorm
 	loudnessNormNow.Store(a.loudnessNorm)
@@ -205,6 +211,7 @@ func (a *app) current() settings {
 		HGDirect:       &hgDirect,
 		HGSignerURL:    strings.TrimSpace(a.hgSignerURL),
 		HGSignerToken:  strings.TrimSpace(a.hgSignerToken),
+		HGDataDir:      a.hgConfiguredDataDir(),
 		ProxyURL:       a.proxyURL,
 		TikTokRegion:   region,
 		Subtitles:      subs,
@@ -219,19 +226,36 @@ func (a *app) saveSettings() {
 	if a.settingsFile == "" || s.equal(a.saved) {
 		return
 	}
-	a.saved = s
-	b, _ := json.MarshalIndent(s, "", "  ")
-	tmp := a.settingsFile + ".tmp"
-	err := os.MkdirAll(filepath.Dir(a.settingsFile), 0o755)
-	if err == nil {
-		err = os.WriteFile(tmp, b, 0o644)
-	}
-	if err == nil {
-		err = os.Rename(tmp, a.settingsFile)
-	}
-	if err != nil {
+	if err := a.writeSettingsValue(s); err != nil {
 		a.toast = "设置没存上：" + err.Error()
+		return
 	}
+	a.saved = s
+}
+
+// writeSettingsValue atomically writes s, whether or not it differs from what
+// was saved last. The cache-folder change uses it to make the new hgDataDir
+// durable before deleting the old files.
+func (a *app) writeSettingsValue(s settings) error {
+	if a.settingsFile == "" {
+		return errors.New("没有设置文件")
+	}
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := a.settingsFile + ".tmp"
+	if err := os.MkdirAll(filepath.Dir(a.settingsFile), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, a.settingsFile); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // qualityChoices are the settings dialog's definitions, Douyin's pick first.
@@ -543,6 +567,9 @@ func (a *app) settingsBody(c *ui.Context) {
 			row("Token", "可选", func() {
 				field("hgSignerToken", &a.hgSignerTokenBox, &a.hgSignerToken, "Token", "红果签名服务 Token")
 			})
+		})
+		group("本地缓存", func() {
+			a.hgCacheSettingsRow(c, row)
 		})
 		a.hgPreferenceSettings(c, group, row)
 	case settingsKeys:

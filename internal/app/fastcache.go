@@ -42,16 +42,17 @@ func (a *app) orbitCachePath() string {
 }
 
 func (a *app) hgDiscoverCachePath(channel string) string {
-	if a.cacheDir == "" {
+	dir := a.hgCacheDir()
+	if dir == "" {
 		return ""
 	}
 	switch channel {
 	case "", hgDiscoverChannels[0]:
-		return filepath.Join(a.cacheDir, "hg-discover.json")
+		return filepath.Join(dir, "hg-discover.json")
 	case "真人剧":
-		return filepath.Join(a.cacheDir, "hg-discover-live.json")
+		return filepath.Join(dir, "hg-discover-live.json")
 	case "漫剧":
-		return filepath.Join(a.cacheDir, "hg-discover-comic.json")
+		return filepath.Join(dir, "hg-discover-comic.json")
 	default:
 		return ""
 	}
@@ -152,8 +153,7 @@ func (a *app) loadHGDiscoverCache(h *hgApp, channel string) {
 }
 
 func (a *app) saveHGDiscoverCache(channel string, items []hg.Series) {
-	path := a.hgDiscoverCachePath(channel)
-	if path == "" || len(items) == 0 {
+	if len(items) == 0 {
 		return
 	}
 	n := min(len(items), hgCacheMaxItems)
@@ -162,7 +162,18 @@ func (a *app) saveHGDiscoverCache(channel string, items []hg.Series) {
 		Channel: channel,
 		Items:   append([]hg.Series(nil), items[:n]...),
 	}
-	go writeJSONAtomic(path, snap)
+	go func() {
+		// Resolve the path under the lock: a cache-folder change holds the
+		// write side, then moves the setting before releasing it, so a writer
+		// that waited lands in the new folder rather than recreating the old.
+		hgCacheWriteMu.RLock()
+		defer hgCacheWriteMu.RUnlock()
+		path := a.hgDiscoverCachePath(channel)
+		if path == "" {
+			return
+		}
+		writeJSONAtomic(path, snap)
+	}()
 }
 
 func writeJSONAtomic(path string, v any) {

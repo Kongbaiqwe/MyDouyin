@@ -113,9 +113,13 @@ func (a *app) brandLogo() *ui.Bitmap {
 	return logo
 }
 
-// hgDir returns the persistent directory for Hongguo profile and history files,
-// or "" when running without a settings file (such as in tests).
+// hgDir returns the persistent directory for Hongguo profile and history files:
+// the user's chosen cache folder, or the settings directory shared with Douyin
+// by default. It is "" when running without a settings file (such as in tests).
 func (a *app) hgDir() string {
+	if dir := a.hgDataRoot(); dir != "" {
+		return dir
+	}
 	if a.settingsFile == "" {
 		return ""
 	}
