@@ -164,7 +164,10 @@ func (a *app) hgUIKnownGenres() []string {
 }
 
 func hgFeedLabels(series hg.Series) []string {
-	labels := make([]string, 0, len(series.Tags)+1)
+	return hgAppendFeedLabels(make([]string, 0, len(series.Tags)+1), series)
+}
+
+func hgAppendFeedLabels(labels []string, series hg.Series) []string {
 	if category := strings.ToLower(strings.TrimSpace(series.Category)); category != "" {
 		labels = append(labels, category)
 	}
@@ -273,11 +276,13 @@ func (s hgFeedSignalSnapshot) rank(items []hg.Series, offset int, reasons map[st
 		slices.SortStableFunc(items, func(left, right hg.Series) int { return position(left) - position(right) })
 	}
 	scores := map[string]int{}
+	var labelBuffer [8]string
+	labels := labelBuffer[:0]
 	for _, item := range items {
 		if slices.Contains(s.prefs.BlockedSeries, item.ID) || item.IsUpcoming() {
 			continue
 		}
-		labels := hgFeedLabels(item)
+		labels = hgAppendFeedLabels(labels[:0], item)
 		if s.hasDislikedLabel(labels) {
 			continue
 		}
