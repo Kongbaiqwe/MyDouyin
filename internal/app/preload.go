@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"douyin/internal/dy"
 	"douyin/internal/media"
@@ -78,7 +80,7 @@ func (a *app) preloadNextVideo(p *page) {
 		a.preload.close()
 		return
 	}
-	url := videoQuality(next.v, a.quality).URL
+	url := videoQuality(next.v, a.douyinQuality(next.v, a.quality)).URL
 	if a.preload.slot == next && a.preload.url == url {
 		return
 	}
@@ -91,6 +93,58 @@ func (a *app) preloadNextVideo(p *page) {
 // vodOptions is videoOptions with the loudness v was measured at and 音量均衡.
 func (a *app) vodOptions(v dy.Video) media.StreamOptions {
 	opts := a.videoOptions(v)
+	if a.mode == modeDouyin {
+		opts.OnThroughput = a.dyBandwidth.record
+	}
 	opts.Loudness, opts.LoudnessNorm = v.Loudness, loudnessNormNow.Load()
 	return opts
+}
+
+type douyinBandwidth struct {
+	mu      sync.Mutex
+	budget  float64
+	updated time.Time
+}
+
+func (b *douyinBandwidth) record(bytesPerSecond float64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := time.Now()
+	if b.updated.IsZero() || now.Sub(b.updated) > time.Minute {
+		b.budget = bytesPerSecond
+	} else if now.Sub(b.updated) < 3*time.Second {
+		return
+	} else if bytesPerSecond < b.budget*0.85 {
+		b.budget = (b.budget + bytesPerSecond) / 2
+	} else if bytesPerSecond > b.budget*1.25 {
+		b.budget = 0.75*b.budget + 0.25*bytesPerSecond
+	}
+	b.updated = now
+}
+
+func (a *app) douyinQuality(v dy.Video, quality string) string {
+	if a.mode != modeDouyin || (quality != "" && quality != "智能") || v.Duration <= 0 {
+		return quality
+	}
+	b := &a.dyBandwidth
+	b.mu.Lock()
+	budget, updated := b.budget, b.updated
+	b.mu.Unlock()
+	if time.Since(updated) > time.Minute {
+		return quality
+	}
+	var lowest string
+	for _, candidate := range v.Qualities {
+		if candidate.URL == "" || candidate.Size <= 0 {
+			continue
+		}
+		lowest = candidate.Name
+		if float64(candidate.Size)/v.Duration.Seconds() <= budget*0.65 {
+			return candidate.Name
+		}
+	}
+	if lowest != "" {
+		return lowest
+	}
+	return quality
 }

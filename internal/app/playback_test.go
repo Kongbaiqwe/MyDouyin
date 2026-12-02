@@ -18,6 +18,32 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestDouyinAdaptiveQuality(t *testing.T) {
+	a := &app{}
+	v := dy.Video{Duration: 10 * time.Second, Qualities: []dy.Quality{
+		{Name: "1080P", URL: "high", Size: 4_000_000},
+		{Name: "720P", URL: "medium", Size: 2_000_000},
+		{Name: "540P", URL: "low", Size: 1_000_000},
+	}}
+	check := func(mode, want string) {
+		t.Helper()
+		if got := a.douyinQuality(v, mode); got != want {
+			t.Fatalf("quality %q = %q, want %q", mode, got, want)
+		}
+	}
+	check("智能", "智能")
+	a.dyBandwidth.record(220_000)
+	check("智能", "540P")
+	check("1080P", "1080P")
+	for range 3 {
+		a.dyBandwidth.updated = time.Now().Add(-4 * time.Second)
+		a.dyBandwidth.record(1_000_000)
+	}
+	check("智能", "1080P")
+	a.mode = modeTikTok
+	check("智能", "智能")
+}
+
 func TestShortVideoTriesAlternatesAfterCDNRejection(t *testing.T) {
 	video := dy.Video{
 		PlayURL: "default", Qualities: []dy.Quality{{Name: "720P", URL: "selected"}},

@@ -248,6 +248,7 @@ func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned boo
 
 // app is read and changed on the main thread: by the view, and by goroutines through post.
 type app struct {
+	dyBandwidth         douyinBandwidth
 	win                 *mygo.Window
 	mainVideo, pipVideo nativeSurface
 	c                   *dy.Client
@@ -2331,7 +2332,7 @@ func (a *app) prepare(s *slot) {
 		fetchLive = nil
 	}
 	var preload *media.WarmVideo
-	if v.Live == nil && a.preload.slot == s && a.preload.url == videoQuality(v, quality).URL {
+	if v.Live == nil && a.preload.slot == s && a.preload.url == videoQuality(v, a.douyinQuality(v, quality)).URL {
 		preload = a.preload.asset
 		a.preload = nextVideo{}
 	}
@@ -2670,7 +2671,7 @@ func (a *app) build(ctx context.Context, v dy.Video, quality string, resume time
 		}
 	}
 	if pl.live == nil {
-		pl.live, err = openShortVideo(ctx, v, quality, open)
+		pl.live, err = openShortVideo(ctx, v, a.douyinQuality(v, quality), open)
 	}
 	if err != nil {
 		return players{}, err

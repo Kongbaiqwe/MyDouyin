@@ -44,12 +44,13 @@ func (status HTTPStatusError) Error() string { return fmt.Sprintf("media: HTTP %
 // environment's proxy), as TikTok's goes through its proxy and nothing else
 // does; a stream with one always goes through the loopback proxy.
 type StreamOptions struct {
-	Headers    map[string]string
-	DecryptKey []byte // optional 16-byte AES-128-CTR (cenc) key
-	Client     *http.Client
-	DASH       *DASHSource // optional split-track DASH stream bridged to HLS
-	SABR       *SABRSource // optional YouTube SABR stream bridged to HLS
-	FilterAds  bool        // strip short inserted HLS ad bursts on VOD playlists
+	Headers      map[string]string
+	DecryptKey   []byte // optional 16-byte AES-128-CTR (cenc) key
+	Client       *http.Client
+	DASH         *DASHSource // optional split-track DASH stream bridged to HLS
+	SABR         *SABRSource // optional YouTube SABR stream bridged to HLS
+	FilterAds    bool        // strip short inserted HLS ad bursts on VOD playlists
+	OnThroughput func(bytesPerSecond float64)
 
 	// Loudness is what the service says of the stream's loudness; with
 	// LoudnessNorm the player levels the stream toward LoudnessTargetLUFS.
@@ -408,6 +409,15 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 	client := p.client
 	if opts.Client != nil {
 		client = opts.Client
+	}
+	if opts.OnThroughput != nil {
+		measured := *client
+		transport := measured.Transport
+		if transport == nil {
+			transport = http.DefaultTransport
+		}
+		measured.Transport = throughputTransport{transport, opts.OnThroughput}
+		client = &measured
 	}
 	routeCtx, routeCancel := context.WithCancel(context.Background())
 	route := &proxyRoute{

@@ -82,7 +82,10 @@ func (p *ytWatchPrefetch) hasFresh(videoID string, now time.Time) bool {
 	}
 	select {
 	case <-e.done:
-		return e.err == nil && e.ws != nil && now.Sub(e.readyAt) < ytPrefetchTTL
+		if e.err != nil {
+			return now.Sub(e.readyAt) < 5*time.Second
+		}
+		return e.ws != nil && now.Sub(e.readyAt) < ytPrefetchTTL
 	default:
 		return true
 	}
@@ -105,15 +108,6 @@ func (p *ytWatchPrefetch) putInFlight(videoID string) *ytPrefetchEntry {
 	p.entries[videoID] = e
 	p.mu.Unlock()
 	return e
-}
-
-func (p *ytWatchPrefetch) deleteIf(videoID string, target *ytPrefetchEntry) {
-	p.mu.Lock()
-	if p.entries[videoID] == target {
-		delete(p.entries, videoID)
-		p.removeOrderLocked(videoID)
-	}
-	p.mu.Unlock()
 }
 
 // Consumes the entry so retries always fetch fresh state.
@@ -205,11 +199,11 @@ func (a *app) ytNoteCardHover(c *ui.Context, v yt.Video) {
 		ws, err := svc.Watch(pctx, vid)
 		if err != nil || ws == nil || ws.PlayabilityErr != "" {
 			entry.err = err
+			entry.readyAt = time.Now()
 			if err == nil {
 				entry.err = errors.New("unplayable")
 			}
 			close(entry.done)
-			p.deleteIf(vid, entry)
 			cancel()
 			return
 		}
@@ -285,22 +279,23 @@ type ytPlayer struct {
 	curFPS     int
 	heights    []int
 
-	pl       players
-	loading  bool
-	status   string
-	cancel   context.CancelFunc
-	loadGen  int
-	errMsg   string
-	signIn   bool // the error is YouTube wanting a sign-in
-	paused   bool
-	resume   time.Duration
-	lastAt   time.Duration
-	seekTo   time.Duration
-	seeking  bool
-	seekWait seekWait
-	finished bool
-	dragging bool
-	dragAt   float32
+	pl          players
+	loading     bool
+	status      string
+	cancel      context.CancelFunc
+	loadGen     int
+	errMsg      string
+	signIn      bool // the error is YouTube wanting a sign-in
+	verifyWatch bool
+	paused      bool
+	resume      time.Duration
+	lastAt      time.Duration
+	seekTo      time.Duration
+	seeking     bool
+	seekWait    seekWait
+	finished    bool
+	dragging    bool
+	dragAt      float32
 
 	hud          hgStageHUD
 	qualityOpen  bool
@@ -608,6 +603,7 @@ func (a *app) ytLoadWatchAndPlay(yp *ytPlayer, resume time.Duration) {
 	yp.loadGen++
 	yp.errMsg = ""
 	yp.signIn = false
+	yp.verifyWatch = false
 	yp.resume = max(0, resume)
 
 	gen := yp.loadGen
@@ -628,7 +624,6 @@ func (a *app) ytLoadWatchAndPlay(yp *ytPlayer, resume time.Duration) {
 	prepFn := a.prepareYTSABR
 	if prepFn == nil {
 		a.ytWeb.a = a
-		a.ytWeb.open() // robots.txt loads while the watch page downloads
 		prepFn = func(c context.Context, s yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return a.ytWeb.PrepareSABR(c, s, ws)
 		}
@@ -654,6 +649,7 @@ func (a *app) ytLoadWatchAndPlay(yp *ytPlayer, resume time.Duration) {
 				}
 				yp.loading = false
 				yp.errMsg = "载入失败：" + err.Error()
+				yp.verifyWatch = errors.Is(err, yt.ErrVerification)
 			})
 			return
 		}
@@ -1390,6 +1386,9 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 				ui.Text(c, yp.errMsg).FontSize(13.5).TextColor(white).MaxLines(4)
 				ui.Row(c).Gap(10).Children(func() {
 					if yp.signIn && ui.Button(c.Key("yt-verify"), "登录验证").Clicked() {
+						a.ytOpenVerify(yp)
+					}
+					if yp.verifyWatch && ui.Button(c.Key("yt-verify-watch"), "打开验证网页").Clicked() {
 						a.ytOpenVerify(yp)
 					}
 					if ui.Button(c.Key("yt-retry"), "重试").Clicked() {

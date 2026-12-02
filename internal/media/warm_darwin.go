@@ -76,7 +76,7 @@ func PreloadStream(ctx context.Context, source string, opts StreamOptions) *Warm
 	keyCopy := append([]byte(nil), opts.DecryptKey...)
 	go func() {
 		defer close(w.done)
-		pu, rel, rerr := localProxy.registerOptions(wctx, source, StreamOptions{Headers: hdrCopy, DecryptKey: keyCopy, Client: opts.Client, onSegmentAudio: w.probe.feed}, true)
+		pu, rel, rerr := localProxy.registerOptions(wctx, source, StreamOptions{Headers: hdrCopy, DecryptKey: keyCopy, Client: opts.Client, OnThroughput: opts.OnThroughput, onSegmentAudio: w.probe.feed}, true)
 		w.mu.Lock()
 		if w.closed {
 			w.mu.Unlock()

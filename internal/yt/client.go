@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,8 +31,9 @@ const (
 )
 
 var (
-	ErrNeedLogin = errors.New("yt: 请先登录 YouTube 账号")
-	reSuggestJS  = regexp.MustCompile(`^[^(]+\((.*)\)\s*;?\s*$`)
+	ErrVerification = errors.New("YouTube 要求人工验证，请打开验证网页，完成后重新载入")
+	ErrNeedLogin    = errors.New("yt: 请先登录 YouTube 账号")
+	reSuggestJS     = regexp.MustCompile(`^[^(]+\((.*)\)\s*;?\s*$`)
 )
 
 // Client calls YouTube's InnerTube Web APIs over pure Go net/http routed
@@ -45,6 +47,7 @@ type Client struct {
 	suggestURL string
 
 	mu              sync.RWMutex
+	watchRetryAt    time.Time
 	oauthMu         sync.Mutex
 	session         persistedSession
 	visitorData     string
@@ -173,7 +176,12 @@ func (c *Client) postInnerTube(ctx context.Context, path string, body map[string
 	c.mu.RUnlock()
 	c.applyVisitorHeader(req)
 
-	resp, err := c.http.Do(req)
+	var resp *http.Response
+	if path == "player" {
+		resp, err = c.doWatchRequest(req)
+	} else {
+		resp, err = c.http.Do(req)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -449,19 +457,83 @@ func (c *Client) fetchPageAs(ctx context.Context, path, cookie string) (string, 
 	} else {
 		c.applyVisitorHeader(req)
 	}
-	resp, err := c.http.Do(req)
+	var resp *http.Response
+	if strings.HasPrefix(path, "/watch?") {
+		resp, err = c.doWatchRequest(req)
+	} else {
+		resp, err = c.http.Do(req)
+	}
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes))
-	if err != nil {
-		return "", err
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("yt: %s HTTP %d", path, resp.StatusCode)
 	}
-	return string(raw), nil
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes))
+	return string(raw), err
+}
+
+type watchRateLimit struct{ retryAt time.Time }
+
+func (e *watchRateLimit) Error() string {
+	return fmt.Sprintf("YouTube 限流，请在 %s 后重试", e.retryAt.Local().Format("15:04:05"))
+}
+
+func (c *Client) doWatchRequest(req *http.Request) (*http.Response, error) {
+	c.mu.RLock()
+	retryAt := c.watchRetryAt
+	c.mu.RUnlock()
+	if time.Now().Before(retryAt) {
+		return nil, &watchRateLimit{retryAt: retryAt}
+	}
+	for attempt := 0; ; attempt++ {
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.Request != nil && strings.HasPrefix(resp.Request.URL.Path, "/sorry/") {
+			resp.Body.Close()
+			return nil, ErrVerification
+		}
+		if resp.StatusCode != http.StatusTooManyRequests {
+			return resp, nil
+		}
+		resp.Body.Close()
+		now := time.Now()
+		retryAt := now.Add(time.Second << attempt)
+		header := strings.TrimSpace(resp.Header.Get("Retry-After"))
+		if seconds, err := strconv.ParseInt(header, 10, 32); err == nil && seconds > 0 {
+			retryAt = now.Add(time.Duration(seconds) * time.Second)
+		} else if at, err := http.ParseTime(header); err == nil && at.After(now) {
+			retryAt = at
+		}
+		limit := &watchRateLimit{retryAt: retryAt}
+		c.mu.Lock()
+		if retryAt.After(c.watchRetryAt) {
+			c.watchRetryAt = retryAt
+		}
+		c.mu.Unlock()
+		ctx := req.Context()
+		if deadline, ok := ctx.Deadline(); attempt >= 2 || retryAt.Sub(now) > 8*time.Second || (ok && !retryAt.Before(deadline)) {
+			return nil, limit
+		}
+		timer := time.NewTimer(time.Until(retryAt))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		if req.GetBody != nil {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			req = req.Clone(ctx)
+			req.Body = body
+		}
+	}
 }
 
 // pageSigning reads what a page, whose ytcfg is ytCfg, carries to sign
@@ -542,23 +614,6 @@ func playability(player map[string]any) string {
 	return asString(getPath(player, "playabilityStatus", "status"))
 }
 
-// loadWatchPage gets the watch page as the anonymous visitor, and again
-// with the web sign-in when YouTube wants one and there is one.
-func (c *Client) loadWatchPage(ctx context.Context, path string) (watchPage, error) {
-	wp, err := c.readWatchPage(ctx, path, "")
-	if err != nil || playability(wp.player) != "LOGIN_REQUIRED" || c.cfg.WebCookies == nil {
-		return wp, err
-	}
-	cookie := c.cfg.WebCookies()
-	if cookie == "" {
-		return wp, nil
-	}
-	if signed, err := c.readWatchPage(ctx, path, cookie); err == nil {
-		return signed, nil
-	}
-	return wp, nil
-}
-
 func (c *Client) readWatchPage(ctx context.Context, path, cookie string) (watchPage, error) {
 	htmlStr, err := c.fetchPageAs(ctx, path, cookie)
 	if err != nil {
@@ -635,7 +690,7 @@ func audioConfigLoudness(ac map[string]any) media.LoudnessMeta {
 	return media.LoudnessMeta{}
 }
 
-func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL string) (*WatchSession, bool) {
+func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL string) (*WatchSession, error) {
 	playerResp, err := c.postInnerTube(ctx, "player", map[string]any{
 		"videoId": id,
 		"playbackContext": map[string]any{
@@ -645,7 +700,11 @@ func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL s
 		},
 	})
 	if err != nil {
-		return nil, false
+		var limit *watchRateLimit
+		if errors.As(err, &limit) || errors.Is(err, ErrVerification) || ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, nil
 	}
 	c.mu.RLock()
 	cver, vis := c.clientVersion, c.visitorData
@@ -661,16 +720,12 @@ func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL s
 	populateWatchFromPlayer(sess, playerResp)
 	if sess.PlayabilityErr == "" && (sess.ServerABRURL != "" || sess.HLSManifestURL != "") {
 		sess.Detail.Chapters = parseChapters(nil, sess.Detail.FullDescription)
-		return sess, true
+		return sess, nil
 	}
 	if sess.NeedSignIn {
-		// Retry on /watch when web sign-in cookies exist; otherwise report bot check immediately.
-		if c.cfg.WebCookies != nil && c.cfg.WebCookies() != "" {
-			return nil, false
-		}
 		sess.DetailPending = false
 		sess.AccountPending = false
-		return sess, true
+		return sess, nil
 	}
 	// Stale signatureTimestamp or rejected /player payload: clear sts and fall back to /watch.
 	c.mu.Lock()
@@ -678,7 +733,7 @@ func (c *Client) watchViaPlayer(ctx context.Context, id string, sts int, jsURL s
 		c.sts = 0
 	}
 	c.mu.Unlock()
-	return nil, false
+	return nil, nil
 }
 
 // Watch fetches playback metadata for videoID. When signatureTimestamp is
@@ -694,13 +749,17 @@ func (c *Client) Watch(ctx context.Context, videoID string) (*WatchSession, erro
 	c.mu.RLock()
 	sts, jsURL := c.sts, c.playerJSURL
 	c.mu.RUnlock()
-	if sts > 0 {
-		if sess, ok := c.watchViaPlayer(ctx, id, sts, jsURL); ok {
-			return sess, nil
+	var cookie string
+	if c.cfg.WebCookies != nil {
+		cookie = c.cfg.WebCookies()
+	}
+	if sts > 0 && cookie == "" {
+		if sess, err := c.watchViaPlayer(ctx, id, sts, jsURL); sess != nil || err != nil {
+			return sess, err
 		}
 	}
 
-	wp, err := c.loadWatchPage(ctx, "/watch?v="+id+"&hl=zh-CN")
+	wp, err := c.readWatchPage(ctx, "/watch?v="+id+"&hl=zh-CN", cookie)
 	if err != nil {
 		return nil, err
 	}

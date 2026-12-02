@@ -425,16 +425,23 @@ func (a *app) ytOpenVerify(yp *ytPlayer) {
 	if runtime.GOOS == "darwin" {
 		pageOpts.UserAgentSuffix = safariUA
 	}
+	verifyURL := "https://accounts.google.com/ServiceLogin?service=youtube&hl=zh-CN&continue=" + url.QueryEscape(watch)
+	if yp.verifyWatch {
+		verifyURL = watch
+	}
 	v, err := a.win.NewWebView(mygo.WebViewOptions{
-		URL:  "https://accounts.google.com/ServiceLogin?service=youtube&hl=zh-CN&continue=" + url.QueryEscape(watch),
+		URL:  verifyURL,
 		Page: pageOpts,
 	})
 	if err != nil {
 		a.toast = "验证页打不开：" + err.Error()
 		return
 	}
-	v.Page().SetAudioMuted(true)
 	y.verify = v
+	if yp.verifyWatch {
+		return
+	}
+	v.Page().SetAudioMuted(true)
 	go func() {
 		for {
 			time.Sleep(1500 * time.Millisecond)
@@ -485,9 +492,21 @@ func (a *app) ytVerifyDialog(c *ui.Context) {
 		w, h := c.Size()
 		panel.Width(min(560, w-48)).Height(min(720, h-48)).Radius(16).Clip().
 			Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 10, 30, -6, pal.cardShadow).Label("登录 YouTube 完成验证")
+			Shadow(0, 10, 30, -6, pal.cardShadow).Label("YouTube 验证")
 		ui.Row(c).Height(52).PaddingX(18).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "登录 YouTube 账号完成验证，登录后自动继续播放").FontSize(14).FontWeight(600).TextColor(pal.strong).Grow(1)
+			if yp := y.player; yp != nil && yp.verifyWatch {
+				ui.Text(c, "请在网页完成人工验证").FontSize(14).FontWeight(600).TextColor(pal.strong).Grow(1)
+				if ui.Button(c.Key("yt-verify-resume"), "验证完成，重新载入").Clicked() {
+					a.post(func() {
+						if a.yt == y && y.player == yp {
+							a.ytCloseVerify()
+							a.ytLoadWatchAndPlay(yp, yp.resume)
+						}
+					})
+				}
+			} else {
+				ui.Text(c, "登录 YouTube 账号完成验证，登录后自动继续播放").FontSize(14).FontWeight(600).TextColor(pal.strong).Grow(1)
+			}
 			if ui.Button(c.Key("yt-verify-close"), "以后再说").Clicked() {
 				open = false
 			}
