@@ -28,9 +28,7 @@ import (
 	"douyin/internal/hg"
 	"douyin/internal/hub"
 	"douyin/internal/media"
-	"douyin/internal/rr"
 	"douyin/internal/tiktok"
-	"douyin/internal/tvbox"
 	"douyin/internal/yt"
 )
 
@@ -275,18 +273,19 @@ type app struct {
 	follows   []dy.User // the accounts it follows, atop 关注
 	followMsg string    // why they did not load
 
-	picks, feed  *page                    // the roots: 精选's covers, 推荐's videos one by one
-	home         *page                    // 引力场: centered search with orbiting covers
-	orbitPicks   *page                    // 引力场's own deduplicated, infinitely refreshable 精选 stream
-	picksIDs     sync.Map                 // video IDs already shown in sidebar 精选 (race-free lookup from orbit pager)
-	orbit        orbitState               // 引力场 state (orbit.go)
-	winBg        string                   // the window's background color, as last set (view)
-	img          *images                  // covers and avatars
-	imgFailShown bool                     // a TikTok picture's failure was told once (imageFailed)
-	emoji        map[string]string        // Douyin's emoji by name, as [微笑], once a text asked for them (emojiSpans)
-	emojiList    []dy.Emoji               // Douyin's emojis in official order for the picker
-	emojiLoading bool                     // emoji list request in flight
-	emojiCache   map[emojiKey]emojiCached // parsed emoji spans, bounded and cleared when emoji loads
+	picks, feed     *page      // the roots: 精选's covers, 推荐's videos one by one
+	home            *page      // 引力场: centered search with orbiting covers
+	orbitPicks      *page      // 引力场's own deduplicated, infinitely refreshable 精选 stream
+	picksIDs        sync.Map   // video IDs already shown in sidebar 精选 (race-free lookup from orbit pager)
+	orbit           orbitState // 引力场 state (orbit.go)
+	winButtonsTheme mygo.ThemeSource
+	winBg           string                   // the window's background color, as last set (view)
+	img             *images                  // covers and avatars
+	imgFailShown    bool                     // a TikTok picture's failure was told once (imageFailed)
+	emoji           map[string]string        // Douyin's emoji by name, as [微笑], once a text asked for them (emojiSpans)
+	emojiList       []dy.Emoji               // Douyin's emojis in official order for the picker
+	emojiLoading    bool                     // emoji list request in flight
+	emojiCache      map[emojiKey]emojiCached // parsed emoji spans, bounded and cleared when emoji loads
 
 	// The dock's other roots, each a grid; nil where there is no client.
 	follow, friends, live, drama *page
@@ -389,8 +388,8 @@ type app struct {
 	awake        func()
 	awakeDisplay bool
 
-	listen   bool    // 听抖音: the cover in the picture's place, the sound on
-	moreOpen bool    // the rail's 更多 menu
+	listen   bool // 听抖音: the cover in the picture's place, the sound on
+	moreOpen bool // the rail's 更多 menu
 
 	// sendWatched tells Douyin a video was watched; a test puts its own (watched.go).
 	sendWatched  func(id, authorUID string) error
@@ -414,55 +413,51 @@ type app struct {
 	bili          *biliApp
 	yt            *ytApp
 	ytWeb         ytWeb
-	rr            *rrApp
-	tv            *tvApp
 
 	// MyTikTok's state (platform.go, tt_web.go).
-	tt                   *tiktok.Client
-	ttWeb                ttWeb
-	proxyURL             string
-	proxyDraft           string
-	ttRegion             string
-	ttFeed               *page
-	ttFollow             *page
-	ttFollows            []dy.User // the TikTok accounts followed, atop its 关注
-	ttFollowMsg          string    // why they did not load
-	ttLive               *page
-	dySnap               *platformSnapshot
-	ttSnap               *platformSnapshot
-	subtitlesOff         bool
-	subTranslateOff      bool
-	subtitleLang         string
-	subtitleOpen         bool
-	fetchSubtitle        func(string) ([]tiktok.SubtitleCue, error)
-	translateCues        func([]tiktok.SubtitleCue, string) ([]tiktok.SubtitleCue, error)
-	translateText        func(string, string) (string, error)
-	hgDirect             bool
-	hgSignerURL          string
-	hgSignerToken        string
-	hgSignerURLBox       ui.Handle
-	hgSignerTokenBox     ui.Handle
-	hgSignerURLFocused   bool
-	hgSignerTokenFocused bool
-	settingsWasOpen      bool // as of the last frame, so the dialog knows it opened or closed
-	hgResetBusy          bool
-	hevc                 hevcFix                                        // the one-click HEVC Video Extension install, Windows only
-	installHEVCExt       func(context.Context, func(int)) (bool, error) // test hook; nil means media.InstallHEVC
-	douyinStarted        bool
-	newHGService         func(hg.Config) (hg.Service, error) // test hook for lazy Hongguo service creation
-	newHGAccount         func(hg.Service) hgAccountAPI       // test hook for the Hongguo account service
-	openHGStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
-	newBiliService       func(bili.Config) bili.Service // test hook for lazy Bilibili service creation
-	openBiliStream       func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
-	newYTService         func(yt.Config) yt.Service // test hook for lazy YouTube service creation
-	openYTStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
-	prepareYTSABR        func(ctx context.Context, svc yt.Service, ws *yt.WatchSession) (string, []byte, error)
-	newRRService         func(rr.Config) rr.Service // test hook for lazy Renren Video service creation
-	openRRStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
-	openExternalURL      func(rawURL string) error // test hook for external browser launches
-	newTVService         func(tvbox.Config) tvbox.Service
-	openTVStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native, vod bool) (players, error)
-	launchExternalPlayer func(p tvbox.ExternalPlayer, url, title string, headers map[string]string) error // defaults to tvbox.LaunchExternalPlayer
+	tt                            *tiktok.Client
+	ttWeb                         ttWeb
+	proxyURL                      string
+	proxyDraft                    string
+	ttRegion                      string
+	ttFeed                        *page
+	ttFollow                      *page
+	ttFollows                     []dy.User // the TikTok accounts followed, atop its 关注
+	ttFollowMsg                   string    // why they did not load
+	ttLive                        *page
+	dySnap                        *platformSnapshot
+	ttSnap                        *platformSnapshot
+	subtitlesOff                  bool
+	subTranslateOff               bool
+	subtitleLang                  string
+	subtitleOpen                  bool
+	fetchSubtitle                 func(string) ([]tiktok.SubtitleCue, error)
+	translateCues                 func([]tiktok.SubtitleCue, string) ([]tiktok.SubtitleCue, error)
+	translateText                 func(string, string) (string, error)
+	hgDirect                      bool
+	hgSignerURL                   string
+	hgSignerToken                 string
+	hgLikedDraft, hgDislikedDraft string
+	hgLikedBox, hgDislikedBox     ui.Handle
+	hgClearLearningArmed          bool
+	hgSignerURLBox                ui.Handle
+	hgSignerTokenBox              ui.Handle
+	hgSignerURLFocused            bool
+	hgSignerTokenFocused          bool
+	settingsWasOpen               bool // as of the last frame, so the dialog knows it opened or closed
+	hgResetBusy                   bool
+	hevc                          hevcFix                                        // the one-click HEVC Video Extension install, Windows only
+	installHEVCExt                func(context.Context, func(int)) (bool, error) // test hook; nil means media.InstallHEVC
+	douyinStarted                 bool
+	newHGService                  func(hg.Config) (hg.Service, error) // test hook for lazy Hongguo service creation
+	newHGAccount                  func(hg.Service) hgAccountAPI       // test hook for the Hongguo account service
+	openHGStream                  func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
+	newBiliService                func(bili.Config) bili.Service // test hook for lazy Bilibili service creation
+	openBiliStream                func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
+	newYTService                  func(yt.Config) yt.Service // test hook for lazy YouTube service creation
+	openYTStream                  func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
+	prepareYTSABR                 func(ctx context.Context, svc yt.Service, ws *yt.WatchSession) (string, []byte, error)
+	openExternalURL               func(rawURL string) error // test hook for external browser launches
 
 	web       web  // the app's Douyin page, which logs in and writes (web.go)
 	signedIn  bool // WebKit holds a login
@@ -925,8 +920,6 @@ func (a *app) setVolume(v float64, muted bool) {
 	a.hgApplyVolume(g, muted)
 	a.biliApplyVolume(g, muted)
 	a.ytApplyVolume(g, muted)
-	a.rrApplyVolume(g, muted)
-	a.tvApplyVolume(g, muted)
 }
 
 // setLoudnessNorm turns 音量均衡 on or off for every stream, open or not.
@@ -1115,8 +1108,6 @@ func (a *app) applyRate() {
 	a.hgApplySpeed(r)
 	a.biliApplySpeed(r)
 	a.ytApplySpeed(r)
-	a.rrApplySpeed(r)
-	a.tvApplySpeed(r)
 }
 
 func (s *slot) pruneDanmaku(at, flightDur time.Duration) {
@@ -1697,9 +1688,21 @@ func (a *app) escape() {
 				return
 			}
 		}
-		if a.hg != nil && a.hg.root == hgRootOrbit && len(a.hg.stack) == 0 && a.hg.orbit.hotOpen {
-			a.hg.orbit.hotOpen = false
-			return
+		if h := a.hg; h != nil {
+			if h.forYouOpen {
+				h.forYouOpen = false
+				return
+			}
+			if a.hgSearchAvailable() && (h.findSearch != nil || h.findQuery != "") {
+				a.hgClearSearch()
+				return
+			}
+			if f := a.hgActiveFeed(); f != nil && h.top() == f.page {
+				if h.player.drawerOpen {
+					h.player.drawerOpen = false
+				}
+				return // this player is the recommendation root, not a child page
+			}
 		}
 		a.hgPop()
 		return
@@ -1763,31 +1766,6 @@ func (a *app) escape() {
 			}
 		}
 		a.ytPop()
-		return
-	}
-	if a.mode == modeRenren {
-		if a.rr != nil {
-			if a.rr.loginOpen {
-				a.rrCloseLogin()
-				return
-			}
-			if a.rr.accountOpen {
-				a.rr.accountOpen = false
-				return
-			}
-		}
-		if a.theater || a.fullScreen() {
-			a.setFullScreen(false)
-			return
-		}
-		if a.rrPlayerEscape() {
-			return
-		}
-		a.rrPop()
-		return
-	}
-	if a.mode == modeTVBox {
-		a.tvEscape()
 		return
 	}
 	if a.dmSettingsOpen {
@@ -2794,12 +2772,7 @@ func (a *app) syncAwake() {
 	case a.ytPlaying() && a.yt.player != nil:
 		vp := a.yt.player.pl.vp
 		on, display = vp != nil && vp.Playing(), true
-	case a.rrPlaying() && a.rr.player != nil:
-		vp := a.rr.player.pl.vp
-		on, display = vp != nil && vp.Playing(), true
-	case (a.tvPlaying() || a.tvLivePlaying()) && a.tv.player != nil:
-		vp := a.tv.player.pl.vp
-		on, display = vp != nil && vp.Playing(), true
+
 	}
 	if on == (a.awake != nil) && (!on || display == a.awakeDisplay) {
 		return
@@ -3257,6 +3230,10 @@ func Run() error {
 		}
 	})
 	mygo.App.WhenReady(func() {
+		// Resolve a launch notification before the first recommendation frame.
+		if launchNotice != "" {
+			a.hgOpenReleaseNotice(launchNotice)
+		}
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     a.windowTitle(),
 			Hidden:    os.Getenv("DY_LIVE_WRITE") != "",
@@ -3272,14 +3249,13 @@ func Run() error {
 			BackgroundColor:      onOff(a.orbit.theme == "dark" || a.orbit.theme == "" && mygo.Theme.IsDark(), darkPal.bgHex, lightPal.bgHex),
 			Content:              ui.View(a.view),
 		})
+		a.applyThemeSource()
 		stopReleases := a.hgWatchReleases()
 		a.win.OnClosed(func() {
 			stopReleases()
 			a.hgClose()
 			a.biliClose()
 			a.ytClose()
-			a.rrClose()
-			a.tvClose()
 			a.keepWatched()
 			if a.hub != nil {
 				_ = a.hub.Flush()
@@ -3305,6 +3281,7 @@ func Run() error {
 		})
 		a.win.OnLeaveFullScreen(func() {
 			a.syncAlwaysOnTop()
+			a.syncWindowButtonsTheme()
 		})
 		switch a.mode {
 		case modeHongguo:
@@ -3317,26 +3294,17 @@ func Run() error {
 			a.ensureYT()
 			a.ytEnsureActiveLoaded()
 			a.ytPrewarm()
-		case modeRenren:
-			a.ensureRR()
-			a.rrEnsureActiveLoaded()
-		case modeTVBox:
-			a.ensureTV()
-			a.tvEnsureActiveLoaded()
 		case modeTikTok: // from Douyin's state, which it puts aside
 			a.mode = modeDouyin
 			a.switchMode(modeTikTok)
 		default:
 			a.startDouyinServices()
 		}
-		if launchNotice != "" {
-			a.hgOpenReleaseNotice(launchNotice)
-		}
 		if f := settingsFile(); f != "" {
 			stalls := filepath.Join(filepath.Dir(f), "main-thread-stall.txt")
 			go watchMainThread(context.Background(), func(fn func()) { go mygo.RunOnMain(fn) }, stalls, mainStallAfter)
 		}
-		mygo.Theme.OnUpdated(func() { a.post(func() {}) })
+		mygo.Theme.OnUpdated(func() { a.post(a.syncWindowButtonsTheme) })
 		if dir := os.Getenv("DY_SHOT"); dir != "" {
 			go a.selfCheck(dir)
 		}

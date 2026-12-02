@@ -77,7 +77,7 @@ var windowKeys = []playerKey{
 
 // seekKeys are the keys the view and playerKeys take themselves, listed.
 var seekKeys = []playerKey{
-	{name: "↑ / ↓  或  W / S", what: "上一个/下一个（红果：上一集/下一集）"},
+	{name: "↑ / ↓  或  W / S", what: "上一个/下一个（红果推荐：上一部/下一部；普通播放：切集）"},
 	{name: "空格", what: "播放/暂停"},
 	{name: "←  或  A", what: "后退 5 秒，按住连续后退"},
 	{name: "→  或  D", what: "前进 5 秒，按住 2 倍速播放"},
@@ -89,7 +89,7 @@ var (
 	pinKeyName        = onOff(runtime.GOOS == "darwin", "⌘⇧T", "Ctrl + Shift + T")
 	seeThroughKeyName = onOff(runtime.GOOS == "darwin", "⌘⇧[ / ⌘⇧]", "Ctrl + Shift + [ / ]")
 	appKeys           = []playerKey{
-		{name: onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5 / ⌘6", "Ctrl + 1 / 2 / 3 / 4 / 5 / 6"), what: "切换抖音 / 红果短剧 / TikTok / 哔哩哔哩 / YouTube / 人人视频"},
+		{name: onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5", "Ctrl + 1 / 2 / 3 / 4 / 5"), what: "切换抖音 / 红果短剧 / TikTok / 哔哩哔哩 / YouTube"},
 		{name: pinKeyName, what: "窗口置顶"},
 		{name: seeThroughKeyName, what: "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 	}
@@ -168,14 +168,7 @@ func (a *app) seekBy() func(d time.Duration) {
 		if a.ytPlaying() && a.yt.player != nil {
 			return func(d time.Duration) { a.ytSeekRelative(d) }
 		}
-	case modeRenren:
-		if a.rrPlaying() && a.rr.player != nil {
-			return func(d time.Duration) { a.rrSeekRelative(d) }
-		}
-	case modeTVBox:
-		if a.tvPlaying() && a.tv.player != nil {
-			return func(d time.Duration) { a.tvSeekRelative(d) }
-		}
+
 	}
 	return nil
 }
@@ -203,10 +196,6 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 	case a.hgPlaying() && a.hg.player != nil:
 		keys = hgKeys
 	case a.ytPlaying() && a.yt.player != nil:
-		keys = nil
-	case a.rrPlaying() && a.rr.player != nil:
-		keys = nil
-	case (a.tvPlaying() || a.tvLivePlaying()) && a.tv.player != nil:
 		keys = nil
 	case a.biliPlaying() || a.biliLivePlaying(): // its seek keys are view's
 		keys = nil
@@ -270,4 +259,5 @@ func (a *app) toggleTheater() {
 		a.win.SetFullScreen(false)
 	}
 	a.theater = !a.theater || a.fullScreen()
+	a.syncWindowButtonsTheme()
 }

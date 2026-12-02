@@ -12,9 +12,9 @@
       }
     } catch (_) {}
   </script>
-  <title>MyDouyin — 抖音、红果短剧、TikTok、B站、YouTube、人人视频 &amp; TVBox 七合一原生桌面客户端（macOS / Windows）</title>
-  <meta name="description" content="MyDouyin 是开源原生七合一视频桌面客户端，支持 macOS（Apple Silicon / Intel）与 Windows 10/11。在一个轻量窗口内集成抖音（MyDouyin）、红果短剧（MyHongguo）、TikTok（MyTikTok）、哔哩哔哩（MyBili）、YouTube（MyYouTube）、人人视频（MyRenren）与 TVBox 影视（MyTV），无需 Electron、安卓模拟器、FFmpeg 或 yt-dlp，国内平台直连、海外平台走代理。">
-  <meta name="keywords" content="MyDouyin,MyHongguo,MyTikTok,MyBili,MyYouTube,MyRenren,MyTV,抖音电脑版,红果短剧电脑版,不用安卓模拟器看红果短剧,TikTok桌面客户端,B站电脑客户端,YouTube桌面客户端,人人视频电脑版,人人视频桌面客户端,TVBox电脑版,TVBox桌面客户端,alist-tvbox,双语字幕,Mac抖音客户端,原生视频桌面端">
+  <title>MyDouyin — 抖音、红果短剧、TikTok、B站、YouTube 五合一原生桌面客户端（macOS / Windows）</title>
+  <meta name="description" content="MyDouyin 是开源原生五合一视频桌面客户端，支持 macOS（Apple Silicon / Intel）与 Windows 10/11。在一个轻量窗口内集成抖音（MyDouyin）、红果短剧（MyHongguo）、TikTok（MyTikTok）、哔哩哔哩（MyBili）、YouTube（MyYouTube），无需 Electron、安卓模拟器、FFmpeg 或 yt-dlp，国内平台直连、海外平台走代理。">
+  <meta name="keywords" content="MyDouyin,MyHongguo,MyTikTok,MyBili,MyYouTube,抖音电脑版,红果短剧电脑版,不用安卓模拟器看红果短剧,TikTok桌面客户端,B站电脑客户端,YouTube桌面客户端,双语字幕,Mac抖音客户端,原生视频桌面端">
   <meta name="theme-color" content="#f6f7fb">
   <link rel="canonical" href="https://mydouyin.pages.dev/">
   <link rel="icon" type="image/png" href="douyin-icon.png">
@@ -23,15 +23,15 @@
   <!-- Open Graph -->
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="MyDouyin">
-  <meta property="og:title" content="MyDouyin — 抖音、红果短剧、TikTok、B站、YouTube、人人视频 &amp; TVBox 七合一原生桌面客户端">
-  <meta property="og:description" content="一个轻量原生桌面窗口搞定六大视频平台和 TVBox 订阅：抖音、红果短剧、TikTok、B站、YouTube、人人视频与 MyTV。无需 Electron、安卓模拟器、FFmpeg 或 yt-dlp，支持 macOS（Apple Silicon 与 Intel）与 Windows 10/11。">
+  <meta property="og:title" content="MyDouyin — 抖音、红果短剧、TikTok、B站、YouTube 五合一原生桌面客户端">
+  <meta property="og:description" content="一个轻量原生桌面窗口搞定五大视频平台：抖音、红果短剧、TikTok、B站、YouTube。无需 Electron、安卓模拟器、FFmpeg 或 yt-dlp，支持 macOS（Apple Silicon 与 Intel）与 Windows 10/11。">
   <meta property="og:url" content="https://mydouyin.pages.dev/">
   <meta property="og:image" content="https://mydouyin.pages.dev/screenshots/hero.webp">
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="MyDouyin — 7-in-1 Native Video Desktop Client for macOS &amp; Windows">
-  <meta name="twitter:description" content="Free open-source native desktop app combining Douyin, Hongguo Short Dramas, TikTok, bilibili, YouTube, Renren Video, and TVBox subscriptions without Electron, Android emulators, FFmpeg, or yt-dlp.">
+  <meta name="twitter:title" content="MyDouyin — 5-in-1 Native Video Desktop Client for macOS &amp; Windows">
+  <meta name="twitter:description" content="Free open-source native desktop app combining Douyin, Hongguo Short Dramas, TikTok, bilibili, and YouTube without Electron, Android emulators, FFmpeg, or yt-dlp.">
   <meta name="twitter:image" content="https://mydouyin.pages.dev/screenshots/hero.webp">
 
   <!-- Structured Data: SoftwareApplication + HowTo + FAQPage -->
@@ -42,7 +42,7 @@
       {
         "@type": "SoftwareApplication",
         "name": "MyDouyin",
-        "alternateName": ["MyDouyin", "MyHongguo", "MyTikTok", "MyBili", "MyYouTube", "MyRenren", "MyTV", "TVBox 电脑版", "红果短剧电脑版", "抖音桌面客户端", "B站桌面客户端", "YouTube 桌面客户端", "人人视频电脑版"],
+        "alternateName": ["MyDouyin", "MyHongguo", "MyTikTok", "MyBili", "MyYouTube", "红果短剧电脑版", "抖音桌面客户端", "B站桌面客户端", "YouTube 桌面客户端"],
         "applicationCategory": "MultimediaApplication",
         "operatingSystem": "macOS 13+ (Apple Silicon, Intel), Windows 10, Windows 11 (x64)",
         "softwareVersion": "0.2.57",
@@ -56,13 +56,11 @@
         "downloadUrl": "https://github.com/margbug01/MyDouyin/releases/latest",
         "codeRepository": "https://github.com/margbug01/MyDouyin",
         "featureList": [
-          "单窗口七模式集成：MyDouyin（抖音）、MyHongguo（红果短剧）、MyTikTok（TikTok）、MyBili（哔哩哔哩）、MyYouTube（YouTube）、MyRenren（人人视频）、MyTV（TVBox 影视），⌘1–⌘7 一键秒切",
+          "单窗口五模式集成：MyDouyin（抖音）、MyHongguo（红果短剧）、MyTikTok（TikTok）、MyBili（哔哩哔哩）、MyYouTube（YouTube），⌘1–⌘5 一键秒切",
           "红果短剧电脑版免登录看免费真人短剧、漫剧与 AI 剧，无需安卓模拟器，Windows 缺 HEVC 解码器时一键安装微软免费扩展",
           "TikTok WebVTT 多语言字幕自动译中、YouTube 纯 Go SABR 硬件播放与中英双语字幕（无需 Node/Deno/yt-dlp/FFmpeg）",
           "B站 DASH 转 HLS 原生硬解、6 分钟分段长视频弹幕、番剧、直播与评论区链内直达",
-          "人人视频纯 Go 直连追美剧韩剧日剧电影与动漫，阿里云 CDN 优先自动容灾、多季选集、全部/精选弹幕与零复制登录",
-          "TVBox 影视（MyTV）导入 T4 / CMS 订阅与 alist-tvbox，直连 OpenList / WebDAV 网盘，支持 M3U 直播、DLNA 投屏与外部播放器",
-          "国内四端（抖音/红果/B站/人人视频）直连，TikTok、YouTube 与 MyTV 共用海外代理，MyTV 视频流先直连",
+          "国内三端（抖音/红果/B站）直连，TikTok 和 YouTube 共用海外代理",
           "本地零遥测隐私保护、跨平台全局历史与全来源搜索、各模式账号会话独立持久化与签名增量热更新"
         ],
         "screenshot": [
@@ -72,12 +70,12 @@
           "https://mydouyin.pages.dev/screenshots/hongguo-detail.webp",
           "https://mydouyin.pages.dev/screenshots/hongguo-player.webp"
         ],
-        "description": "MyDouyin 是支持 macOS（Apple Silicon / Intel）与 Windows 10/11（x64）的开源原生七合一视频桌面客户端，单窗口集成抖音、红果短剧、TikTok、哔哩哔哩、YouTube、人人视频与 TVBox 影视，原生硬件解码，无需 Electron、安卓模拟器、FFmpeg 或 yt-dlp。"
+        "description": "MyDouyin 是支持 macOS（Apple Silicon / Intel）与 Windows 10/11（x64）的开源原生五合一视频桌面客户端，单窗口集成抖音、红果短剧、TikTok、哔哩哔哩、YouTube，原生硬件解码，无需 Electron、安卓模拟器、FFmpeg 或 yt-dlp。"
       },
       {
         "@type": "HowTo",
-        "name": "如何在 macOS 和 Windows 上安装并使用 MyDouyin 七模式客户端",
-        "description": "无需安卓模拟器或外部插件，3 步安装并畅看抖音、红果短剧、TikTok、B站、YouTube、人人视频与自己添加的 TVBox 片源。",
+        "name": "如何在 macOS 和 Windows 上安装并使用 MyDouyin 五模式客户端",
+        "description": "无需安卓模拟器或外部插件，3 步安装并畅看抖音、红果短剧、TikTok、B站、YouTube。",
         "step": [
           {
             "@type": "HowToStep",
@@ -87,12 +85,12 @@
           {
             "@type": "HowToStep",
             "name": "开箱即看免登录公开内容",
-            "text": "启动即可免登录浏览红果全部免费短剧与漫剧，以及抖音、B站、YouTube 和人人视频公开视频内容；如需海外访问，TikTok 与 YouTube 会自动识别系统代理。"
+            "text": "启动即可免登录浏览红果全部免费短剧与漫剧，以及抖音、B站和 YouTube 公开视频内容；如需海外访问，TikTok 与 YouTube 会自动识别系统代理。"
           },
           {
             "@type": "HowToStep",
-            "name": "快捷键一键切换七种模式",
-            "text": "点击左上角品牌胶囊，或按 Cmd+1 至 Cmd+7（Windows 为 Ctrl+1 至 Ctrl+7）在 MyDouyin、MyHongguo、MyTikTok、MyBili、MyYouTube、MyRenren 与 MyTV 之间切换。"
+            "name": "快捷键一键切换五种模式",
+            "text": "点击左上角品牌胶囊，或按 Cmd+1 至 Cmd+5（Windows 为 Ctrl+1 至 Ctrl+5）在 MyDouyin、MyHongguo、MyTikTok、MyBili、MyYouTube 之间切换。"
           }
         ]
       },
@@ -104,15 +102,15 @@
             "name": "红果短剧有电脑版吗？如何在 Mac 和 Windows 上不用安卓模拟器看红果短剧？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "有。MyDouyin 内置完整的 MyHongguo 红果短剧模式，原生运行在 macOS（Apple Silicon / Intel）和 Windows 10/11 电脑上，不需要安卓模拟器或手机投屏。打开软件后点击左上角品牌胶囊或按 Cmd+2 / Ctrl+2，即可免费观看真人短剧、漫剧与 AI 剧，支持榜单、分类、搜索、全集选集、剧评、实时弹幕与本地断点续播。"
+              "text": "有。MyDouyin 内置完整的 MyHongguo 红果短剧模式，原生运行在 macOS（Apple Silicon / Intel）和 Windows 10/11 电脑上，不需要安卓模拟器或手机投屏。打开软件后点击左上角品牌胶囊或按 Cmd+2 / Ctrl+2，即可免费观看真人短剧、漫剧与 AI 剧，在「推荐」刷剧、在「找剧」搜索与筛选，并查看排行榜、新剧与追剧；支持全集选集、剧评、实时弹幕与本地断点续播。"
             }
           },
           {
             "@type": "Question",
-            "name": "一个客户端怎么同时用抖音、红果短剧、TikTok、B站、YouTube、人人视频和 TVBox？",
+            "name": "一个客户端怎么同时用抖音、红果短剧、TikTok、B站、YouTube？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "点击窗口左上角品牌切换胶囊，或直接按 Cmd+1 至 Cmd+7（Windows 为 Ctrl+1 至 Ctrl+7）即可在 MyDouyin、MyHongguo、MyTikTok、MyBili、MyYouTube、MyRenren 与 MyTV 之间切换。未进入的模式按懒加载机制零后台请求，切出时自动释放播放器并保存进度。"
+              "text": "点击窗口左上角品牌切换胶囊，或直接按 Cmd+1 至 Cmd+5（Windows 为 Ctrl+1 至 Ctrl+5）即可在 MyDouyin、MyHongguo、MyTikTok、MyBili、MyYouTube 之间切换。未进入的模式按懒加载机制零后台请求，切出时自动释放播放器并保存进度。"
             }
           },
           {
@@ -120,15 +118,15 @@
             "name": "不登录账号可以直接使用哪些模式？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "MyHongguo 红果短剧默认免登录匿名使用，追剧收藏与进度保存在本机，也可以扫码登录红果账号，跨设备同步追剧与续播进度；MyTV 没有账号体系，只需添加片源；MyDouyin、MyBili、MyYouTube 与 MyRenren 也支持免登录浏览公开推荐、分区、搜索、作者/频道主页并播放公开剧集或视频。仅在同步个人推荐、订阅动态、评论互动、点赞收藏、B站 AI 字幕或人人视频高清画质与云端历史收藏时需要分别登录。"
+              "text": "MyHongguo 红果短剧默认免登录匿名使用，追剧收藏与进度保存在本机，也可以扫码登录红果账号，跨设备同步追剧与续播进度；MyDouyin、MyBili、MyYouTube 也支持免登录浏览公开推荐、分区、搜索、作者/频道主页并播放公开剧集或视频。仅在同步个人推荐、订阅动态、评论互动、点赞收藏、B站 AI 字幕时需要分别登录。"
             }
           },
           {
             "@type": "Question",
-            "name": "MyTikTok 和 MyYouTube 如何配置海外代理？会影响抖音、红果、B站或人人视频吗？",
+            "name": "MyTikTok 和 MyYouTube 如何配置海外代理？会影响抖音、红果或 B站吗？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "不会影响。MyTikTok（Cmd+3）和 MyYouTube（Cmd+5）共用海外网络代理设置，留空时自动识别系统代理（5 秒内跟进系统代理开关），也可手动填写 http:// 或 socks5:// 代理。该代理只给 TikTok、YouTube 与 MyTV 使用（MyTV 的视频流先直连、失败才走代理），抖音、红果短剧、B站与人人视频继续直连访问。"
+              "text": "不会影响。MyTikTok（Cmd+3）和 MyYouTube（Cmd+5）共用海外网络代理设置，留空时自动识别系统代理（5 秒内跟进系统代理开关），也可手动填写 http:// 或 socks5:// 代理。该代理只给 TikTok 和 YouTube 使用，抖音、红果短剧和 B站继续直连访问。"
             }
           },
           {
@@ -157,18 +155,10 @@
           },
           {
             "@type": "Question",
-            "name": "使用 MyDouyin 安全吗？七种模式的登录凭证和追剧记录存在哪里？",
+            "name": "使用 MyDouyin 安全吗？五种模式的登录凭证和追剧记录存在哪里？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "项目代码完全开源，零遥测、不收集任何使用统计。各模式登录凭证（含 bilibili-session.json、youtube-session.json 与 0600 权限的 renren-session.json）、跨平台全局历史（hub.json）、追剧列表与播放进度只保存在本机系统配置目录中，MyTV 的片源、收藏与观看记录存于 Douyin/tvbox 目录。覆盖安装和应用内升级都会完整保留数据。"
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "MyTV 自带片源吗？alist-tvbox 的 PG 订阅能用吗？",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "MyTV 不自带任何片源，进入后在「片源管理」里添加 TVBox 订阅、OpenList / WebDAV 网盘或 M3U / TXT 直播源即可使用。推荐填 alist-tvbox 后台「系统配置 → T4 接口」里的 /t4/{token} 地址，不用装引擎，阿里、夸克、115 网盘和插件源都能播放；PG 订阅（/sub/pg）在设置里一键安装安卓源引擎后也能用。"
+              "text": "项目代码完全开源，零遥测、不收集任何使用统计。各模式登录凭证（含 bilibili-session.json 与 youtube-session.json）、跨平台全局历史（hub.json）、追剧列表与播放进度只保存在本机系统配置目录中。覆盖安装和应用内升级都会完整保留数据。"
             }
           }
         ]
@@ -210,7 +200,7 @@
     :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
     :root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
 
-    /* Seven Mode Signature Accents */
+    /* Five Mode Signature Accents */
     html[data-mode="hongguo"] {
       --accent: #ff453a;
       --accent-2: #7c5cff;
@@ -242,22 +232,6 @@
       --accent-2-soft: rgba(255, 107, 74, 0.13);
       --glow-1: rgba(255, 0, 51, 0.14);
       --glow-2: rgba(255, 107, 74, 0.15);
-    }
-    html[data-mode="renren"] {
-      --accent: #0a84ff;
-      --accent-2: #38bdf8;
-      --accent-soft: rgba(10, 132, 255, 0.12);
-      --accent-2-soft: rgba(56, 189, 248, 0.14);
-      --glow-1: rgba(10, 132, 255, 0.16);
-      --glow-2: rgba(56, 189, 248, 0.16);
-    }
-    html[data-mode="tv"] {
-      --accent: #7c5cff;
-      --accent-2: #c084fc;
-      --accent-soft: rgba(124, 92, 255, 0.12);
-      --accent-2-soft: rgba(192, 132, 252, 0.14);
-      --glow-1: rgba(124, 92, 255, 0.17);
-      --glow-2: rgba(192, 132, 252, 0.16);
     }
 
     * { box-sizing: border-box; }
@@ -1481,7 +1455,7 @@
 <body>
   <div class="ambient" aria-hidden="true"></div>
 
-  <!-- Floating Seven-Mode Glass Header -->
+  <!-- Floating Five-Mode Glass Header -->
   <div class="topbar-wrap">
     <header class="topbar" role="banner">
       <div class="brand-switcher" role="group" aria-label="切换模式配色与功能展示">
@@ -1505,19 +1479,11 @@
           <img src="youtube-icon.png" width="22" height="22" alt="">
           <span class="brand-label">MyYouTube</span>
         </button>
-        <button type="button" class="brand-btn" data-switch="renren" aria-pressed="false" aria-label="MyRenren 人人视频模式" title="MyRenren (⌘6)">
-          <img src="renren-icon.png" width="22" height="22" alt="">
-          <span class="brand-label">MyRenren</span>
-        </button>
-        <button type="button" class="brand-btn" data-switch="tv" aria-pressed="false" aria-label="MyTV 影视模式" title="MyTV (⌘7)">
-          <img src="tvbox-icon.png" width="22" height="22" alt="">
-          <span class="brand-label">MyTV</span>
-        </button>
       </div>
 
       <nav class="nav-links" aria-label="主导航">
         <a href="#what-is" data-i18n="navWhat">产品简介</a>
-        <a href="#modes" data-i18n="navModes">七大模式</a>
+        <a href="#modes" data-i18n="navModes">五大模式</a>
         <a href="#compare" data-i18n="navCompare">对比方案</a>
         <a href="#install" data-i18n="navInstall">免费下载</a>
         <a href="#faq">FAQ</a>
@@ -1544,13 +1510,13 @@
         <a class="release-pill" id="releasePill" href="https://github.com/margbug01/MyDouyin/releases/latest" target="_blank" rel="noopener">
           <span class="pulse-dot"></span>
           <span class="release-tag" id="releaseTag">v0.2.57</span>
-          <span data-i18n="releaseDesc">开源免费 · 七合一原生桌面端 · macOS（Apple Silicon / Intel）&amp; Windows 10/11</span>
+          <span data-i18n="releaseDesc">开源免费 · 五合一原生桌面端 · macOS（Apple Silicon / Intel）&amp; Windows 10/11</span>
           <span aria-hidden="true">↗</span>
         </a>
 
-        <!-- Seven Porcelain Family Icons -->
+        <!-- Five Porcelain Family Icons -->
         <div>
-          <div class="family-strip" role="group" aria-label="七种内置模式图标">
+          <div class="family-strip" role="group" aria-label="五种内置模式图标">
             <button type="button" class="family-icon-btn" data-family="douyin" aria-pressed="true">
               <img src="douyin-icon.png" width="44" height="44" alt="MyDouyin">
               <span>MyDouyin</span>
@@ -1571,23 +1537,15 @@
               <img src="youtube-icon.png" width="44" height="44" alt="MyYouTube">
               <span>MyYouTube</span>
             </button>
-            <button type="button" class="family-icon-btn" data-family="renren" aria-pressed="false">
-              <img src="renren-icon.png" width="44" height="44" alt="MyRenren">
-              <span>MyRenren</span>
-            </button>
-            <button type="button" class="family-icon-btn" data-family="tv" aria-pressed="false">
-              <img src="tvbox-icon.png" width="44" height="44" alt="MyTV">
-              <span>MyTV</span>
-            </button>
           </div>
         </div>
 
         <h1 id="heroTitle" data-i18n-html="heroTitle">
-          <span class="accent-word">抖音 · 红果 · TikTok · B站 · YouTube · 人人视频 · TVBox</span><br>一个原生桌面客户端搞定。
+          <span class="accent-word">抖音 · 红果 · TikTok · B站 · YouTube</span><br>一个原生桌面客户端搞定。
         </h1>
 
         <p class="hero-sub" data-i18n="heroSub">
-          MyDouyin 是基于 Go 与 MyGo 构建的开源原生七合一视频桌面端，支持 macOS（Apple Silicon / Intel）与 Windows 10/11。无需 Electron、安卓模拟器、FFmpeg、Node 或 yt-dlp，单窗硬解畅看六大平台，以及你自己添加的 TVBox 订阅、网盘与直播源；国内平台直连，海外平台走代理。
+          MyDouyin 是基于 Go 与 MyGo 构建的开源原生五合一视频桌面端，支持 macOS（Apple Silicon / Intel）与 Windows 10/11。无需 Electron、安卓模拟器、FFmpeg、Node 或 yt-dlp，单窗硬解畅看五大平台；国内平台直连，海外平台走代理。
         </p>
 
         <div class="hero-ctas">
@@ -1601,16 +1559,16 @@
         </div>
 
         <div class="hero-badges">
-          <span><i class="dot"></i><em style="font-style:normal" data-i18n="badge1">⌘1–⌘7 七模式秒切 · 未进入零后台请求</em></span>
+          <span><i class="dot"></i><em style="font-style:normal" data-i18n="badge1">⌘1–⌘5 五模式秒切 · 未进入零后台请求</em></span>
           <span><i class="dot"></i><em style="font-style:normal" data-i18n="badge2">无需安卓模拟器、FFmpeg、yt-dlp 或商店扩展</em></span>
-          <span><i class="dot"></i><em style="font-style:normal" data-i18n="badge3">国内四端直连 · TikTok / YouTube / MyTV 共用海外代理</em></span>
+          <span><i class="dot"></i><em style="font-style:normal" data-i18n="badge3">国内三端直连 · TikTok / YouTube 共用海外代理</em></span>
         </div>
 
         <!-- Interactive Real-Capture Stage -->
         <div class="stage-shell" id="stage">
           <div class="stage-tabs" role="tablist" aria-label="界面实拍预览">
             <button type="button" class="stage-tab" data-stage="split" role="tab" aria-selected="true">
-              <span class="tab-dot"></span><span data-i18n="tabSplit">抖音 / 红果切幕对比</span>
+              <span class="tab-dot"></span><span data-i18n="tabSplit">抖音 / 红果旧版实拍</span>
             </button>
             <button type="button" class="stage-tab" data-stage="player" role="tab" aria-selected="false">
               <span class="tab-dot"></span><span data-i18n="tabPlayer">抖音原生播放与弹幕</span>
@@ -1627,7 +1585,7 @@
             <div class="stage-panel active" data-panel="split">
               <div class="split-wrap" id="splitWrap" style="--split: 50%;">
                 <div class="split-base">
-                  <img src="screenshots/hongguo-orbit.webp" alt="MyHongguo 红果短剧电脑版双星引力场首页，左侧真人短剧、右侧漫剧与居中搜索栏">
+                  <img src="screenshots/hongguo-orbit.webp" alt="旧版 MyHongguo 双星引力场实拍">
                 </div>
                 <div class="split-overlay">
                   <img src="screenshots/hero.webp" alt="MyDouyin 抖音电脑版引力场首页，浅色与深色双主题及左侧悬浮导航栏">
@@ -1636,12 +1594,12 @@
                 <div class="split-handle" aria-hidden="true">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5"/><path d="M16 7l5 5-5 5"/></svg>
                 </div>
-                <div class="split-hint" data-i18n="splitHint">↔ 左右拖动切幕，体验同一窗口里的原生双主题与模式切换</div>
+                <div class="split-hint" data-i18n="splitHint">↔ 左右拖动，比较抖音和旧版红果实拍</div>
                 <div class="split-tag left">
                   <img src="douyin-icon.png" alt=""><span>MyDouyin · <em style="font-style:normal" data-i18n="orbitLabel">抖音引力场</em></span>
                 </div>
                 <div class="split-tag right">
-                  <img src="hongguo-icon.png" alt=""><span>MyHongguo · <em style="font-style:normal" data-i18n="dualOrbitLabel">红果双星引力场</em></span>
+                  <img src="hongguo-icon.png" alt=""><span>MyHongguo · <em style="font-style:normal" data-i18n="dualOrbitLabel">红果旧版界面</em></span>
                 </div>
               </div>
             </div>
@@ -1649,10 +1607,10 @@
             <div class="stage-panel" data-panel="player">
               <img src="screenshots/player.webp" alt="MyDouyin 抖音电脑版视频播放界面，支持高清画质、实时弹幕、点赞评论与收藏">
               <div class="danmaku-layer on" id="danmakuLayer" aria-hidden="true">
-                <span class="dm-item" data-i18n="dm1" style="top: 6%; --dur: 9.5s; --delay: -1s;">一个窗口搞定抖音、红果、TikTok、B站、YouTube、人人视频和 TVBox！</span>
+                <span class="dm-item" data-i18n="dm1" style="top: 6%; --dur: 9.5s; --delay: -1s;">一个窗口搞定抖音、红果、TikTok、B站、YouTube！</span>
                 <span class="dm-item" data-i18n="dm2" style="top: 34%; --dur: 11.2s; --delay: -4.5s;">不用装安卓模拟器，直接按 ⌘2 就能追红果短剧全集</span>
-                <span class="dm-item" data-i18n="dm3" style="top: 62%; --dur: 8.8s; --delay: -2.2s;">⌘4 看 B 站弹幕，⌘5 看 YouTube 双语字幕，⌘6 追人人美剧韩剧，⌘7 看 TVBox 订阅</span>
-                <span class="dm-item" data-i18n="dm4" style="top: 86%; --dur: 10.6s; --delay: -6.8s;">原生硬解约 65 MB 内存，国内四端直连、海外代理互不打架</span>
+                <span class="dm-item" data-i18n="dm3" style="top: 62%; --dur: 8.8s; --delay: -2.2s;">⌘4 看 B 站弹幕，⌘5 看 YouTube 双语字幕</span>
+                <span class="dm-item" data-i18n="dm4" style="top: 86%; --dur: 10.6s; --delay: -6.8s;">原生硬解约 65 MB 内存，国内三端直连、海外代理互不打架</span>
               </div>
               <div class="stage-hud">
                 <div class="hud-chips">
@@ -1687,16 +1645,14 @@
             </div>
           </div>
 
-          <!-- Tactile Keyboard Playground (All 7 Modes!) -->
+          <!-- Tactile Keyboard Playground (All 5 Modes!) -->
           <div class="kbd-dock" aria-label="交互快捷键体验区">
-            <span class="kbd-dock-label" data-i18n="kbdLabel">敲键盘或点击体验七模式切换：</span>
+            <span class="kbd-dock-label" data-i18n="kbdLabel">敲键盘或点击体验五模式切换：</span>
             <button type="button" class="key-item" data-key="1"><span class="keycap">1</span><span data-i18n="kbd1">抖音</span></button>
             <button type="button" class="key-item" data-key="2"><span class="keycap">2</span><span data-i18n="kbd2">红果</span></button>
             <button type="button" class="key-item" data-key="3"><span class="keycap">3</span><span>TikTok</span></button>
             <button type="button" class="key-item" data-key="4"><span class="keycap">4</span><span data-i18n="kbd4">B站</span></button>
             <button type="button" class="key-item" data-key="5"><span class="keycap">5</span><span>YouTube</span></button>
-            <button type="button" class="key-item" data-key="6"><span class="keycap">6</span><span data-i18n="kbd6">人人视频</span></button>
-            <button type="button" class="key-item" data-key="7"><span class="keycap">7</span><span>MyTV</span></button>
             <button type="button" class="key-item" data-key="ArrowLeft"><span class="keycap">←</span><span data-i18n="kbdPrev">上一实拍</span></button>
             <button type="button" class="key-item" data-key="ArrowRight"><span class="keycap">→</span><span data-i18n="kbdNext">下一实拍</span></button>
             <button type="button" class="key-item" data-key="t"><span class="keycap">T</span><span data-i18n="kbdTheme">浅 / 深主题</span></button>
@@ -1710,14 +1666,14 @@
       <div class="container">
         <div class="section-head reveal">
           <span class="eyebrow">ENTITY OVERVIEW</span>
-          <h2 data-i18n="whatTitle">MyDouyin 七模式桌面客户端是什么？</h2>
-          <p data-i18n="whatDesc">MyDouyin 是一款面向 macOS（Apple Silicon / Intel）和 Windows 10/11 的开源原生桌面视频软件，把抖音、红果短剧、TikTok、哔哩哔哩、YouTube、人人视频与 TVBox 影视放进同一个轻量化窗口。界面与播放直接调用系统原生能力，不常驻 Chromium / Electron，也不需要安卓模拟器或外部命令行工具。</p>
+          <h2 data-i18n="whatTitle">MyDouyin 五模式桌面客户端是什么？</h2>
+          <p data-i18n="whatDesc">MyDouyin 是一款面向 macOS（Apple Silicon / Intel）和 Windows 10/11 的开源原生桌面视频软件，把抖音、红果短剧、TikTok、哔哩哔哩、YouTube 放进同一个轻量化窗口。界面与播放直接调用系统原生能力，不常驻 Chromium / Electron，也不需要安卓模拟器或外部命令行工具。</p>
         </div>
 
         <dl class="spec-grid reveal">
           <div class="spec-item">
-            <dt data-i18n="s1k">七模式一体</dt>
-            <dd data-i18n="s1v">MyDouyin（⌘1）、MyHongguo（⌘2）、MyTikTok（⌘3）、MyBili（⌘4）、MyYouTube（⌘5）、MyRenren（⌘6）、MyTV（⌘7），单窗秒切</dd>
+            <dt data-i18n="s1k">五模式一体</dt>
+            <dd data-i18n="s1v">MyDouyin（⌘1）、MyHongguo（⌘2）、MyTikTok（⌘3）、MyBili（⌘4）、MyYouTube（⌘5），单窗秒切</dd>
           </div>
           <div class="spec-item">
             <dt data-i18n="s2k">支持平台</dt>
@@ -1725,15 +1681,15 @@
           </div>
           <div class="spec-item">
             <dt data-i18n="s3k">原生解码与流媒体</dt>
-            <dd data-i18n="s3v">AVFoundation 零写盘 / Media Foundation 硬解，内置红果 CENC、B站 DASH→HLS、YouTube 纯 Go SABR、人人视频 CDN 自动容灾与 MyTV 的 MKV / TS 纯 Go 转封装</dd>
+            <dd data-i18n="s3v">AVFoundation 零写盘 / Media Foundation 硬解，内置红果 CENC、B站 DASH→HLS、YouTube 纯 Go SABR</dd>
           </div>
           <div class="spec-item">
             <dt data-i18n="s4k">国内外代理隔离</dt>
-            <dd data-i18n="s4v">TikTok、YouTube 与 MyTV 共用海外代理（自动跟随系统代理或手动填写），MyTV 视频流先直连；抖音、红果、B站与人人视频保持直连</dd>
+            <dd data-i18n="s4v">TikTok 和 YouTube 共用海外代理（自动跟随系统代理或手动填写）；抖音、红果和 B站保持直连</dd>
           </div>
           <div class="spec-item">
             <dt data-i18n="s5k">登录与免登录</dt>
-            <dd data-i18n="s5v">红果与 MyTV 无需账号；抖音、B站、YouTube 与人人视频免登录可看公开内容；各模式登录会话各自独立存本机</dd>
+            <dd data-i18n="s5v">红果默认免登录；抖音、B站和 YouTube 免登录可看公开内容；各模式登录会话各自独立存本机</dd>
           </div>
           <div class="spec-item">
             <dt data-i18n="s6k">开源免费与隐私</dt>
@@ -1743,17 +1699,17 @@
       </div>
     </section>
 
-    <!-- Unified Seven-Mode Tabbed Hub -->
+    <!-- Unified Five-Mode Tabbed Hub -->
     <section class="block" id="modes" aria-labelledby="modesHeading">
       <div class="container">
         <div class="section-head reveal">
-          <span class="eyebrow">SEVEN NATIVE MODES</span>
-          <h2 id="modesHeading" data-i18n="modesTitle">七大原生模式：共用一套轻快底座，各自深度适配</h2>
-          <p data-i18n="modesSub">七种模式共享极净瓷白 / 纯黑黑洞主题、全局历史与全来源搜索、窗口置顶（⌘⇧T）、窄窗浮层侧栏与系统硬件解码，未切入的模式零后台请求。点击下方标签查看每个模式的完整能力。</p>
+          <span class="eyebrow">FIVE NATIVE MODES</span>
+          <h2 id="modesHeading" data-i18n="modesTitle">五大原生模式：共用一套轻快底座，各自深度适配</h2>
+          <p data-i18n="modesSub">五种模式共享极净瓷白 / 纯黑黑洞主题、全局历史与全来源搜索、窗口置顶（⌘⇧T）、窄窗浮层侧栏与系统硬件解码，未切入的模式零后台请求。点击下方标签查看每个模式的完整能力。</p>
         </div>
 
         <div class="mode-tablist-wrap">
-          <div class="mode-tablist" id="modeTablist" role="tablist" aria-label="七大内置模式详情">
+          <div class="mode-tablist" id="modeTablist" role="tablist" aria-label="五大内置模式详情">
             <button type="button" class="mode-tab" id="tab-douyin" data-mode-tab="douyin" role="tab" aria-selected="true">
               <img src="douyin-icon.png" width="24" height="24" alt="">
               <span>MyDouyin</span>
@@ -1778,16 +1734,6 @@
               <img src="youtube-icon.png" width="24" height="24" alt="">
               <span>MyYouTube</span>
               <span class="tab-kbd">⌘5</span>
-            </button>
-            <button type="button" class="mode-tab" id="tab-renren" data-mode-tab="renren" role="tab" aria-selected="false">
-              <img src="renren-icon.png" width="24" height="24" alt="">
-              <span>MyRenren</span>
-              <span class="tab-kbd">⌘6</span>
-            </button>
-            <button type="button" class="mode-tab" id="tab-tv" data-mode-tab="tv" role="tab" aria-selected="false">
-              <img src="tvbox-icon.png" width="24" height="24" alt="">
-              <span>MyTV</span>
-              <span class="tab-kbd">⌘7</span>
             </button>
           </div>
         </div>
@@ -1865,13 +1811,13 @@
               <div class="pillar-grid">
                 <article class="card">
                   <span class="card-num">01</span>
-                  <h4 data-i18n="hg1t">双星引力场：真人剧与漫剧同屏</h4>
-                  <p data-i18n="hg1d">首页以 3:4 竖版海报呈现左翼真人剧与右翼漫剧，支持「双星 / 真人剧 / 漫剧 / 追剧」四种视图、滚轮无限换批、搜索联想与短剧热搜榜。</p>
+                  <h4 data-i18n="hg1t">推荐播放流：真人剧与漫剧</h4>
+                  <p data-i18n="hg1d">默认打开「推荐」播放流，可切换「推荐 / 真人剧 / 漫剧」频道，滚轮或 ↑ / ↓ 切剧，也可打开当前剧的详情。</p>
                 </article>
                 <article class="card">
                   <span class="card-num">02</span>
-                  <h4 data-i18n="hg2t">全频道找剧：发现、榜单与分类</h4>
-                  <p data-i18n="hg2d">覆盖剧集榜与演员榜、多条件分类筛选、按日期浏览每日上新及分类搜索，点演员直达全部作品；追剧页无收藏时默认展示「最近观看」。</p>
+                  <h4 data-i18n="hg2t">找剧、排行榜、新剧与追剧</h4>
+                  <p data-i18n="hg2d">左侧导航提供「推荐 / 找剧 / 排行榜 / 新剧 / 追剧」。「找剧」可搜索或筛选；「排行榜」有剧集与演员榜，「新剧」按日期浏览，「追剧」展示收藏和最近观看。</p>
                 </article>
                 <article class="card">
                   <span class="card-num">03</span>
@@ -2066,110 +2012,6 @@
               </div>
             </div>
           </div>
-
-          <!-- Panel 6: MyRenren -->
-          <div class="mode-panel" id="panel-renren" data-mode-panel="renren" role="tabpanel" aria-labelledby="tab-renren" hidden="until-found">
-            <div class="mode-panel-inner">
-              <div class="mode-banner">
-                <div class="mode-banner-main">
-                  <img src="renren-icon.png" width="52" height="52" alt="MyRenren">
-                  <div>
-                    <h3 data-i18n="rrBannerT">人人视频模式（MyRenren）：美剧韩剧电影、多季选集、弹幕与原生续播</h3>
-                    <p data-i18n="rrBannerD">按 ⌘6 / Ctrl+6 进入，纯 Go 客户端直连人人视频并调用系统原生硬解，左侧悬浮导航集成跨平台历史及首页、分类、榜单与我的。</p>
-                  </div>
-                </div>
-                <div class="mode-pills">
-                  <span class="mode-pill" data-i18n="rrPill1">阿里云 CDN 优先自动容灾</span>
-                  <span class="mode-pill" data-i18n="rrPill2">短信 / 扫码 / 网页零复制登录</span>
-                  <span class="mode-pill" data-i18n="rrPill3">国内直连免代理</span>
-                </div>
-              </div>
-              <div class="pillar-grid">
-                <article class="card">
-                  <span class="card-num">01</span>
-                  <h4 data-i18n="rr1t">多频道首页与 2:3 影视海报书架</h4>
-                  <p data-i18n="rr1d">覆盖精选、美剧、韩剧、日剧、电影与动漫等多频道导航，搭配横幅轮播与 2:3 竖版影视海报书架，直观呈现评分、角标与更新状态标签。</p>
-                </article>
-                <article class="card">
-                  <span class="card-num">02</span>
-                  <h4 data-i18n="rr2t">多维分类筛选与双层排行榜</h4>
-                  <p data-i18n="rr2d">分类页提供剧集类型、地区、年份、题材与排序多行筛选胶囊并支持一键重置；榜单页支持总榜与子榜双层切换，以双栏宽卡片展示排名奖牌、评分与简介。</p>
-                </article>
-                <article class="card">
-                  <span class="card-num">03</span>
-                  <h4 data-i18n="rr3t">共享搜索记录、全源搜索与热搜</h4>
-                  <p data-i18n="rr3d">搜索框接入各模式共享的最近搜索（支持单条删除与清空）及「在所有来源中搜索」，附带防抖联想词与人人视频热搜（点击直接开播或搜索）。</p>
-                </article>
-                <article class="card">
-                  <span class="card-num">04</span>
-                  <h4 data-i18n="rr4t">原生硬解、CDN 容灾与 VIP 跳广告</h4>
-                  <p data-i18n="rr4d">AVFoundation / Media Foundation 硬解，优先阿里云 CDN 直连并自动切备线；支持多季与分组选集、SD/HD/4K 清晰度、VIP 片头自动跳过、受限剧预告片回退、0.5x–2x 倍速与键盘播控。</p>
-                </article>
-                <article class="card">
-                  <span class="card-num">05</span>
-                  <h4 data-i18n="rr5t">选集、评论、弹幕与相关推荐抽屉</h4>
-                  <p data-i18n="rr5d">右侧抽屉整合选集、评论（热门/最新排序与楼中楼展开回复）、弹幕（全部/精选切换并支持点击时间点跳转）与相关推荐，搭配实时画面弹幕叠加。</p>
-                </article>
-                <article class="card">
-                  <span class="card-num">06</span>
-                  <h4 data-i18n="rr6t">公开剧集免登录与三种零复制登录</h4>
-                  <p data-i18n="rr6d">公开剧集免登录即看；可选手机号短信验证码（内置数美滑块）、安卓 App 扫码或应用内网页自动登录，会话以 0600 权限存于 renren-session.json，登录后在「我的」同步云端历史与收藏。</p>
-                </article>
-              </div>
-            </div>
-          </div>
-
-          <!-- Panel 7: MyTV -->
-          <div class="mode-panel" id="panel-tv" data-mode-panel="tv" role="tabpanel" aria-labelledby="tab-tv" hidden="until-found">
-            <div class="mode-panel-inner">
-              <div class="mode-banner">
-                <div class="mode-banner-main">
-                  <img src="tvbox-icon.png" width="52" height="52" alt="MyTV">
-                  <div>
-                    <h3 data-i18n="tvBannerT">影视模式（MyTV）：TVBox 订阅、网盘、直播与投屏</h3>
-                    <p data-i18n="tvBannerD">按 ⌘7 / Ctrl+7 进入，纯 Go 实现的 TVBox 客户端。自身不带片源，在「片源管理」里添加订阅、网盘或直播源后即可看片；左侧悬浮导航集成跨平台历史及发现、片库、网盘、直播与我的。</p>
-                  </div>
-                </div>
-                <div class="mode-pills">
-                  <span class="mode-pill" data-i18n="tvPill1">T4 / CMS 订阅 · alist-tvbox</span>
-                  <span class="mode-pill" data-i18n="tvPill2">OpenList / WebDAV 网盘</span>
-                  <span class="mode-pill" data-i18n="tvPill3">DLNA 投屏 · 外部播放器</span>
-                </div>
-              </div>
-              <div class="pillar-grid">
-                <article class="card">
-                  <span class="card-num">01</span>
-                  <h4 data-i18n="tv1t">TVBox 订阅与 alist-tvbox</h4>
-                  <p data-i18n="tv1d">粘贴订阅链接或整段配置，兼容 FongMi 格式的加密配置与多仓库订阅，支持 T4 与 CMS（type 0 / 1）站点。alist-tvbox 填后台「T4 接口」里的 /t4/{token} 地址，阿里、夸克、115 网盘和插件源都能播；PG 订阅装好安卓源引擎后也能用。</p>
-                </article>
-                <article class="card">
-                  <span class="card-num">02</span>
-                  <h4 data-i18n="tv2t">OpenList / WebDAV 网盘直连</h4>
-                  <p data-i18n="tv2d">连接 OpenList（AList）或 WebDAV（群晖、坚果云等），在应用内浏览目录、按文件名搜索并直接播放，自动加载同名 SRT / ASS 字幕；MKV 由纯 Go 转封装为 fMP4 后交给系统硬解。</p>
-                </article>
-                <article class="card">
-                  <span class="card-num">03</span>
-                  <h4 data-i18n="tv3t">发现页与全网搜片</h4>
-                  <p data-i18n="tv3d">发现页默认用豆瓣热门，填 TMDB 密钥后改用 TMDB 片单与高清海报；一次搜索并发查询所有片源并显示进度，同时接入全局「在所有来源中搜索」与跨平台历史。</p>
-                </article>
-                <article class="card">
-                  <span class="card-num">04</span>
-                  <h4 data-i18n="tv4t">原生硬解、去广告与 4K 海外源</h4>
-                  <p data-i18n="tv4d">AVFoundation / Media Foundation 硬解，线路不可用时自动换线，支持倍速、跳过片头片尾、m3u8 插播广告过滤、外挂与在线字幕；部分影片可一键匹配英语原声的 4K 海外源，匹配不到自动切回站内源。</p>
-                </article>
-                <article class="card">
-                  <span class="card-num">05</span>
-                  <h4 data-i18n="tv5t">M3U 直播、DLNA 投屏与外部播放器</h4>
-                  <p data-i18n="tv5d">添加 M3U / TXT 直播源后按频道分组切台；自动发现局域网里的 DLNA 电视并投屏；也可以交给 IINA、mpv、Infuse、VLC、PotPlayer、MPC-HC 等本机播放器。</p>
-                </article>
-                <article class="card">
-                  <span class="card-num">06</span>
-                  <h4 data-i18n="tv6t">代理分流与可选安卓源引擎</h4>
-                  <p data-i18n="tv6d">站点接口走海外代理，视频流先直连、失败才走代理，局域网与 Tailscale 地址始终直连。订阅里的安卓 JAR / 脚本站点（type 3）需另装基于 xiugou-tv 的可选引擎：在设置里一键安装，自带 Java，以独立进程运行，不打包进应用。</p>
-                </article>
-              </div>
-            </div>
-          </div>
         </div>
       </div>
     </section>
@@ -2180,7 +2022,7 @@
         <div class="section-head reveal">
           <span class="eyebrow">COMPARISON</span>
           <h2 data-i18n="cmpTitle">MyDouyin 对比浏览器网页版、套壳客户端与安卓模拟器</h2>
-          <p data-i18n="cmpSub">如果你每天都要在抖音、红果短剧、TikTok、B站、YouTube、人人视频和 TVBox 订阅之间来回切换，下面是一目了然的差异对比。</p>
+          <p data-i18n="cmpSub">如果你每天都要在抖音、红果短剧、TikTok、B站、YouTube 之间来回切换，下面是一目了然的差异对比。</p>
         </div>
 
         <div class="table-wrap reveal">
@@ -2188,7 +2030,7 @@
             <thead>
               <tr>
                 <th data-i18n="thDim">使用需求</th>
-                <th class="hl" data-i18n="thApp">MyDouyin（七合一原生端）</th>
+                <th class="hl" data-i18n="thApp">MyDouyin（五合一原生端）</th>
                 <th data-i18n="thWeb">浏览器网页版</th>
                 <th data-i18n="thElec">套壳客户端 / 安卓模拟器</th>
               </tr>
@@ -2196,19 +2038,19 @@
             <tbody>
               <tr>
                 <td data-i18n="r1k">多平台单窗集成</td>
-                <td class="hl" data-i18n="r1a">抖音 + 红果 + TikTok + B站 + YouTube + 人人视频 + TVBox 单窗集合，⌘1–⌘7 一键秒切</td>
-                <td data-i18n="r1b">需要常开多组标签页；红果短剧缺少完整电脑网页端，TVBox 订阅没有网页版</td>
-                <td data-i18n="r1c">通常只覆盖单一平台；看红果或 TVBox 必须另装安卓模拟器</td>
+                <td class="hl" data-i18n="r1a">抖音 + 红果 + TikTok + B站 + YouTube 单窗集合，⌘1–⌘5 一键秒切</td>
+                <td data-i18n="r1b">需要常开多组标签页；红果短剧缺少完整电脑网页端</td>
+                <td data-i18n="r1c">通常只覆盖单一平台；看红果 必须另装安卓模拟器</td>
               </tr>
               <tr>
                 <td data-i18n="r2k">国内外代理隔离</td>
-                <td class="hl" data-i18n="r2a">TikTok、YouTube 与 MyTV 共用海外代理（自动识别系统代理），MyTV 视频流先直连，国内四端默认直连</td>
+                <td class="hl" data-i18n="r2a">TikTok 和 YouTube 共用海外代理（自动识别系统代理），国内三端默认直连</td>
                 <td data-i18n="r2b">依赖浏览器全局代理或第三方分流插件配置</td>
                 <td data-i18n="r2c">多走全局代理，国内与海外平台容易互相冲突</td>
               </tr>
               <tr>
                 <td data-i18n="r3k">免登录与隐私</td>
-                <td class="hl" data-i18n="r3a">红果与 MyTV 无需账号；抖音/B站/YouTube/人人视频公开免登录，各模式会话独立存本机零遥测</td>
+                <td class="hl" data-i18n="r3a">红果默认免登录；抖音/B站/YouTube 公开内容免登录，各模式会话独立存本机零遥测</td>
                 <td data-i18n="r3b">频繁弹出登录拦截，扩展与追踪脚本常驻</td>
                 <td data-i18n="r3c">通常需先在虚拟机内登录手机账号环境</td>
               </tr>
@@ -2220,7 +2062,7 @@
               </tr>
               <tr>
                 <td data-i18n="r5k">字幕、弹幕与伴随</td>
-                <td class="hl" data-i18n="r5a">TikTok / YouTube 双语字幕、B站分段弹幕、人人精选弹幕、全局历史与置顶 ⌘⇧T</td>
+                <td class="hl" data-i18n="r5a">TikTok / YouTube 双语字幕、B站分段弹幕、全局历史与置顶 ⌘⇧T</td>
                 <td data-i18n="r5b">各平台交互割裂，需要安装多个油猴脚本拼凑</td>
                 <td data-i18n="r5c">体积庞大，每次升级需重新下载完整安装包</td>
               </tr>
@@ -2286,7 +2128,7 @@
                 <ol class="install-steps">
                   <li data-i18n="macS1">双击打开 .dmg，将 MyDouyin.app 拖进「应用程序」文件夹。</li>
                   <li data-i18n="macS2">首次打开如被 Gatekeeper 拦截，运行上方命令或在「系统设置 › 隐私与安全性」点击「仍要打开」。</li>
-                  <li data-i18n="macS3">启动后按 ⌘1–⌘7 在抖音、红果短剧、TikTok、B站、YouTube、人人视频与 MyTV 间切换，按 ⌘⇧T 置顶窗口。</li>
+                  <li data-i18n="macS3">启动后按 ⌘1–⌘5 在抖音、红果短剧、TikTok、B站、YouTube 间切换，按 ⌘⇧T 置顶窗口。</li>
                 </ol>
               </div>
             </div>
@@ -2326,7 +2168,7 @@
                 <ol class="install-steps">
                   <li data-i18n="winS1">下载安装程序运行，或解压绿色包直接启动，无需安装 FFmpeg 或 yt-dlp；看红果缺 HEVC 解码器时，在播放器里一键安装微软免费扩展。</li>
                   <li data-i18n="winS2">首次运行若触发 SmartScreen 提示，点击「更多信息 › 仍要运行」；Windows N / KN 精简版需安装系统可选功能 Media Feature Pack。</li>
-                  <li data-i18n="winS3">启动后按 Ctrl+1–Ctrl+7 切换七种模式，按 Ctrl+Shift+T 切换窗口置顶。</li>
+                  <li data-i18n="winS3">启动后按 Ctrl+1–Ctrl+5 切换五种模式，按 Ctrl+Shift+T 切换窗口置顶。</li>
                 </ol>
               </div>
             </div>
@@ -2340,25 +2182,25 @@
       <div class="container">
         <div class="section-head reveal">
           <span class="eyebrow">FAQ</span>
-          <h2 id="faqHeading" data-i18n="faqTitle">常见问题：七模式桌面端使用解答</h2>
+          <h2 id="faqHeading" data-i18n="faqTitle">常见问题：五模式桌面端使用解答</h2>
         </div>
 
         <div class="faq-grid reveal">
           <details class="faq-item" open>
             <summary data-i18n="q1">红果短剧有电脑版吗？如何在 Mac 和 Windows 上不用安卓模拟器看红果短剧？</summary>
-            <p data-i18n="a1">有。MyDouyin 内置完整的 MyHongguo 红果短剧模式，原生运行在 macOS（Apple Silicon / Intel）和 Windows 10/11 电脑上，不需要安卓模拟器或手机投屏。打开软件后点击左上角品牌胶囊或按 ⌘2 / Ctrl+2，即可免费观看真人短剧、漫剧与 AI 剧，支持榜单、分类、搜索、全集选集、剧评、实时弹幕与本地断点续播。</p>
+            <p data-i18n="a1">有。MyDouyin 内置完整的 MyHongguo 红果短剧模式，原生运行在 macOS（Apple Silicon / Intel）和 Windows 10/11 电脑上，不需要安卓模拟器或手机投屏。打开软件后点击左上角品牌胶囊或按 ⌘2 / Ctrl+2，即可免费观看真人短剧、漫剧与 AI 剧，在「推荐」刷剧、在「找剧」搜索与筛选，并查看排行榜、新剧与追剧；支持全集选集、剧评、实时弹幕与本地断点续播。</p>
           </details>
           <details class="faq-item">
-            <summary data-i18n="q2">怎么在抖音、红果短剧、TikTok、B站、YouTube、人人视频和 MyTV 七种模式间切换？</summary>
-            <p data-i18n="a2">点击窗口左上角品牌切换胶囊，或直接按 ⌘1–⌘7（Windows 为 Ctrl+1–Ctrl+7）即可秒切。未切入的模式采用懒加载零后台请求；切出时自动保存观看进度并释放播放器，不会残留后台声音。按 ? 可随时查看全部播放快捷键（含 W/A/S/D 与 ⌘⇧T 窗口置顶）。</p>
+            <summary data-i18n="q2">怎么在抖音、红果短剧、TikTok、B站、YouTube 五种模式间切换？</summary>
+            <p data-i18n="a2">点击窗口左上角品牌切换胶囊，或直接按 ⌘1–⌘5（Windows 为 Ctrl+1–Ctrl+5）即可秒切。未切入的模式采用懒加载零后台请求；切出时自动保存观看进度并释放播放器，不会残留后台声音。按 ? 可随时查看全部播放快捷键（含 W/A/S/D 与 ⌘⇧T 窗口置顶）。</p>
           </details>
           <details class="faq-item">
             <summary data-i18n="q3">不登录账号可以直接使用哪些模式？</summary>
-            <p data-i18n="a3">MyHongguo 红果短剧默认免登录匿名运行，追剧收藏和断点进度保存在本机，也可以扫码登录红果账号，跨设备同步追剧与续播进度；MyTV 没有账号体系，只需添加片源，个别网盘片源需要扫码登录对应网盘；MyDouyin、MyBili、MyYouTube 与 MyRenren 也支持免登录浏览公开推荐、分区、搜索、作者/频道主页并直接播放公开视频或剧集；仅在同步个人推荐、订阅、点赞收藏、发评论/弹幕、B站 AI 字幕或人人视频高清画质与云端历史收藏时需要分别登录。</p>
+            <p data-i18n="a3">MyHongguo 红果短剧默认免登录匿名运行，追剧收藏和断点进度保存在本机，也可以扫码登录红果账号，跨设备同步追剧与续播进度；MyDouyin、MyBili、MyYouTube 也支持免登录浏览公开推荐、分区、搜索、作者/频道主页并直接播放公开视频或剧集；仅在同步个人推荐、订阅、点赞收藏、发评论/弹幕、B站 AI 字幕时需要分别登录。</p>
           </details>
           <details class="faq-item">
-            <summary data-i18n="q4">MyTikTok 和 MyYouTube 如何配置代理？会影响抖音、红果、B站或人人视频吗？</summary>
-            <p data-i18n="a4">不会影响。进入 MyTikTok（⌘3）或 MyYouTube（⌘5）后，海外请求、媒体拉流与字幕翻译默认自动识别系统代理（代理开关 5 秒内自动跟进），也可以在「设置 › 海外网络代理（TikTok / YouTube 共用）」手动填入 http:// 或 socks5:// 代理。该设置只作用于 TikTok、YouTube 与 MyTV（MyTV 的视频流先直连、失败才走代理，局域网与 Tailscale 地址始终直连），抖音、红果短剧、B站与人人视频继续直连。</p>
+            <summary data-i18n="q4">MyTikTok 和 MyYouTube 如何配置代理？会影响抖音、红果或 B站吗？</summary>
+            <p data-i18n="a4">不会影响。进入 MyTikTok（⌘3）或 MyYouTube（⌘5）后，海外请求、媒体拉流与字幕翻译默认自动识别系统代理（代理开关 5 秒内自动跟进），也可以在「设置 › 海外网络代理（TikTok / YouTube 共用）」手动填入 http:// 或 socks5:// 代理。该设置只作用于 TikTok 和 YouTube，抖音、红果短剧和 B站继续直连。</p>
           </details>
           <details class="faq-item">
             <summary data-i18n="q5">Windows 上使用需要装 FFmpeg、yt-dlp 或微软商店 HEVC 扩展吗？</summary>
@@ -2373,12 +2215,8 @@
             <p data-i18n="a7">个人开源版本尚未申请 Apple 官方公证，macOS Gatekeeper 会默认拦截首次运行。将应用拖入「应用程序」目录后，在「系统设置 › 隐私与安全性」点击「仍要打开」，或在终端运行 xattr -dr com.apple.quarantine /Applications/MyDouyin.app 即可正常启动。</p>
           </details>
           <details class="faq-item">
-            <summary data-i18n="q8">使用 MyDouyin 安全吗？七种模式的登录凭证和追剧记录存在哪里？</summary>
-            <p data-i18n="a8">代码完全开源、零遥测、不上传任何统计信息。各模式登录凭证（含 bilibili-session.json、youtube-session.json 与 0600 权限的 renren-session.json）、跨平台全局历史（hub.json）、追剧列表与播放进度只保存在本机系统配置目录中（macOS 位于 ~/Library/Application Support，Windows 位于 %APPDATA%），MyTV 的片源、收藏与观看记录存于 Douyin/tvbox 目录。覆盖安装或应用内更新均完整保留。</p>
-          </details>
-          <details class="faq-item">
-            <summary data-i18n="q9">MyTV 自带片源吗？alist-tvbox 的 PG 订阅能用吗？</summary>
-            <p data-i18n="a9">MyTV 不自带任何片源，进入后在「片源管理」里添加 TVBox 订阅、OpenList / WebDAV 网盘或 M3U / TXT 直播源即可使用。推荐填 alist-tvbox 后台「系统配置 → T4 接口」里的 /t4/{token} 地址，不用装引擎，阿里、夸克、115 网盘和插件源都能播放；PG 订阅（/sub/pg）在设置里一键安装安卓源引擎后也能用。</p>
+            <summary data-i18n="q8">使用 MyDouyin 安全吗？五种模式的登录凭证和追剧记录存在哪里？</summary>
+            <p data-i18n="a8">代码完全开源、零遥测、不上传任何统计信息。各模式登录凭证（含 bilibili-session.json 与 youtube-session.json）、跨平台全局历史（hub.json）、追剧列表与播放进度只保存在本机系统配置目录中（macOS 位于 ~/Library/Application Support，Windows 位于 %APPDATA%）。覆盖安装或应用内更新均完整保留。</p>
           </details>
         </div>
       </div>
@@ -2401,9 +2239,6 @@
               <li><a href="https://github.com/beilunyang/openhongguo" target="_blank" rel="noopener">openhongguo</a>（<a href="https://github.com/J3n5en/openhongguo" target="_blank" rel="noopener">J3n5en/openhongguo</a>）：<span data-i18n="thHg">开源红果短剧协议分析与 Go SDK 及上游及时修复。</span></li>
               <li><a href="https://github.com/ebitengine/purego" target="_blank" rel="noopener">purego</a>：<span data-i18n="thPurego">支持免 CGo 直接调用系统原生动态库。</span></li>
               <li><a href="https://github.com/gen2brain/h265" target="_blank" rel="noopener">gen2brain/h265</a>：<span data-i18n="thH265">纯 Go HEVC / HEIC 图像解码，让 Windows 开箱显示红果封面。</span></li>
-              <li><a href="https://github.com/FongMi/TV" target="_blank" rel="noopener">FongMi/TV</a>：<span data-i18n="thFongmi">TVBox 生态的开源安卓客户端，MyTV 的订阅解密与 T4 接口调用与它保持兼容。</span></li>
-              <li><a href="https://github.com/power721/alist-tvbox" target="_blank" rel="noopener">alist-tvbox</a>：<span data-i18n="thAlistTvbox">把网盘与插件源统一成 T4 接口的开源服务，是 MyTV 对接阿里、夸克与 115 网盘的推荐方式。</span></li>
-              <li><a href="https://github.com/qfw66/xiugou-tv" target="_blank" rel="noopener">xiugou-tv</a>：<span data-i18n="thXiugou">可选安卓源引擎的上游（GPL-3.0），以独立进程运行 type 3 站点，不打包进 MyDouyin。</span></li>
             </ul>
           </div>
 
@@ -2432,9 +2267,7 @@
           <img src="tiktok-icon.png" alt="MyTikTok">
           <img src="bilibili-icon.png" alt="MyBili">
           <img src="youtube-icon.png" alt="MyYouTube">
-          <img src="renren-icon.png" alt="MyRenren">
-          <img src="tvbox-icon.png" alt="MyTV">
-          <span>MyDouyin · MyHongguo · MyTikTok · MyBili · MyYouTube · MyRenren · MyTV</span>
+          <span>MyDouyin · MyHongguo · MyTikTok · MyBili · MyYouTube</span>
         </div>
         <div class="footer-links">
           <a href="https://github.com/margbug01/MyDouyin" target="_blank" rel="noopener">GitHub</a>
@@ -2445,7 +2278,7 @@
         </div>
       </div>
       <p class="disclaimer" data-i18n="disclaimer">
-        MyDouyin 是个人开源项目，与抖音（Douyin）、红果短剧（Hongguo）、TikTok、字节跳动、哔哩哔哩（bilibili）、YouTube / Google 及人人视频没有任何官方关联。软件所有数据仅在本机运行和存储，不收集任何遥测或统计信息。请仅使用个人账号合理浏览并遵守对应平台服务条款。MyTV 不内置、不提供也不推荐任何片源，内容全部来自你自己添加的订阅和服务器。
+        MyDouyin 是个人开源项目，与抖音（Douyin）、红果短剧（Hongguo）、TikTok、字节跳动、哔哩哔哩（bilibili）及 YouTube / Google 没有任何官方关联。软件所有数据仅在本机运行和存储，不收集任何遥测或统计信息。请仅使用个人账号合理浏览并遵守对应平台服务条款。
       </p>
     </div>
   </footer>
@@ -2456,7 +2289,7 @@
       const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
       const themeColorMeta = document.querySelector('meta[name="theme-color"]');
       const stageOrder = ["split", "player", "hg-detail", "hg-player"];
-      const modeOrder = ["douyin", "hongguo", "tiktok", "bili", "youtube", "renren", "tv"];
+      const modeOrder = ["douyin", "hongguo", "tiktok", "bili", "youtube"];
       let currentStage = "split";
       let currentMode = "douyin";
       let currentLang = new URLSearchParams(location.search).get("lang") === "en" ? "en" : "zh";
@@ -2464,30 +2297,30 @@
 
       const i18n = {
         zh: {
-          navWhat: "产品简介", navModes: "七大模式", navCompare: "对比方案", navInstall: "免费下载",
-          releaseDesc: "开源免费 · 七合一原生桌面端 · macOS（Apple Silicon / Intel）& Windows 10/11",
-          heroTitle: '<span class="accent-word">抖音 · 红果 · TikTok · B站 · YouTube · 人人视频 · TVBox</span><br>一个原生桌面客户端搞定。',
-          heroSub: "MyDouyin 是基于 Go 与 MyGo 构建的开源原生七合一视频桌面端，支持 macOS（Apple Silicon / Intel）与 Windows 10/11。无需 Electron、安卓模拟器、FFmpeg、Node 或 yt-dlp，单窗硬解畅看六大平台，以及你自己添加的 TVBox 订阅、网盘与直播源；国内平台直连，海外平台走代理。",
+          navWhat: "产品简介", navModes: "五大模式", navCompare: "对比方案", navInstall: "免费下载",
+          releaseDesc: "开源免费 · 五合一原生桌面端 · macOS（Apple Silicon / Intel）& Windows 10/11",
+          heroTitle: '<span class="accent-word">抖音 · 红果 · TikTok · B站 · YouTube</span><br>一个原生桌面客户端搞定。',
+          heroSub: "MyDouyin 是基于 Go 与 MyGo 构建的开源原生五合一视频桌面端，支持 macOS（Apple Silicon / Intel）与 Windows 10/11。无需 Electron、安卓模拟器、FFmpeg、Node 或 yt-dlp，单窗硬解畅看五大平台；国内平台直连，海外平台走代理。",
           dlMac: "免费下载 macOS 版（Apple Silicon）", dlWin: "免费下载 Windows 版（x64）", allInstall: "安装步骤 ↓",
-          badge1: "⌘1–⌘7 七模式秒切 · 未进入零后台请求", badge2: "无需安卓模拟器、FFmpeg、yt-dlp 或商店扩展", badge3: "国内四端直连 · TikTok / YouTube / MyTV 共用海外代理",
-          tabSplit: "抖音 / 红果切幕对比", tabPlayer: "抖音原生播放与弹幕", tabHgDetail: "红果短剧选集与剧评", tabHgPlayer: "红果短剧连播与弹幕",
-          splitHint: "↔ 左右拖动切幕，体验同一窗口里的原生双主题与模式切换", orbitLabel: "抖音引力场", dualOrbitLabel: "红果双星引力场",
+          badge1: "⌘1–⌘5 五模式秒切 · 未进入零后台请求", badge2: "无需安卓模拟器、FFmpeg、yt-dlp 或商店扩展", badge3: "国内三端直连 · TikTok / YouTube 共用海外代理",
+          tabSplit: "抖音 / 红果旧版实拍", tabPlayer: "抖音原生播放与弹幕", tabHgDetail: "红果短剧选集与剧评", tabHgPlayer: "红果短剧连播与弹幕",
+          splitHint: "↔ 左右拖动，比较抖音和旧版红果实拍", orbitLabel: "抖音引力场", dualOrbitLabel: "红果旧版界面",
           hudDy1: "W/A/S/D 与按住 D 2倍速", hudDy2: "跳过直播 & 评论链内直达", hudDy3: "窗口置顶 / 网页全屏贴合视频",
           hudToggleDmOn: "隐藏预览弹幕", hudToggleDmOff: "开启预览弹幕",
-          dm1: "一个窗口搞定抖音、红果、TikTok、B站、YouTube、人人视频和 TVBox！", dm2: "不用装安卓模拟器，直接按 ⌘2 就能追红果短剧全集", dm3: "⌘4 看 B 站弹幕，⌘5 看 YouTube 双语字幕，⌘6 追人人美剧韩剧，⌘7 看 TVBox 订阅", dm4: "原生硬解约 65 MB 内存，国内四端直连、海外代理互不打架",
+          dm1: "一个窗口搞定抖音、红果、TikTok、B站、YouTube！", dm2: "不用装安卓模拟器，直接按 ⌘2 就能追红果短剧全集", dm3: "⌘4 看 B 站弹幕，⌘5 看 YouTube 双语字幕", dm4: "原生硬解约 65 MB 内存，国内三端直连、海外代理互不打架",
           hudHgD1: "全集分组选集 & 多季切换", hudHgD2: "主演主页直达", hudHgD3: "完整剧评与楼中楼回复",
           hudHgP1: "全程免登录免费看全集", hudHgP2: "点击弹幕直达剧情时间点", hudHgP3: "播完自动连播 · 本地断点续播",
-          kbdLabel: "敲键盘或点击体验七模式切换：", kbd1: "抖音", kbd2: "红果", kbd4: "B站", kbd6: "人人视频", kbdPrev: "上一实拍", kbdNext: "下一实拍", kbdTheme: "浅 / 深主题",
-          whatTitle: "MyDouyin 七模式桌面客户端是什么？",
-          whatDesc: "MyDouyin 是一款面向 macOS（Apple Silicon / Intel）和 Windows 10/11 的开源原生桌面视频软件，把抖音、红果短剧、TikTok、哔哩哔哩、YouTube、人人视频与 TVBox 影视放进同一个轻量化窗口。界面与播放直接调用系统原生能力，不常驻 Chromium / Electron，也不需要安卓模拟器或外部命令行工具。",
-          s1k: "七模式一体", s1v: "MyDouyin（⌘1）、MyHongguo（⌘2）、MyTikTok（⌘3）、MyBili（⌘4）、MyYouTube（⌘5）、MyRenren（⌘6）、MyTV（⌘7），单窗秒切",
+          kbdLabel: "敲键盘或点击体验五模式切换：", kbd1: "抖音", kbd2: "红果", kbd4: "B站", kbdPrev: "上一实拍", kbdNext: "下一实拍", kbdTheme: "浅 / 深主题",
+          whatTitle: "MyDouyin 五模式桌面客户端是什么？",
+          whatDesc: "MyDouyin 是一款面向 macOS（Apple Silicon / Intel）和 Windows 10/11 的开源原生桌面视频软件，把抖音、红果短剧、TikTok、哔哩哔哩、YouTube 放进同一个轻量化窗口。界面与播放直接调用系统原生能力，不常驻 Chromium / Electron，也不需要安卓模拟器或外部命令行工具。",
+          s1k: "五模式一体", s1v: "MyDouyin（⌘1）、MyHongguo（⌘2）、MyTikTok（⌘3）、MyBili（⌘4）、MyYouTube（⌘5），单窗秒切",
           s2k: "支持平台", s2v: "macOS（Apple Silicon 与 Intel，macOS 13 及以上）与 Windows 10 / 11（x64）",
-          s3k: "原生解码与流媒体", s3v: "AVFoundation 零写盘 / Media Foundation 硬解，内置红果 CENC、B站 DASH→HLS、YouTube 纯 Go SABR、人人视频 CDN 自动容灾与 MyTV 的 MKV / TS 纯 Go 转封装",
-          s4k: "国内外代理隔离", s4v: "TikTok、YouTube 与 MyTV 共用海外代理（自动跟随系统代理或手动填写），MyTV 视频流先直连；抖音、红果、B站与人人视频保持直连",
-          s5k: "登录与免登录", s5v: "红果与 MyTV 无需账号；抖音、B站、YouTube 与人人视频免登录可看公开内容；各模式登录会话各自独立存本机",
+          s3k: "原生解码与流媒体", s3v: "AVFoundation 零写盘 / Media Foundation 硬解，内置红果 CENC、B站 DASH→HLS、YouTube 纯 Go SABR",
+          s4k: "国内外代理隔离", s4v: "TikTok 和 YouTube 共用海外代理（自动跟随系统代理或手动填写）；抖音、红果和 B站保持直连",
+          s5k: "登录与免登录", s5v: "红果默认免登录；抖音、B站和 YouTube 免登录可看公开内容；各模式登录会话各自独立存本机",
           s6k: "开源免费与隐私", s6v: "Apache-2.0 开源、零遥测不上传统计，支持跨平台全局历史与 Cloudflare R2 签名增量热更新",
-          modesTitle: "七大原生模式：共用一套轻快底座，各自深度适配",
-          modesSub: "七种模式共享极净瓷白 / 纯黑黑洞主题、全局历史与全来源搜索、窗口置顶（⌘⇧T）、窄窗浮层侧栏与系统硬件解码，未切入的模式零后台请求。点击下方标签查看每个模式的完整能力。",
+          modesTitle: "五大原生模式：共用一套轻快底座，各自深度适配",
+          modesSub: "五种模式共享极净瓷白 / 纯黑黑洞主题、全局历史与全来源搜索、窗口置顶（⌘⇧T）、窄窗浮层侧栏与系统硬件解码，未切入的模式零后台请求。点击下方标签查看每个模式的完整能力。",
           dyBannerT: "抖音模式（MyDouyin）：引力场首页、原生硬解、直播与带图评论",
           dyBannerD: "拒绝打开就吵闹自动播放的网页端体验，用「引力场」先选片再观看，同时完整支持抖音频道、直播间、跳过直播、弹幕与链内直达。",
           dyPill1: "macOS ~65 MB 硬解", dyPill2: "跳过直播 · WASD 2倍速", dyPill3: "国内直连",
@@ -2500,8 +2333,8 @@
           hgBannerT: "红果短剧模式（MyHongguo）：不用安卓模拟器，电脑端免登录免费看全集",
           hgBannerD: "按 ⌘2 / Ctrl+2 进入，支持真人剧、漫剧、AI剧与影视剧全集观看，内置纯 Go 流式解密与 HEIC 封面解码，Mac 和 Windows 开箱即看。",
           hgPill1: "全程免登录", hgPill2: "HEVC 一键安装", hgPill3: "默认绕过代理直连",
-          hg1t: "双星引力场：真人剧与漫剧同屏", hg1d: "首页以 3:4 竖版海报呈现左翼真人剧与右翼漫剧，支持「双星 / 真人剧 / 漫剧 / 追剧」四种视图、滚轮无限换批、搜索联想与短剧热搜榜。",
-          hg2t: "全频道找剧：发现、榜单与分类", hg2d: "覆盖剧集榜与演员榜、多条件分类筛选、按日期浏览每日上新及分类搜索，点演员直达全部作品；追剧页无收藏时默认展示「最近观看」。",
+          hg1t: "推荐播放流：真人剧与漫剧", hg1d: "默认打开「推荐」播放流，可切换「推荐 / 真人剧 / 漫剧」频道，滚轮或 ↑ / ↓ 切剧，也可打开当前剧的详情。",
+          hg2t: "找剧、排行榜、新剧与追剧", hg2d: "左侧导航提供「推荐 / 找剧 / 排行榜 / 新剧 / 追剧」。「找剧」可搜索或筛选；「排行榜」有剧集与演员榜，「新剧」按日期浏览，「追剧」展示收藏和最近观看。",
           hg3t: "全集选集、多季切换与预热", hg3d: "详情页集成评分、热度、简介、多季切换、分组选集、剧评与楼中楼回复；缓存近期 16 部剧集并后台预热目标集，点「开始播放」跳过解析等待。",
           hg4t: "流式解密、自动连播与贴合视频", hg4d: "内置纯 Go 流式 CENC（AES-128-CTR）回环解密，75% 进度预热下一集、播完自动连播；支持网页全屏「贴合视频」一键去掉竖屏黑边与窄窗浮层抽屉。",
           hg5t: "实时弹幕跳转与本地断点续播", hg5d: "右侧抽屉整合选集、本集评论、剧评与弹幕列表，点击弹幕精准跳转对应剧情时间点；每 2 秒后台保存播放进度与本地追剧收藏。",
@@ -2534,90 +2367,69 @@
           yt4t: "评论、视频章节与相关推荐抽屉", yt4d: "右侧抽屉整合评论区（支持楼中楼回复展开）、视频章节目录（一键点击跳转对应时间点）与相关推荐列表，观看与查阅不打断。",
           yt5t: "零门槛 OAuth2 一键登录与同步", yt5d: "点击「一键前往浏览器登录」自动复制授权码并打开预填授权页，或手机扫码确认；登录后同步个性化首页、订阅、历史与稍后观看，支持点赞、订阅与加入稍后观看。",
           yt6t: "按需隐藏签名页与海外代理共用", yt6d: "仅在铸造 BotGuard PoToken 与计算签名时拉起轻量隐藏 WebView（闲置 3 分钟自动销毁）；网络与 TikTok 共用海外代理设置，macOS 支持原生直播观看。",
-          rrBannerT: "人人视频模式（MyRenren）：美剧韩剧电影、多季选集、弹幕与原生续播",
-          rrBannerD: "按 ⌘6 / Ctrl+6 进入，纯 Go 客户端直连人人视频并调用系统原生硬解，左侧悬浮导航集成跨平台历史及首页、分类、榜单与我的。",
-          rrPill1: "阿里云 CDN 优先自动容灾", rrPill2: "短信 / 扫码 / 网页零复制登录", rrPill3: "国内直连免代理",
-          rr1t: "多频道首页与 2:3 影视海报书架", rr1d: "覆盖精选、美剧、韩剧、日剧、电影与动漫等多频道导航，搭配横幅轮播与 2:3 竖版影视海报书架，直观呈现评分、角标与更新状态标签。",
-          rr2t: "多维分类筛选与双层排行榜", rr2d: "分类页提供剧集类型、地区、年份、题材与排序多行筛选胶囊并支持一键重置；榜单页支持总榜与子榜双层切换，以双栏宽卡片展示排名奖牌、评分与简介。",
-          rr3t: "共享搜索记录、全源搜索与热搜", rr3d: "搜索框接入各模式共享的最近搜索（支持单条删除与清空）及「在所有来源中搜索」，附带防抖联想词与人人视频热搜（点击直接开播或搜索）。",
-          rr4t: "原生硬解、CDN 容灾与 VIP 跳广告", rr4d: "AVFoundation / Media Foundation 硬解，优先阿里云 CDN 直连并自动切备线；支持多季与分组选集、SD/HD/4K 清晰度、VIP 片头自动跳过、受限剧预告片回退、0.5x–2x 倍速与键盘播控。",
-          rr5t: "选集、评论、弹幕与相关推荐抽屉", rr5d: "右侧抽屉整合选集、评论（热门/最新排序与楼中楼展开回复）、弹幕（全部/精选切换并支持点击时间点跳转）与相关推荐，搭配实时画面弹幕叠加。",
-          rr6t: "公开剧集免登录与三种零复制登录", rr6d: "公开剧集免登录即看；可选手机号短信验证码（内置数美滑块）、安卓 App 扫码或应用内网页自动登录，会话以 0600 权限存于 renren-session.json，登录后在「我的」同步云端历史与收藏。",
-          tvBannerT: "影视模式（MyTV）：TVBox 订阅、网盘、直播与投屏",
-          tvBannerD: "按 ⌘7 / Ctrl+7 进入，纯 Go 实现的 TVBox 客户端。自身不带片源，在「片源管理」里添加订阅、网盘或直播源后即可看片；左侧悬浮导航集成跨平台历史及发现、片库、网盘、直播与我的。",
-          tvPill1: "T4 / CMS 订阅 · alist-tvbox", tvPill2: "OpenList / WebDAV 网盘", tvPill3: "DLNA 投屏 · 外部播放器",
-          tv1t: "TVBox 订阅与 alist-tvbox", tv1d: "粘贴订阅链接或整段配置，兼容 FongMi 格式的加密配置与多仓库订阅，支持 T4 与 CMS（type 0 / 1）站点。alist-tvbox 填后台「T4 接口」里的 /t4/{token} 地址，阿里、夸克、115 网盘和插件源都能播；PG 订阅装好安卓源引擎后也能用。",
-          tv2t: "OpenList / WebDAV 网盘直连", tv2d: "连接 OpenList（AList）或 WebDAV（群晖、坚果云等），在应用内浏览目录、按文件名搜索并直接播放，自动加载同名 SRT / ASS 字幕；MKV 由纯 Go 转封装为 fMP4 后交给系统硬解。",
-          tv3t: "发现页与全网搜片", tv3d: "发现页默认用豆瓣热门，填 TMDB 密钥后改用 TMDB 片单与高清海报；一次搜索并发查询所有片源并显示进度，同时接入全局「在所有来源中搜索」与跨平台历史。",
-          tv4t: "原生硬解、去广告与 4K 海外源", tv4d: "AVFoundation / Media Foundation 硬解，线路不可用时自动换线，支持倍速、跳过片头片尾、m3u8 插播广告过滤、外挂与在线字幕；部分影片可一键匹配英语原声的 4K 海外源，匹配不到自动切回站内源。",
-          tv5t: "M3U 直播、DLNA 投屏与外部播放器", tv5d: "添加 M3U / TXT 直播源后按频道分组切台；自动发现局域网里的 DLNA 电视并投屏；也可以交给 IINA、mpv、Infuse、VLC、PotPlayer、MPC-HC 等本机播放器。",
-          tv6t: "代理分流与可选安卓源引擎", tv6d: "站点接口走海外代理，视频流先直连、失败才走代理，局域网与 Tailscale 地址始终直连。订阅里的安卓 JAR / 脚本站点（type 3）需另装基于 xiugou-tv 的可选引擎：在设置里一键安装，自带 Java，以独立进程运行，不打包进应用。",
-          cmpTitle: "MyDouyin 对比浏览器网页版、套壳客户端与安卓模拟器", cmpSub: "如果你每天都要在抖音、红果短剧、TikTok、B站、YouTube、人人视频和 TVBox 订阅之间来回切换，下面是一目了然的差异对比。",
-          thDim: "使用需求", thApp: "MyDouyin（七合一原生端）", thWeb: "浏览器网页版", thElec: "套壳客户端 / 安卓模拟器",
-          r1k: "多平台单窗集成", r1a: "抖音 + 红果 + TikTok + B站 + YouTube + 人人视频 + TVBox 单窗集合，⌘1–⌘7 一键秒切", r1b: "需要常开多组标签页；红果短剧缺少完整电脑网页端，TVBox 订阅没有网页版", r1c: "通常只覆盖单一平台；看红果或 TVBox 必须另装安卓模拟器",
-          r2k: "国内外代理隔离", r2a: "TikTok、YouTube 与 MyTV 共用海外代理（自动识别系统代理），MyTV 视频流先直连，国内四端默认直连", r2b: "依赖浏览器全局代理或第三方分流插件配置", r2c: "多走全局代理，国内与海外平台容易互相冲突",
-          r3k: "免登录与隐私", r3a: "红果与 MyTV 无需账号；抖音/B站/YouTube/人人视频公开免登录，各模式会话独立存本机零遥测", r3b: "频繁弹出登录拦截，扩展与追踪脚本常驻", r3c: "通常需先在虚拟机内登录手机账号环境",
+          cmpTitle: "MyDouyin 对比浏览器网页版、套壳客户端与安卓模拟器", cmpSub: "如果你每天都要在抖音、红果短剧、TikTok、B站、YouTube 之间来回切换，下面是一目了然的差异对比。",
+          thDim: "使用需求", thApp: "MyDouyin（五合一原生端）", thWeb: "浏览器网页版", thElec: "套壳客户端 / 安卓模拟器",
+          r1k: "多平台单窗集成", r1a: "抖音 + 红果 + TikTok + B站 + YouTube 单窗集合，⌘1–⌘5 一键秒切", r1b: "需要常开多组标签页；红果短剧缺少完整电脑网页端", r1c: "通常只覆盖单一平台；看红果 必须另装安卓模拟器",
+          r2k: "国内外代理隔离", r2a: "TikTok 和 YouTube 共用海外代理（自动识别系统代理），国内三端默认直连", r2b: "依赖浏览器全局代理或第三方分流插件配置", r2c: "多走全局代理，国内与海外平台容易互相冲突",
+          r3k: "免登录与隐私", r3a: "红果默认免登录；抖音/B站/YouTube 公开内容免登录，各模式会话独立存本机零遥测", r3b: "频繁弹出登录拦截，扩展与追踪脚本常驻", r3c: "通常需先在虚拟机内登录手机账号环境",
           r4k: "解码、内存与依赖", r4a: "macOS ~65 MB 原生硬解零写盘，Windows 原生硬解；免 FFmpeg / yt-dlp / Node", r4b: "多开视频标签后内存持续暴涨、硬盘持续写缓存", r4c: "常驻 500 MB–2 GB+ 内存，风扇噪音与发烫明显",
-          r5k: "字幕、弹幕与伴随", r5a: "TikTok / YouTube 双语字幕、B站分段弹幕、人人精选弹幕、全局历史与置顶 ⌘⇧T", r5b: "各平台交互割裂，需要安装多个油猴脚本拼凑", r5c: "体积庞大，每次升级需重新下载完整安装包",
+          r5k: "字幕、弹幕与伴随", r5a: "TikTok / YouTube 双语字幕、B站分段弹幕、全局历史与置顶 ⌘⇧T", r5b: "各平台交互割裂，需要安装多个油猴脚本拼凑", r5c: "体积庞大，每次升级需重新下载完整安装包",
           instTitle: "如何在 macOS 和 Windows 上下载安装 MyDouyin", instSub: "安装包优先通过 Cloudflare R2 全球节点高速直连分发，同时同步至 GitHub Releases 并附带 SHA256SUMS 校验和，支持安装后在应用内一键签名增量升级。",
           macDmgName: "macOS 安装镜像（Apple Silicon，推荐）", macIntelName: "macOS 安装镜像（Intel）", macTarName: "macOS 便携压缩包", winExeName: "Windows 安装程序（推荐）", winTarName: "Windows 免安装绿色版",
           shaName: "文件完整性校验 SHA256SUMS", copyBtn: "复制命令", copied: "已复制",
           macGateLabel: "macOS 首次打开提示「无法验证开发者 / 已损坏」解决命令",
           macS1: "双击打开 .dmg，将 MyDouyin.app 拖进「应用程序」文件夹。",
           macS2: "首次打开如被 Gatekeeper 拦截，运行上方命令或在「系统设置 › 隐私与安全性」点击「仍要打开」。",
-          macS3: "启动后按 ⌘1–⌘7 在抖音、红果短剧、TikTok、B站、YouTube、人人视频与 MyTV 间切换，按 ⌘⇧T 置顶窗口。",
+          macS3: "启动后按 ⌘1–⌘5 在抖音、红果短剧、TikTok、B站、YouTube 间切换，按 ⌘⇧T 置顶窗口。",
           winPsLabel: "PowerShell 一键安装命令",
           winS1: "下载安装程序运行，或解压绿色包直接启动，无需安装 FFmpeg 或 yt-dlp；看红果缺 HEVC 解码器时，在播放器里一键安装微软免费扩展。",
           winS2: "首次运行若触发 SmartScreen 提示，点击「更多信息 › 仍要运行」；Windows N / KN 精简版需安装系统可选功能 Media Feature Pack。",
-          winS3: "启动后按 Ctrl+1–Ctrl+7 切换七种模式，按 Ctrl+Shift+T 切换窗口置顶。",
-          faqTitle: "常见问题：七模式桌面端使用解答",
+          winS3: "启动后按 Ctrl+1–Ctrl+5 切换五种模式，按 Ctrl+Shift+T 切换窗口置顶。",
+          faqTitle: "常见问题：五模式桌面端使用解答",
           q1: "红果短剧有电脑版吗？如何在 Mac 和 Windows 上不用安卓模拟器看红果短剧？",
-          a1: "有。MyDouyin 内置完整的 MyHongguo 红果短剧模式，原生运行在 macOS（Apple Silicon / Intel）和 Windows 10/11 电脑上，不需要安卓模拟器或手机投屏。打开软件后点击左上角品牌胶囊或按 ⌘2 / Ctrl+2，即可免费观看真人短剧、漫剧与 AI 剧，支持榜单、分类、搜索、全集选集、剧评、实时弹幕与本地断点续播。",
-          q2: "怎么在抖音、红果短剧、TikTok、B站、YouTube、人人视频和 MyTV 七种模式间切换？",
-          a2: "点击窗口左上角品牌切换胶囊，或直接按 ⌘1–⌘7（Windows 为 Ctrl+1–Ctrl+7）即可秒切。未切入的模式采用懒加载零后台请求；切出时自动保存观看进度并释放播放器，不会残留后台声音。按 ? 可随时查看全部播放快捷键（含 W/A/S/D 与 ⌘⇧T 窗口置顶）。",
+          a1: "有。MyDouyin 内置完整的 MyHongguo 红果短剧模式，原生运行在 macOS（Apple Silicon / Intel）和 Windows 10/11 电脑上，不需要安卓模拟器或手机投屏。打开软件后点击左上角品牌胶囊或按 ⌘2 / Ctrl+2，即可免费观看真人短剧、漫剧与 AI 剧，在「推荐」刷剧、在「找剧」搜索与筛选，并查看排行榜、新剧与追剧；支持全集选集、剧评、实时弹幕与本地断点续播。",
+          q2: "怎么在抖音、红果短剧、TikTok、B站、YouTube 五种模式间切换？",
+          a2: "点击窗口左上角品牌切换胶囊，或直接按 ⌘1–⌘5（Windows 为 Ctrl+1–Ctrl+5）即可秒切。未切入的模式采用懒加载零后台请求；切出时自动保存观看进度并释放播放器，不会残留后台声音。按 ? 可随时查看全部播放快捷键（含 W/A/S/D 与 ⌘⇧T 窗口置顶）。",
           q3: "不登录账号可以直接使用哪些模式？",
-          a3: "MyHongguo 红果短剧默认免登录匿名运行，追剧收藏和断点进度保存在本机，也可以扫码登录红果账号，跨设备同步追剧与续播进度；MyTV 没有账号体系，只需添加片源，个别网盘片源需要扫码登录对应网盘；MyDouyin、MyBili、MyYouTube 与 MyRenren 也支持免登录浏览公开推荐、分区、搜索、作者/频道主页并直接播放公开视频或剧集；仅在同步个人推荐、订阅、点赞收藏、发评论/弹幕、B站 AI 字幕或人人视频高清画质与云端历史收藏时需要分别登录。",
-          q4: "MyTikTok 和 MyYouTube 如何配置代理？会影响抖音、红果、B站或人人视频吗？",
-          a4: "不会影响。进入 MyTikTok（⌘3）或 MyYouTube（⌘5）后，海外请求、媒体拉流与字幕翻译默认自动识别系统代理（代理开关 5 秒内自动跟进），也可以在「设置 › 海外网络代理（TikTok / YouTube 共用）」手动填入 http:// 或 socks5:// 代理。该设置只作用于 TikTok、YouTube 与 MyTV（MyTV 的视频流先直连、失败才走代理，局域网与 Tailscale 地址始终直连），抖音、红果短剧、B站与人人视频继续直连。",
+          a3: "MyHongguo 红果短剧默认免登录匿名运行，追剧收藏和断点进度保存在本机，也可以扫码登录红果账号，跨设备同步追剧与续播进度；MyDouyin、MyBili、MyYouTube 也支持免登录浏览公开推荐、分区、搜索、作者/频道主页并直接播放公开视频或剧集；仅在同步个人推荐、订阅、点赞收藏、发评论/弹幕、B站 AI 字幕时需要分别登录。",
+          q4: "MyTikTok 和 MyYouTube 如何配置代理？会影响抖音、红果或 B站吗？",
+          a4: "不会影响。进入 MyTikTok（⌘3）或 MyYouTube（⌘5）后，海外请求、媒体拉流与字幕翻译默认自动识别系统代理（代理开关 5 秒内自动跟进），也可以在「设置 › 海外网络代理（TikTok / YouTube 共用）」手动填入 http:// 或 socks5:// 代理。该设置只作用于 TikTok 和 YouTube，抖音、红果短剧和 B站继续直连。",
           q5: "Windows 上使用需要装 FFmpeg、yt-dlp 或微软商店 HEVC 扩展吗？",
           a5: "不需要。Windows 版直接由系统自带 Media Foundation 硬件解码，内置纯 Go YouTube SABR 解析与纯 Go h265/heic 红果封面解码器，无需 FFmpeg、Node/Deno、yt-dlp 或 HEIF 扩展。红果短剧的视频全部是 HEVC，缺解码器时在播放器里点「一键安装」，即可装上微软官方免费的 HEVC 视频扩展。仅 Windows N / KN 精简版需安装系统可选功能 Media Feature Pack。",
           q6: "红果短剧遇到地区限制、代理异常或加载不出来怎么办？",
           a6: "点击右上角齿轮打开「设置 › 红果短剧 (MyHongguo)」，确认「绕过系统代理直连」处于开启状态（默认已开启）。如果匿名设备遇到限流，点击「重置匿名设备」即可重新生成匿名身份并恢复加载。",
           q7: "macOS 首次打开提示「无法验证开发者」或「已损坏」怎么办？",
           a7: "个人开源版本尚未申请 Apple 官方公证，macOS Gatekeeper 会默认拦截首次运行。将应用拖入「应用程序」目录后，在「系统设置 › 隐私与安全性」点击「仍要打开」，或在终端运行 xattr -dr com.apple.quarantine /Applications/MyDouyin.app 即可正常启动。",
-          q8: "使用 MyDouyin 安全吗？七种模式的登录凭证和追剧记录存在哪里？",
-          a8: "代码完全开源、零遥测、不上传任何统计信息。各模式登录凭证（含 bilibili-session.json、youtube-session.json 与 0600 权限的 renren-session.json）、跨平台全局历史（hub.json）、追剧列表与播放进度只保存在本机系统配置目录中（macOS 位于 ~/Library/Application Support，Windows 位于 %APPDATA%），MyTV 的片源、收藏与观看记录存于 Douyin/tvbox 目录。覆盖安装或应用内更新均完整保留。",
-          q9: "MyTV 自带片源吗？alist-tvbox 的 PG 订阅能用吗？",
-          a9: "MyTV 不自带任何片源，进入后在「片源管理」里添加 TVBox 订阅、OpenList / WebDAV 网盘或 M3U / TXT 直播源即可使用。推荐填 alist-tvbox 后台「系统配置 → T4 接口」里的 /t4/{token} 地址，不用装引擎，阿里、夸克、115 网盘和插件源都能播放；PG 订阅（/sub/pg）在设置里一键安装安卓源引擎后也能用。",
+          q8: "使用 MyDouyin 安全吗？五种模式的登录凭证和追剧记录存在哪里？",
+          a8: "代码完全开源、零遥测、不上传任何统计信息。各模式登录凭证（含 bilibili-session.json 与 youtube-session.json）、跨平台全局历史（hub.json）、追剧列表与播放进度只保存在本机系统配置目录中（macOS 位于 ~/Library/Application Support，Windows 位于 %APPDATA%）。覆盖安装或应用内更新均完整保留。",
           creditsTitle: "致谢与友情链接", thanksHead: "开源致谢", thanksIntro: "本项目的实现借鉴并受益于以下优秀开源项目与社区贡献者：",
           thMygo: "提供 Go 跨平台原生桌面界面、系统原生播放与增量更新底座。", thHg: "开源红果短剧协议分析与 Go SDK 及上游及时修复。",
           thPurego: "支持免 CGo 直接调用系统原生动态库。", thH265: "纯 Go HEVC / HEIC 图像解码，让 Windows 开箱显示红果封面。",
-          thFongmi: "TVBox 生态的开源安卓客户端，MyTV 的订阅解密与 T4 接口调用与它保持兼容。", thAlistTvbox: "把网盘与插件源统一成 T4 接口的开源服务，是 MyTV 对接阿里、夸克与 115 网盘的推荐方式。", thXiugou: "可选安卓源引擎的上游（GPL-3.0），以独立进程运行 type 3 站点，不打包进 MyDouyin。",
           friendsHead: "友情链接", friendsIntro: "感谢交流分享与一起打磨工具的开源技术社区：", ldDesc: "真诚、友善、团结、专业的开源与技术交流社区",
-          disclaimer: "MyDouyin 是个人开源项目，与抖音（Douyin）、红果短剧（Hongguo）、TikTok、字节跳动、哔哩哔哩（bilibili）、YouTube / Google 及人人视频没有任何官方关联。软件所有数据仅在本机运行和存储，不收集任何遥测或统计信息。请仅使用个人账号合理浏览并遵守对应平台服务条款。MyTV 不内置、不提供也不推荐任何片源，内容全部来自你自己添加的订阅和服务器。"
+          disclaimer: "MyDouyin 是个人开源项目，与抖音（Douyin）、红果短剧（Hongguo）、TikTok、字节跳动、哔哩哔哩（bilibili）及 YouTube / Google 没有任何官方关联。软件所有数据仅在本机运行和存储，不收集任何遥测或统计信息。请仅使用个人账号合理浏览并遵守对应平台服务条款。"
         },
         en: {
-          navWhat: "Overview", navModes: "Seven Modes", navCompare: "Comparison", navInstall: "Download",
-          releaseDesc: "Free & Open Source · 7-in-1 Native Desktop · macOS (Apple Silicon / Intel) & Windows 10/11",
-          heroTitle: '<span class="accent-word">Douyin · Hongguo · TikTok · bilibili · YouTube · Renren · TVBox</span><br>in One Native Desktop App.',
-          heroSub: "MyDouyin is an open-source 7-in-1 native video client built with Go and MyGo for macOS (Apple Silicon / Intel) and Windows 10/11. No Electron, Android emulators, FFmpeg, Node, or yt-dlp. Play all six platforms, plus the TVBox subscriptions, drives, and live sources you add yourself, with OS hardware decode. Domestic platforms connect directly and overseas platforms go through a proxy.",
+          navWhat: "Overview", navModes: "Five Modes", navCompare: "Comparison", navInstall: "Download",
+          releaseDesc: "Free & Open Source · 5-in-1 Native Desktop · macOS (Apple Silicon / Intel) & Windows 10/11",
+          heroTitle: '<span class="accent-word">Douyin · Hongguo · TikTok · bilibili · YouTube</span><br>in One Native Desktop App.',
+          heroSub: "MyDouyin is an open-source 5-in-1 native video client built with Go and MyGo for macOS (Apple Silicon / Intel) and Windows 10/11. No Electron, Android emulators, FFmpeg, Node, or yt-dlp. Play videos from five platforms with OS hardware decoding. Domestic platforms connect directly and overseas platforms go through a proxy.",
           dlMac: "Free Download for macOS (Apple Silicon)", dlWin: "Free Download for Windows (x64)", allInstall: "Install Guide ↓",
-          badge1: "Cmd+1–Cmd+7 instant mode switch · Lazy zero-traffic startup", badge2: "No Android emulators, FFmpeg, yt-dlp, or Store codecs", badge3: "Four domestic modes direct · Shared overseas proxy for TikTok, YouTube & MyTV",
-          tabSplit: "Douyin / Hongguo Curtain", tabPlayer: "Douyin Player & Danmaku", tabHgDetail: "Hongguo Episodes & Reviews", tabHgPlayer: "Hongguo Series Player",
-          splitHint: "↔ Drag the curtain to preview themes and modes inside one native window", orbitLabel: "Douyin Orbit", dualOrbitLabel: "Hongguo Dual-Wing Orbit",
+          badge1: "Cmd+1–Cmd+5 instant mode switch · Lazy zero-traffic startup", badge2: "No Android emulators, FFmpeg, yt-dlp, or Store codecs", badge3: "Three domestic modes direct · Shared overseas proxy for TikTok and YouTube",
+          tabSplit: "Douyin / Earlier Hongguo", tabPlayer: "Douyin Player & Danmaku", tabHgDetail: "Hongguo Episodes & Reviews", tabHgPlayer: "Hongguo Series Player",
+          splitHint: "↔ Drag to compare captures of Douyin and the earlier Hongguo interface", orbitLabel: "Douyin Orbit", dualOrbitLabel: "Earlier Hongguo interface",
           hudDy1: "W/A/S/D & Hold D for 2x", hudDy2: "Skip Live & In-App Links", hudDy3: "Always on Top / Fit to Video",
           hudToggleDmOn: "Hide Preview Danmaku", hudToggleDmOff: "Show Preview Danmaku",
-          dm1: "Six video platforms plus TVBox in one lightweight native window!", dm2: "Press Cmd+2 to binge Hongguo short dramas without Android emulators", dm3: "Cmd+4 bilibili danmaku, Cmd+5 YouTube bilingual subs, Cmd+6 Renren TV & movies, Cmd+7 TVBox", dm4: "~65 MB native hardware decode on macOS, four domestic modes direct",
+          dm1: "Five video platforms in one lightweight native window!", dm2: "Press Cmd+2 to binge Hongguo short dramas without Android emulators", dm3: "Cmd+4 bilibili danmaku, Cmd+5 YouTube bilingual subs", dm4: "~65 MB native hardware decode on macOS, three domestic modes direct",
           hudHgD1: "Grouped Episodes & Multi-Season", hudHgD2: "Clickable Cast Profiles", hudHgD3: "Series Reviews & Replies",
           hudHgP1: "Login-Free Full Episodes", hudHgP2: "Click Danmaku to Jump Timestamps", hudHgP3: "Auto-Next · Local Resume",
-          kbdLabel: "Press keys or click keycaps to try:", kbd1: "Douyin", kbd2: "Hongguo", kbd4: "bilibili", kbd6: "Renren", kbdPrev: "Prev Shot", kbdNext: "Next Shot", kbdTheme: "Light / Dark",
+          kbdLabel: "Press keys or click keycaps to try:", kbd1: "Douyin", kbd2: "Hongguo", kbd4: "bilibili", kbdPrev: "Prev Shot", kbdNext: "Next Shot", kbdTheme: "Light / Dark",
           whatTitle: "What is MyDouyin?",
-          whatDesc: "MyDouyin is an open-source native desktop client for macOS (Apple Silicon / Intel) and Windows 10/11 combining Douyin, Hongguo Short Dramas, TikTok, bilibili, YouTube, Renren Video, and TVBox sources in one window. UI and playback run natively without Electron, Android emulators, or external binaries.",
-          s1k: "Seven modes in one", s1v: "MyDouyin (Cmd+1), MyHongguo (Cmd+2), MyTikTok (Cmd+3), MyBili (Cmd+4), MyYouTube (Cmd+5), MyRenren (Cmd+6), MyTV (Cmd+7)",
+          whatDesc: "MyDouyin is an open-source native desktop client for macOS (Apple Silicon / Intel) and Windows 10/11 combining Douyin, Hongguo Short Dramas, TikTok, bilibili, and YouTube in one window. UI and playback run natively without Electron, Android emulators, or external binaries.",
+          s1k: "Five modes in one", s1v: "MyDouyin (Cmd+1), MyHongguo (Cmd+2), MyTikTok (Cmd+3), MyBili (Cmd+4), MyYouTube (Cmd+5)",
           s2k: "Supported OS", s2v: "macOS (Apple Silicon & Intel, macOS 13+) & Windows 10 / 11 (x64)",
-          s3k: "Native streaming", s3v: "AVFoundation zero-disk-cache / Media Foundation, built-in Hongguo CENC, bilibili DASH→HLS, pure-Go YouTube SABR, Renren CDN failover & MyTV pure-Go MKV / TS remuxing",
-          s4k: "Proxy isolation", s4v: "TikTok, YouTube & MyTV share the overseas proxy (auto-follows OS proxy or manual), MyTV streams try direct first; Douyin, Hongguo, bilibili & Renren stay direct",
-          s5k: "Account model", s5v: "Hongguo and MyTV need no account; Douyin, bilibili, YouTube & Renren browse public feeds without login; isolated local sessions per mode",
+          s3k: "Native streaming", s3v: "AVFoundation zero-disk-cache / Media Foundation, built-in Hongguo CENC, bilibili DASH→HLS, pure-Go YouTube SABR",
+          s4k: "Proxy isolation", s4v: "TikTok and YouTube share the overseas proxy (auto-follows OS proxy or manual); Douyin, Hongguo, and bilibili stay direct",
+          s5k: "Account model", s5v: "Hongguo works without an account; Douyin, bilibili, and YouTube support public browsing without signing in; isolated local sessions per mode",
           s6k: "Open source & privacy", s6v: "Apache-2.0 open source, zero telemetry, unified cross-mode history & signed Cloudflare R2 delta updates",
           modesTitle: "Seven Native Modes, One Fast Core",
           modesSub: "Every mode shares Porcelain Light / Pure Black themes, cross-mode history and search, global Always on Top (Cmd+Shift+T), narrow-window floating drawers, and OS hardware decode, while untouched modes stay lazily idle. Pick a tab to inspect each mode.",
@@ -2633,8 +2445,8 @@
           hgBannerT: "MyHongguo: Watch Hongguo Short & Animated Dramas Without Android Emulators",
           hgBannerD: "Press Cmd+2 / Ctrl+2 for login-free live-action, animated, and AI dramas on desktop with built-in pure-Go CENC decryption and HEIC cover decoding.",
           hgPill1: "Zero Login Needed", hgPill2: "One-Click HEVC Setup", hgPill3: "Direct Bypass by Default",
-          hg1t: "Dual-Wing Orbit: Live-Action & Animated", hg1d: "Balanced 3:4 portrait poster wings for live-action and animated dramas with Dual, Live-action, Animated, and Tracking views plus trending search.",
-          hg2t: "Full Discovery, Rankings & Filters", hg2d: "Series and actor rankings, multi-row filters, daily new releases, typed search, and clickable cast profiles; Tracking defaults to Recent Watch when empty.",
+          hg1t: "Recommendation Feed: Live-Action & Animated", hg1d: "Opens to Recommended with Live-action and Animated channels. Scroll or press Up / Down to change series, or open the current series’ details.",
+          hg2t: "Find Dramas, Rankings, New Releases & Tracking", hg2d: "The rail offers Recommended, Find Dramas, Rankings, New Releases, and Tracking. Search or filter in Find Dramas, read series and actor charts, browse releases by date, or revisit favorites and recent watches.",
           hg3t: "Grouped Episodes, Multi-Season & Prewarm", hg3d: "Ratings, heat scores, synopsis, season switching, grouped episodes, and nested reviews; caches 16 recent titles and prewarms target episodes for instant start.",
           hg4t: "Streaming CENC Decryption & Fit to Video", hg4d: "Pure-Go streaming AES-128-CTR decryption, next-episode prewarm at 75%, auto-next at EOF, one-click Fit to video in theater mode, and narrow-window drawers.",
           hg5t: "Timestamp Danmaku & Local Resume", hg5d: "Integrated drawer for episodes, comments, series reviews, and clickable danmaku timestamps; saves favorites and exact per-episode progress locally every 2 seconds.",
@@ -2667,51 +2479,33 @@
           yt4t: "Comments, Chapters & Related Drawer", yt4d: "Side drawer combines nested comment threads, clickable video chapters for instant seeking, and related recommendations.",
           yt5t: "Zero-Friction OAuth2 & Account Sync", yt5d: "Click One-click browser sign-in (auto-copies code & opens pre-filled activation URL) or scan the phone QR code; syncs Home, Subscriptions, History, Likes, and Watch Later.",
           yt6t: "On-Demand Helper & Shared Overseas Proxy", yt6d: "A hidden WebView handles BotGuard PoToken minting and signatures only when needed (destroying after 3 min idle); shares overseas proxy with TikTok and plays Live natively on macOS.",
-          rrBannerT: "MyRenren: Global TV Series, Movies, Multi-Season Episodes, Danmaku & Native Resume",
-          rrBannerD: "Press Cmd+6 / Ctrl+6 for a pure-Go Renren Video client decoded by OS hardware, with cross-mode History plus Home, Categories, Rankings, and Mine on the floating rail.",
-          rrPill1: "Alibaba CDN Failover", rrPill2: "SMS / QR / Web Zero-Copy Sign-In", rrPill3: "Direct Domestic Connection",
-          rr1t: "Multi-Channel Home & 2:3 Poster Shelves", rr1d: "Browse Featured, US, Korean, Japanese dramas, movies, and anime with a hero banner strip and curated 2:3 movie/drama poster shelves displaying scores, corner badges, and status tags.",
-          rr2t: "Multi-Row Filters & Two-Level Rankings", rr2d: "Categories offers multi-row pills for drama type, area, year, genre, and sort with one-click reset. Rankings switches top boards and sub-boards in two-column wide cards with medals, scores, and synopses.",
-          rr3t: "Shared Search History, Cross-Source & Hot Search", rr3d: "Search connects recent searches shared across modes (single-item delete and clear all), cross-source search across every platform, debounced suggestions, and Renren hot search to launch titles directly.",
-          rr4t: "Native Decode, CDN Failover & VIP Skip", rr4d: "AVFoundation and Media Foundation hardware decode preferring direct Alibaba Cloud CDN with automatic failover. Includes multi-season and grouped episodes, SD/HD/4K tiers, VIP pre-roll auto-skip, restricted-drama trailer fallback, 0.5x–2x speed, and keyboard playback controls.",
-          rr5t: "Episodes, Comments, Danmaku & Related Drawer", rr5d: "Side drawer integrates Episodes, Comments (hot and latest sort with nested replies), Danmaku (All and Curated toggle with clickable timestamp seeking alongside live overlay), and Related titles.",
-          rr6t: "Public Browsing & Three Zero-Copy Sign-In Options", rr6d: "Watch public episodes without signing in. Optional in-app SMS code (built-in Shumei slider captcha), Android App QR scan, or automatic in-app WebView login saves locally to renren-session.json (0600 permissions) and syncs cloud history and favorites under Mine.",
-          tvBannerT: "MyTV: TVBox Subscriptions, Network Drives, Live TV & Casting",
-          tvBannerD: "Press Cmd+7 / Ctrl+7 for a pure-Go TVBox client. It ships with no content: add a subscription, a drive, or a live source under Sources to start watching. The floating rail has cross-mode History plus Discover, Library, Drives, Live, and Mine.",
-          tvPill1: "T4 / CMS Subscriptions · alist-tvbox", tvPill2: "OpenList / WebDAV Drives", tvPill3: "DLNA Casting · External Players",
-          tv1t: "TVBox Subscriptions & alist-tvbox", tv1d: "Paste a subscription URL or a whole config. Encrypted FongMi-format configs and multi-repo subscriptions work, with T4 and CMS (type 0 / 1) sites. For alist-tvbox, add the /t4/{token} address from its T4 API page to play Aliyun, Quark, and 115 drives and plugin sources. PG subscriptions work once the Android engine is installed.",
-          tv2t: "Direct OpenList / WebDAV Drives", tv2d: "Connect OpenList (AList) or WebDAV (Synology, Jianguoyun, and others) to browse folders, search by file name, and play files directly with same-name SRT / ASS subtitles. MKV files are remuxed to fMP4 in pure Go for the system decoder.",
-          tv3t: "Discover & Search Every Source", tv3d: "Discover uses Douban trending lists by default, or TMDB lists and HD posters once you add a TMDB key. One search queries every source in parallel with progress, and MyTV joins the global cross-source search and history.",
-          tv4t: "Native Decode, Ad Filtering & 4K Overseas Source", tv4d: "AVFoundation / Media Foundation hardware decode with automatic line switching, playback speed, intro and outro skipping, m3u8 mid-roll ad filtering, and external and online subtitles. Some titles can switch to an English-audio 4K overseas source, falling back to the site's own source when there is no match.",
-          tv5t: "M3U Live TV, DLNA Casting & External Players", tv5d: "Add an M3U / TXT live source and switch channels by group. Cast to DLNA TVs found on your LAN, or hand the video to IINA, mpv, Infuse, VLC, PotPlayer, MPC-HC, and other installed players.",
-          tv6t: "Proxy Routing & Optional Android Engine", tv6d: "Site requests use the overseas proxy, video streams try a direct connection first, and LAN and Tailscale addresses always stay direct. Android JAR and script sites (type 3) need the optional engine based on xiugou-tv. It installs in one click with its own Java, runs as a separate process, and is not bundled.",
-          cmpTitle: "MyDouyin vs Browser Tabs, Wrapper Apps, and Android Emulators", cmpSub: "Side-by-side differences if you watch Douyin, Hongguo, TikTok, bilibili, YouTube, Renren Video, and TVBox subscriptions on desktop.",
-          thDim: "User Need", thApp: "MyDouyin (7-in-1 Native)", thWeb: "Web Browser", thElec: "Wrapper App / Android Emulator",
-          r1k: "Seven modes together", r1a: "Douyin, Hongguo, TikTok, bilibili, YouTube, Renren & TVBox in one window via Cmd+1–Cmd+7", r1b: "Scattered browser tabs; Hongguo lacks a full desktop web app; TVBox has no web version", r1c: "Single-platform apps; Hongguo and TVBox require a full Android VM",
-          r2k: "Proxy isolation", r2a: "TikTok, YouTube & MyTV share overseas proxy (auto OS detect), MyTV streams try direct first; four domestic modes stay direct", r2b: "Relies on global browser proxy or PAC extensions", r2c: "Usually shares one global proxy across all platforms",
-          r3k: "No-login & privacy", r3a: "Hongguo and MyTV need no account; public browsing on Douyin/bilibili/YouTube/Renren; isolated local sessions, zero telemetry", r3b: "Frequent login popups and tracking scripts", r3c: "Typically requires mobile sign-in inside a VM",
+          cmpTitle: "MyDouyin vs Browser Tabs, Wrapper Apps, and Android Emulators", cmpSub: "Side-by-side differences if you watch Douyin, Hongguo, TikTok, bilibili, and YouTube on desktop.",
+          thDim: "User Need", thApp: "MyDouyin (5-in-1 Native)", thWeb: "Web Browser", thElec: "Wrapper App / Android Emulator",
+          r1k: "Five modes together", r1a: "Douyin, Hongguo, TikTok, bilibili, and YouTube in one window via Cmd+1–Cmd+5", r1b: "Scattered browser tabs; Hongguo lacks a full desktop web app", r1c: "Single-platform apps; Hongguo requires a full Android VM",
+          r2k: "Proxy isolation", r2a: "TikTok and YouTube share overseas proxy (auto OS detect); three domestic modes stay direct", r2b: "Relies on global browser proxy or PAC extensions", r2c: "Usually shares one global proxy across all platforms",
+          r3k: "No-login & privacy", r3a: "Hongguo works without an account; public browsing on Douyin, bilibili, and YouTube; isolated local sessions, zero telemetry", r3b: "Frequent login popups and tracking scripts", r3c: "Typically requires mobile sign-in inside a VM",
           r4k: "Decode & dependencies", r4a: "~65 MB macOS zero-disk-cache decode, native Windows decode; no FFmpeg / yt-dlp / Node", r4b: "Memory climbs and disk caches grow across video tabs", r4c: "500 MB–2 GB+ resident memory and loud fans",
-          r5k: "Subtitles, danmaku & PiP", r5a: "Bilingual subs, bilibili segmented danmaku, Renren curated danmaku, unified history & Always on Top", r5b: "Fragmented UX patched together with userscripts", r5c: "Huge installers and full manual re-downloads",
+          r5k: "Subtitles, danmaku & PiP", r5a: "Bilingual subs, bilibili segmented danmaku, unified history & Always on Top", r5b: "Fragmented UX patched together with userscripts", r5c: "Huge installers and full manual re-downloads",
           instTitle: "How to Download and Install MyDouyin on macOS and Windows", instSub: "Downloads are served directly from Cloudflare R2 edge nodes and mirrored on GitHub Releases with SHA256SUMS verification and one-click signed delta updates.",
           macDmgName: "macOS Disk Image (Apple Silicon, Recommended)", macIntelName: "macOS Disk Image (Intel)", macTarName: "macOS Portable Archive", winExeName: "Windows Installer (Recommended)", winTarName: "Windows Portable Archive",
           shaName: "Checksums (SHA256SUMS)", copyBtn: "Copy", copied: "Copied",
           macGateLabel: "Fix macOS Gatekeeper warning on first launch",
           macS1: "Open the .dmg and drag MyDouyin.app into Applications.",
           macS2: "If macOS blocks the unnotarized build, run the command above or click Open Anyway in System Settings › Privacy & Security.",
-          macS3: "Press Cmd+1–Cmd+7 to switch across all seven modes, and Cmd+Shift+T to pin Always on Top.",
+          macS3: "Press Cmd+1–Cmd+5 to switch across all five modes, and Cmd+Shift+T to pin Always on Top.",
           winPsLabel: "One-line PowerShell installer",
           winS1: "Run the installer or extract the portable archive. No FFmpeg or yt-dlp needed. If Hongguo needs an HEVC decoder, install Microsoft's free extension with one click in the player.",
           winS2: "Choose More info › Run anyway if SmartScreen warns; Windows N/KN editions need the OS Media Feature Pack.",
-          winS3: "Press Ctrl+1–Ctrl+7 to switch across all seven modes, and Ctrl+Shift+T to toggle Always on Top.",
-          faqTitle: "FAQ: 7-in-1 Native Desktop Client Questions",
+          winS3: "Press Ctrl+1–Ctrl+5 to switch across all five modes, and Ctrl+Shift+T to toggle Always on Top.",
+          faqTitle: "FAQ: 5-in-1 Native Desktop Client Questions",
           q1: "Is there a desktop app for Hongguo Short Dramas without using an Android emulator?",
-          a1: "Yes. MyDouyin includes a built-in MyHongguo mode natively for macOS (Apple Silicon / Intel) and Windows 10/11 without Android emulators or screen mirroring. Click the top-left switcher or press Cmd+2 / Ctrl+2 for live-action, animated, and AI dramas with rankings, filters, episodes, reviews, danmaku, and local resume.",
-          q2: "How do I switch between Douyin, Hongguo, TikTok, bilibili, YouTube, Renren Video, and MyTV?",
-          a2: "Click the top-left brand switcher pill or press Cmd+1 through Cmd+7 (Ctrl+1–Ctrl+7 on Windows). Untouched modes remain lazily uninitialized with zero background traffic, and switching cleanly checkpoints progress and releases the previous player. Press ? anytime for the full shortcut list.",
+          a1: "Yes. MyDouyin includes a built-in MyHongguo mode natively for macOS (Apple Silicon / Intel) and Windows 10/11 without Android emulators or screen mirroring. Click the top-left switcher or press Cmd+2 / Ctrl+2 for live-action, animated, and AI dramas with a recommendation feed, a Find Dramas search and filter page, rankings, new releases, and tracking. Playback supports episode selection, reviews, danmaku, and local resume.",
+          q2: "How do I switch between Douyin, Hongguo, TikTok, bilibili, and YouTube?",
+          a2: "Click the top-left brand switcher pill or press Cmd+1 through Cmd+5 (Ctrl+1–Ctrl+5 on Windows). Untouched modes remain lazily uninitialized with zero background traffic, and switching cleanly checkpoints progress and releases the previous player. Press ? anytime for the full shortcut list.",
           q3: "Which modes work without logging in?",
-          a3: "MyHongguo works login-free by default with local favorites and resume progress, and you can scan a QR code to sign in and sync favorites and progress across devices. MyTV has no account: you only add sources, and some drive sources ask for a QR login to that drive. MyDouyin, MyBili, MyYouTube, and MyRenren also let you browse public feeds, categories, search, and creator or channel pages and play public videos or episodes without signing in. Login is only needed for personalized feeds, subscriptions, likes, comments, danmaku posting, bilibili AI subtitles, or Renren HD quality and cloud sync.",
+          a3: "MyHongguo works login-free by default with local favorites and resume progress, and you can scan a QR code to sign in and sync favorites and progress across devices. MyDouyin, MyBili, and MyYouTube also let you browse public feeds, categories, search, and creator or channel pages and play public videos or episodes without signing in. Login is only needed for personalized feeds, subscriptions, likes, comments, danmaku posting, or bilibili AI subtitles.",
           q4: "How do I configure a proxy for MyTikTok and MyYouTube without affecting domestic modes?",
-          a4: "MyTikTok (Cmd+3) and MyYouTube (Cmd+5) share the Overseas Proxy setting, which automatically detects your OS system proxy when left blank (picking up changes within 5s) or accepts a manual http:// / socks5:// proxy. MyTV also uses it for site requests, but its video streams try a direct connection first and LAN and Tailscale addresses always stay direct. Douyin, Hongguo, bilibili, and Renren Video stay direct and unaffected.",
+          a4: "MyTikTok (Cmd+3) and MyYouTube (Cmd+5) share the Overseas Proxy setting, which automatically detects your OS system proxy when left blank (picking up changes within 5s) or accepts a manual http:// / socks5:// proxy. Douyin, Hongguo, and bilibili stay direct and unaffected.",
           q5: "Do I need FFmpeg, yt-dlp, or Microsoft Store HEVC extensions on Windows?",
           a5: "No. Windows builds decode video natively through Media Foundation, stream YouTube via pure-Go SABR (no Node/Deno/yt-dlp), and decode Hongguo HEIC covers in pure Go. Hongguo videos are all HEVC: if the decoder is missing, click One-click install in the player to add Microsoft's free HEVC Video Extension. Only Windows N/KN editions need the OS Media Feature Pack.",
           q6: "What if Hongguo fails to load behind a proxy or hits anonymous limits?",
@@ -2719,15 +2513,12 @@
           q7: "How do I open MyDouyin on macOS if Gatekeeper says it cannot be verified?",
           a7: "Because the open-source build is not Apple-notarized yet, drag it into Applications and click Open Anyway in System Settings › Privacy & Security, or run xattr -dr com.apple.quarantine /Applications/MyDouyin.app in Terminal.",
           q8: "Is MyDouyin safe, and where are each mode's sessions and watch lists stored?",
-          a8: "The source code is fully open with zero telemetry or analytics. All sessions (including bilibili-session.json, youtube-session.json, and 0600-permission renren-session.json), cross-mode history (hub.json), favorites, and resume timestamps stay strictly in local OS config folders (~/Library/Application Support on macOS, %APPDATA% on Windows) and persist across updates. MyTV keeps its sources, favorites, and history in the Douyin/tvbox folder.",
-          q9: "Does MyTV come with content? Do alist-tvbox PG subscriptions work?",
-          a9: "MyTV has no built-in sources. Open Sources in MyTV and add a TVBox subscription, an OpenList / WebDAV drive, or an M3U / TXT live source. The recommended way is the /t4/{token} address from System Config → T4 API in the alist-tvbox admin page, which needs no engine and plays Aliyun, Quark, and 115 drives and plugin sources. PG subscriptions (/sub/pg) also work after you install the Android engine in Settings.",
+          a8: "The source code is fully open with zero telemetry or analytics. All sessions (including bilibili-session.json, and youtube-session.json), cross-mode history (hub.json), favorites, and resume timestamps stay strictly in local OS config folders (~/Library/Application Support on macOS, %APPDATA% on Windows) and persist across updates.",
           creditsTitle: "Acknowledgements & Community Links", thanksHead: "Open-Source Credits", thanksIntro: "Built with and inspired by these open-source projects and contributors:",
           thMygo: "Native Go cross-platform UI, OS playback, and delta updates.", thHg: "Open-source Hongguo Short Drama protocol and Go SDK.",
           thPurego: "Calling native OS libraries from Go without CGo.", thH265: "Pure-Go HEVC / HEIC decoding for Windows drama covers.",
-          thFongmi: "Open-source Android client of the TVBox ecosystem. MyTV stays compatible with its config decryption and T4 calls.", thAlistTvbox: "Open-source server that exposes drives and plugin sources as a T4 API, the recommended way to use Aliyun, Quark, and 115 drives in MyTV.", thXiugou: "Upstream of the optional Android source engine (GPL-3.0). It runs type 3 sites in a separate process and is not bundled.",
           friendsHead: "Community Links", friendsIntro: "Recommended open-source and developer community:", ldDesc: "A friendly, open-source and technology community",
-          disclaimer: "MyDouyin is an independent open-source project and is not affiliated with Douyin, Hongguo, TikTok, ByteDance, bilibili, YouTube / Google, or Renren Video. All data remains locally on your machine with zero telemetry or analytics. MyTV does not include, provide, or recommend any content source; everything comes from subscriptions and servers you add yourself."
+          disclaimer: "MyDouyin is an independent open-source project and is not affiliated with Douyin, Hongguo, TikTok, ByteDance, bilibili, or YouTube / Google. All data remains locally on your machine with zero telemetry or analytics."
         }
       };
 
@@ -2898,7 +2689,7 @@
         setTimeout(() => el.classList.remove("pressed"), 210);
       }
       function triggerKeyAction(key) {
-        const keyMap = { "1": "douyin", "2": "hongguo", "3": "tiktok", "4": "bili", "5": "youtube", "6": "renren", "7": "tv" };
+        const keyMap = { "1": "douyin", "2": "hongguo", "3": "tiktok", "4": "bili", "5": "youtube" };
         if (keyMap[key]) {
           flashKey(key);
           setMode(keyMap[key], true, false);
@@ -2918,12 +2709,12 @@
       });
       window.addEventListener("keydown", (e) => {
         if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
-        if ((e.metaKey || e.ctrlKey) && ["1", "2", "3", "4", "5", "6", "7"].includes(e.key)) {
+        if ((e.metaKey || e.ctrlKey) && ["1", "2", "3", "4", "5"].includes(e.key)) {
           e.preventDefault();
           triggerKeyAction(e.key);
           return;
         }
-        if (!e.metaKey && !e.ctrlKey && !e.altKey && ["1", "2", "3", "4", "5", "6", "7", "ArrowLeft", "ArrowRight", "t", "T"].includes(e.key)) {
+        if (!e.metaKey && !e.ctrlKey && !e.altKey && ["1", "2", "3", "4", "5", "ArrowLeft", "ArrowRight", "t", "T"].includes(e.key)) {
           triggerKeyAction(e.key);
         }
       });
@@ -2956,7 +2747,7 @@
         applyLang(currentLang === "zh" ? "en" : "zh");
       });
 
-      // Preserve legacy deep-link hashes (#douyin, #hongguo, #tiktok, #bili, #youtube, #renren, #tv)
+      // Preserve legacy deep-link hashes (#douyin, #hongguo, #tiktok, #bili, #youtube)
       function syncHashMode() {
         const h = location.hash.replace(/^#/, "").toLowerCase();
         if (modeOrder.includes(h)) setMode(h, false, true);

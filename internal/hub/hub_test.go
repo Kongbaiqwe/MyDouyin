@@ -2,7 +2,9 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -169,6 +171,60 @@ func TestLogPersists(t *testing.T) {
 	}
 	if s := again.Searches(0); len(s) != 1 || s[0].Text != "golang" {
 		t.Fatalf("searches reloaded = %+v", s)
+	}
+}
+
+func TestLegacySourcesHiddenButPreserved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.json")
+	data := []byte(`{"version":1,"watched":[
+		{"src":"tiktok","id":"kept","at":"2026-11-30T10:00:00Z"},
+		{"src":"renren","id":"rr","at":"2026-11-30T10:01:00Z"},
+		{"src":"tvbox","id":"tv","at":"2026-11-30T10:02:00Z"},
+		{"src":"unknown","id":"other","at":"2026-11-30T10:03:00Z"}
+	],"searches":[
+		{"src":"tiktok","q":"kept","at":"2026-11-30T10:00:00Z"},
+		{"src":"renren","q":"rr","at":"2026-11-30T10:01:00Z"},
+		{"src":"tvbox","q":"tv","at":"2026-11-30T10:02:00Z"},
+		{"src":"unknown","q":"other","at":"2026-11-30T10:03:00Z"}
+	]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Recent(1); len(got) != 1 || got[0].Source != TikTok {
+		t.Fatalf("visible history = %+v", got)
+	}
+	if got := l.Searches(1); len(got) != 1 || got[0].Source != TikTok {
+		t.Fatalf("visible searches = %+v", got)
+	}
+	if got := Merge(l.Recent(0), []Item{{Source: "unknown", ID: "x"}}); len(got) != 1 || got[0].Source != TikTok {
+		t.Fatalf("merged history = %+v", got)
+	}
+
+	l.Record(Item{Source: Douyin, ID: "new"})
+	l.RecordSearch("rr", Douyin)
+	l.ForgetSearch("")
+	if err := l.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved logFile
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Watched) != 5 || len(saved.Searches) != 3 {
+		t.Fatalf("saved log = %+v", saved)
+	}
+	for _, q := range saved.Searches {
+		if q.Source.Supported() {
+			t.Fatalf("visible search survived clearing: %+v", q)
+		}
 	}
 }
 

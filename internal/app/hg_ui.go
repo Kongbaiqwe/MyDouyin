@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,9 +11,7 @@ import (
 	"douyin/internal/hg"
 )
 
-// hgView renders the full MyHongguo experience: left floating glass dock,
-// top bar with brand switcher / back button + search pill, shared top-right
-// controls, and the active root or pushed sub-page.
+// hgView keeps the recommendation player inside the root chrome unless the user enters theater.
 func (a *app) hgView(c *ui.Context) {
 	h := a.ensureHG()
 	if h.img != nil {
@@ -25,16 +24,16 @@ func (a *app) hgView(c *ui.Context) {
 		a.mainVideo.background(c, pal.bg)
 		if a.theater && a.hgPlaying() {
 			ui.Row(c.Key("hg-theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
-				a.hgPlayerView(c, h, h.top())
+				if f := a.hgActiveFeed(); f != nil && h.top() == f.page {
+					a.hgDiscoverView(c, h)
+				} else {
+					a.hgPlayerView(c, h, h.top())
+				}
 			})
 			return
 		}
 		a.hgDock(c, h, winH)
 		a.topRight(c)
-		if h.root == hgRootOrbit && h.top() == nil && !(h.svc == nil && h.err != "") {
-			a.hgOrbitView(c, h)
-			return
-		}
 		ui.Row(c.Key("hg-main-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c.Key("hg-main")).Grow(1).Children(func() {
 				a.hgTopBar(c, h)
@@ -43,10 +42,8 @@ func (a *app) hgView(c *ui.Context) {
 						a.hgInitErrorView(c, h)
 						return
 					}
-					if p := h.top(); p != nil {
+					if p, f := h.top(), a.hgActiveFeed(); p != nil && (f == nil || p != f.page) {
 						switch p.kind {
-						case hgPageSearch:
-							a.hgSearchView(c, h, p)
 						case hgPageDetail:
 							a.hgDetailView(c, h, p)
 						case hgPagePerson:
@@ -62,7 +59,7 @@ func (a *app) hgView(c *ui.Context) {
 					case hgRootRank:
 						a.hgRankView(c, h)
 					case hgRootFilter:
-						a.hgFilterView(c, h)
+						a.hgFindView(c, h)
 					case hgRootNew:
 						a.hgNewView(c, h)
 					case hgRootTrack:
@@ -97,12 +94,11 @@ func (a *app) hgDock(c *ui.Context, h *hgApp, winH float32) {
 		root  hgRootKind
 	}
 	items := []hgDockItem{
-		{key: "orbit", icon: iconOrbit, label: "引力场", root: hgRootOrbit},
-		{key: "discover", icon: iconCompass, label: "发现", root: hgRootDiscover},
-		{key: "rank", icon: iconTrend, label: "榜单", root: hgRootRank},
-		{key: "filter", icon: iconGrid, label: "分类", root: hgRootFilter},
-		{key: "new", icon: iconSpark, label: "上新", root: hgRootNew},
-		{key: "track", icon: iconDrama, label: "追剧", root: hgRootTrack},
+		{key: "discover", icon: iconCompass, label: hgRootDiscover.title(), root: hgRootDiscover},
+		{key: "filter", icon: iconGrid, label: hgRootFilter.title(), root: hgRootFilter},
+		{key: "rank", icon: iconTrend, label: hgRootRank.title(), root: hgRootRank},
+		{key: "new", icon: iconSpark, label: hgRootNew.title(), root: hgRootNew},
+		{key: "track", icon: iconDrama, label: hgRootTrack.title(), root: hgRootTrack},
 	}
 
 	const dockItemH = float32(42)
@@ -161,12 +157,11 @@ func (a *app) hgDock(c *ui.Context, h *hgApp, winH float32) {
 	})
 }
 
-// hgTopBar matches MyDouyin's topBar geometry: brand switcher or back+title on
-// the left, centered search pill in the middle, DragWindow on empty space.
+// hgTopBar is shared chrome only; Find owns its own search input.
 func (a *app) hgTopBar(c *ui.Context, h *hgApp) {
 	ui.Row(c.Key("hg-topbar")).Height(topBarHeight).Padding(0, 8, 0, brandBarLeft()).Gap(4).AlignItems(ui.Center).DragWindow().Children(func() {
 		a.topLeft(c, "hg-top-left", func() {
-			if top := h.top(); top != nil {
+			if top, f := h.top(), a.hgActiveFeed(); top != nil && (f == nil || top != f.page) {
 				if iconButton(c.Key("hg-back"), iconBack, 18, pal.muted, "返回").Clicked() {
 					a.hgPop()
 				}
@@ -176,33 +171,43 @@ func (a *app) hgTopBar(c *ui.Context, h *hgApp) {
 			}
 		})
 
-		left, fieldW := a.searchField(c)
-		field := ui.Row(c.Key("hg-search-field")).Absolute().Top(10).Left(left).Width(fieldW).Height(36).Radius(12).PaddingStart(14).
-			AlignItems(ui.Center).Background(pal.searchTint).Shadow(0, 6, 18, -8, pal.searchShadow)
-		if c.Focused(h.searchBox) {
-			field.Border(1, pal.focusBorder)
-		} else {
-			field.Border(1, pal.searchBorder)
+	})
+}
+
+func hgFindField(c *ui.Context) (left, width float32) {
+	w, _ := c.Size()
+	left = contentLeft + 24
+	return left, max(0, min(540, w-left-24))
+}
+
+func (a *app) hgFindSearchInput(c *ui.Context, h *hgApp) {
+	_, fieldW := hgFindField(c)
+	field := ui.Row(c.Key("hg-search-field")).Width(fieldW).Height(36).Margin(6, 0, 6, 24).Radius(12).PaddingStart(14).
+		AlignItems(ui.Center).Background(pal.searchTint).
+		Border(1, onOff(c.Focused(h.searchBox), pal.focusBorder, pal.searchBorder))
+	field.Children(func() {
+		in := ui.TextInputBase(c.Key("hg-search"), &h.findQuery).Bind(&h.searchBox).Grow(1).
+			Placeholder("搜索短剧、漫剧、演员…").FontSize(13.5).Label("搜索")
+		if h.findFocus {
+			in.Focus()
+			h.findFocus = false
 		}
-		field.Children(func() {
-			in := ui.TextInputBase(c.Key("hg-search"), &a.query).Bind(&h.searchBox).Grow(1).
-				Placeholder("搜索短剧、漫剧、演员…").FontSize(13.5).Label("搜索")
-			if in.Submitted() {
-				a.hgSearch(a.query)
-			} else if in.Changed() {
+		if in.Submitted() {
+			a.hgSearch(h.findQuery)
+		} else if in.Changed() {
+			if strings.TrimSpace(h.findQuery) == "" {
+				a.hgClearSearch()
+			} else {
 				a.hgSuggest()
 			}
-			if a.query != "" {
-				if iconButton(c.Key("hg-search-clear"), iconClose, 12, pal.muted, "清空搜索").Clicked() {
-					a.query = ""
-					h.sugs, h.sugFor = nil, ""
-				}
-			}
-			ui.Box(c).Width(1).Height(16).Background(pal.hairline)
-			if searchButton(c, "hg-go", fieldW).Clicked() {
-				a.hgSearch(a.query)
-			}
-		})
+		}
+		if h.findQuery != "" && iconButton(c.Key("hg-search-clear"), iconClose, 12, pal.muted, "清空搜索").Clicked() {
+			a.hgClearSearch()
+		}
+		ui.Box(c).Width(1).Height(16).Background(pal.hairline)
+		if searchButton(c, "hg-go", fieldW).Clicked() {
+			a.hgSearch(h.findQuery)
+		}
 	})
 }
 
@@ -210,13 +215,16 @@ func (a *app) hgTopBar(c *ui.Context, h *hgApp) {
 // typing, or Hongguo HotSearch ("猜你想搜" chips + 短剧热搜榜 rows) when empty.
 func (a *app) hgSearchList(c *ui.Context) {
 	h := a.hg
-	if h == nil {
+	if !a.hgSearchAvailable() {
 		return
 	}
-	q := strings.TrimSpace(a.query)
-	left, width := a.searchField(c)
+	q := strings.TrimSpace(h.findQuery)
+	left, width := hgFindField(c)
 
 	if q != "" {
+		if h.findSearch != nil && q == h.findSearch.query {
+			return
+		}
 		var words []string
 		if q == h.sugFor {
 			words = h.sugs[:min(10, len(h.sugs))]
@@ -224,17 +232,17 @@ func (a *app) hgSearchList(c *ui.Context) {
 		if len(words) == 0 && a.hub == nil {
 			return
 		}
-		ui.Column(c.Key("hg-sug-list")).Absolute().Top(52).Left(left).Width(width).Padding(8, 6).Radius(12).
+		ui.Column(c.Key("hg-sug-list")).Absolute().Top(topBarHeight+44).Left(left).Width(width).Padding(8, 6).Radius(12).
 			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
 			a.hubSearchRows(c, q, func(w string) {
-				a.query = w
+				h.findQuery = w
 				a.hgSearch(w)
 			})
 			for _, w := range words {
 				row := ui.Row(c.Key("sug:" + w)).Height(34).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(w)
 				row.HandleInput(func(ev ui.InputEvent) bool {
 					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
-						a.query = w
+						h.findQuery = w
 						a.hgSearch(w)
 						return true
 					}
@@ -264,10 +272,10 @@ func (a *app) hgSearchList(c *ui.Context) {
 		return
 	}
 
-	ui.Column(c.Key("hg-hot-list")).Absolute().Top(52).Left(left).Width(width).Padding(10, 8).Gap(6).Radius(12).
+	ui.Column(c.Key("hg-hot-list")).Absolute().Top(topBarHeight+44).Left(left).Width(width).Padding(10, 8).Gap(6).Radius(12).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
 		a.hubSearchRows(c, "", func(w string) {
-			a.query = w
+			h.findQuery = w
 			a.hgSearch(w)
 		})
 		if len(h.hot.Guesses) > 0 {
@@ -281,7 +289,7 @@ func (a *app) hgSearchList(c *ui.Context) {
 					}
 					chip.HandleInput(func(ev ui.InputEvent) bool {
 						if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
-							a.query = g
+							h.findQuery = g
 							a.hgSearch(g)
 							return true
 						}
@@ -305,7 +313,7 @@ func (a *app) hgSearchList(c *ui.Context) {
 				}
 				row.HandleInput(func(ev ui.InputEvent) bool {
 					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
-						a.query = it.Word
+						h.findQuery = it.Word
 						a.hgSearch(it.Word)
 						return true
 					}
@@ -462,22 +470,6 @@ func (a *app) hgErrorBanner(c *ui.Context, key string, info hg.ErrorInfo, onRetr
 	})
 }
 
-func (a *app) hgDiscoverView(c *ui.Context, h *hgApp) {
-	ui.Row(c.Key("hg-disc-tabs")).Height(42).PaddingX(24).Gap(24).AlignItems(ui.Center).Children(func() {
-		for _, ch := range hgDiscoverChannels {
-			if a.hgUnderlineTab(c, "disc:"+ch, ch, h.discChannel == ch) {
-				a.hgSelectDiscoverChannel(ch)
-			}
-		}
-	})
-	l := h.discoverList(h.discChannel)
-	a.hgSeriesGrid(c, h, "disc:"+h.discChannel, l, "暂无推荐内容", func() {
-		a.hgLoadDiscover(h.discChannel, false)
-	}, func() {
-		a.hgLoadDiscover(h.discChannel, len(l.items) == 0)
-	})
-}
-
 func (a *app) hgRankView(c *ui.Context, h *hgApp) {
 	if len(h.rankContents) > 0 {
 		ui.ScrollHorizontal(c.Key("hg-rank-contents")).Height(40+barGutter).Padding(0, 24, barGutter, 24).Gap(22).AlignItems(ui.Center).Children(func() {
@@ -488,16 +480,21 @@ func (a *app) hgRankView(c *ui.Context, h *hgApp) {
 			}
 		})
 	}
-	if boards := h.activeRankBoards(); len(boards) > 0 {
-		ui.ScrollHorizontal(c.Key("hg-rank-boards")).Height(34+barGutter).Padding(0, 24, barGutter, 24).Gap(8).AlignItems(ui.Center).Children(func() {
-			for _, rb := range boards {
-				if a.hgPill(c, "rb:"+rb.ID, rb.Name, rb.ID == h.rankBoard) {
-					a.hgSelectRankBoard(rb.ID)
+	ui.Row(c.Key("hg-rank-body")).Grow(1).AlignItems(ui.Stretch).Children(func() {
+		if boards := h.activeRankBoards(); len(boards) > 0 {
+			ui.Scroll(c.Key("hg-rank-boards:"+h.rankContent)).Width(112).Padding(6, 6, 12, 12).Gap(6).Children(func() {
+				for _, rb := range boards {
+					if a.hgPill(c, "rb:"+rb.ID, rb.Name, rb.ID == h.rankBoard) {
+						a.hgSelectRankBoard(rb.ID)
+					}
 				}
-			}
-		})
-	}
+			})
+		}
+		a.hgRankList(c, h)
+	})
+}
 
+func (a *app) hgRankList(c *ui.Context, h *hgApp) {
 	nItems := len(h.rankItems)
 	totalRows := nItems + 1
 	h.rankList.KeepOffset = true
@@ -539,25 +536,20 @@ func (a *app) hgRankView(c *ui.Context, h *hgApp) {
 		}
 		it := h.rankItems[row]
 		a.hgRankRow(c, h, row, it)
-	}).Grow(1).Padding(4, 0, 0, 0)
+	}).Grow(1).MinWidth(0).Padding(4, 0, 0, 0)
 }
 
 func (a *app) hgRankRow(c *ui.Context, h *hgApp, idx int, it hg.RankItem) {
 	isActor := it.UserID != "" && it.SeriesID == ""
+	playableID := hgValidRankSeriesID(it.SeriesID)
 	pos := it.Position
 	if pos <= 0 {
 		pos = idx + 1
 	}
 	title := hgFirstNonEmpty(it.Title, it.Actor)
-	ui.Box(c).Padding(4, 24+barGutter, 4, 24).Children(func() {
-		b := ui.ButtonBase(c.Key(fmt.Sprintf("rank-row:%d", idx))).Row().FillWidth().Padding(10, 14).Gap(14).Radius(12).
-			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(title)
-		bg := pal.raised
-		if b.Hovered() {
-			bg = pal.hover
-		}
-		b.Background(bg).Border(1, onOff(b.Hovered(), pal.cardHoverBd, pal.hairline))
-		b.Children(func() {
+	ui.Box(c).Padding(4, 16+barGutter, 4, 8).Children(func() {
+		ui.Row(c.Key(fmt.Sprintf("rank-row:%d", idx))).Padding(10, 12).Gap(12).Radius(12).
+			AlignItems(ui.Center).Background(pal.raised).Border(1, pal.hairline).Children(func() {
 			rankColor := pal.muted
 			switch pos {
 			case 1:
@@ -565,78 +557,119 @@ func (a *app) hgRankRow(c *ui.Context, h *hgApp, idx int, it hg.RankItem) {
 			case 2, 3:
 				rankColor = ui.Hex("#ff9f43")
 			}
-			ui.Box(c).Width(32).Center().Children(func() {
-				ui.Text(c, fmt.Sprintf("#%d", pos)).FontSize(16).FontWeight(800).TextColor(rankColor).SingleLine()
-			})
+			ui.Text(c, fmt.Sprintf("#%d", pos)).FontSize(15).FontWeight(800).TextColor(rankColor).Width(32).SingleLine()
 			if isActor {
 				a.hgAvatar(c, h, hgFirstNonEmpty(it.AvatarURL, it.CoverURL), title, 52)
 			} else {
 				ui.Box(c).Size(54, 72).Radius(8).Clip().Background(pal.well).Children(func() {
 					if bmp := h.img.getSized(it.CoverURL, thumbEdge); bmp != nil {
-						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+						ui.Image(c, bmp).Fill().Fit(ui.Cover).Transition(coverFade)
 					}
 				})
 			}
-			ui.Column(c).Gap(5).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, title).FontSize(14.5).FontWeight(600).TextColor(onOff(b.Hovered(), pal.strong, pal.text)).SingleLine().Shrink(1).MinWidth(0)
-					if isActor {
-						ui.Row(c).Height(20).PaddingX(7).Radius(6).AlignItems(ui.Center).Background(pal.pillBg).Border(1, pal.pillBorder).Children(func() {
-							ui.Text(c, "演员").FontSize(11).TextColor(pal.muted).SingleLine()
-						})
-					} else if it.EpisodeCount > 0 {
-						ui.Text(c, fmt.Sprintf("全%d集", it.EpisodeCount)).FontSize(12).TextColor(pal.muted).SingleLine()
+			ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					name := ui.ButtonBase(c.Key("rank-title")).Label(title).AlignItems(ui.Center).Justify(ui.Start).Shrink(1).MinWidth(0).
+						Disabled(!isActor && it.SeriesID == "")
+					name.Children(func() { ui.Text(c, title).FontSize(14.5).FontWeight(600).TextColor(pal.strong).SingleLine() })
+					if name.Clicked() {
+						if isActor {
+							a.hgOpenPerson(it.UserID, title, hgFirstNonEmpty(it.AvatarURL, it.CoverURL))
+						} else {
+							a.hgOpenDetail(hgRankSeries(it))
+						}
+					}
+					if it.Promoted {
+						hgTag(c, "推广", pal.muted)
 					}
 				})
-				if it.Actor != "" && !isActor {
-					ui.Text(c, "主演："+it.Actor).FontSize(12).TextColor(pal.muted).SingleLine()
+				var meta []string
+				if isActor {
+					meta = append(meta, "演员")
+				} else {
+					if it.EpisodeCount > 0 {
+						meta = append(meta, fmt.Sprintf("%d 集", it.EpisodeCount))
+					}
+					if it.Actor != "" {
+						meta = append(meta, "主演："+it.Actor)
+					}
+				}
+				if it.Score != "" {
+					meta = append(meta, it.Score)
+				}
+				if len(meta) > 0 {
+					ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(pal.muted).SingleLine()
 				}
 				if it.Intro != "" {
 					ui.Text(c, it.Intro).FontSize(12).TextColor(pal.faint).MaxLines(2)
 				}
+				if playableID {
+					ui.Row(c).Gap(6).Wrap().Children(func() {
+						if ui.Button(c.Key("rank-play"), onOff(h.rankPlayID == it.SeriesID, "检查中…", "播放")).Disabled(h.rankPlayID == it.SeriesID).Clicked() {
+							a.hgPlayRankSeries(it)
+						}
+						if ui.Button(c.Key("rank-detail"), "详情").Clicked() {
+							a.hgOpenDetail(hgRankSeries(it))
+						}
+						blocked := a.hgUIBlockedSeries(it.SeriesID)
+						if ui.Button(c.Key("rank-hide"), onOff(blocked, "撤销不想看", "不想看")).Clicked() {
+							a.hgUISetBlockedSeries(it.SeriesID, !blocked)
+						}
+					})
+				}
 			})
-			if it.Score != "" {
-				ui.Row(c).Height(26).PaddingX(10).Radius(13).AlignItems(ui.Center).Background(pal.accent.Alpha(0.12)).Children(func() {
-					ui.Text(c, it.Score).FontSize(12).FontWeight(600).TextColor(pal.accent).SingleLine()
-				})
-			}
 		})
-		if b.Clicked() {
-			if isActor {
-				a.hgOpenPerson(it.UserID, title, hgFirstNonEmpty(it.AvatarURL, it.CoverURL))
-			} else if it.SeriesID != "" {
-				a.hgOpenDetail(hg.Series{
-					ID:           it.SeriesID,
-					Title:        it.Title,
-					CoverURL:     it.CoverURL,
-					Score:        it.Score,
-					Abstract:     it.Intro,
-					EpisodeCount: it.EpisodeCount,
-				})
-			}
-		}
 	})
 }
 
-func (a *app) hgFilterView(c *ui.Context, h *hgApp) {
+func (a *app) hgFindView(c *ui.Context, h *hgApp) {
+	a.hgFindSearchInput(c, h)
+	if p := h.findSearch; p != nil {
+		a.hgSearchView(c, h, p)
+		return
+	}
+	a.hgBrowseFilters(c, h)
+	l := h.findBrowseList()
+	hasFilters := h.hasFindFilters()
+	if !hasFilters {
+		ui.Text(c, "推荐海报墙").Margin(6, 24).FontSize(13).FontWeight(600).TextColor(pal.muted)
+	}
+	a.hgSeriesGrid(c, h, onOff(hasFilters, "find-filter", "find-discover"), l,
+		onOff(hasFilters, "当前筛选条件下暂无剧集", "暂无推荐内容"), func() {
+			a.hgLoadFindBrowse(false)
+		}, func() {
+			a.hgLoadFindBrowse(len(l.items) == 0)
+		})
+}
+
+func (a *app) hgBrowseFilters(c *ui.Context, h *hgApp) {
 	if h.filterPanelErr.Kind != hg.ErrKindNone {
 		ui.Column(c.Key("hg-filter-panel-err")).Padding(12, 24).Children(func() {
 			a.hgErrorBanner(c, "filter-panel", h.filterPanelErr, func() {
 				a.hgLoadFilterPanel(h.filterGenre)
 			})
 		})
+	} else if h.filterPanelLoading {
+		ui.Text(c, "正在载入分类选项…").Margin(6, 24).FontSize(12).TextColor(pal.faint)
 	} else if len(h.filterRows) > 0 {
-		ui.Column(c.Key("hg-filter-panel")).Padding(4, 24, 6, 24).Gap(6).Children(func() {
+		_, height := c.Size()
+		ui.Scroll(c.Key("hg-filter-panel")).Height(min(height*0.42, float32(10+len(h.filterRows)*(36+barGutter)))).Padding(4, 24, 6, 24).Gap(6).Children(func() {
 			for _, row := range h.filterRows {
 				if len(row.Options) == 0 {
 					continue
 				}
 				selectedVal := h.filterSelected[row.Key]
+				if row.Key == "genre" {
+					selectedVal = h.filterGenre
+				}
 				ui.Row(c.Key("frow:" + row.Key)).Gap(10).AlignItems(ui.Center).Children(func() {
 					if row.Name != "" {
 						ui.Text(c, row.Name).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Width(46).SingleLine()
 					}
 					ui.ScrollHorizontal(c.Key("fopts:"+row.Key)).Grow(1).Height(30+barGutter).Padding(0, 0, barGutter, 0).Gap(6).AlignItems(ui.Center).Children(func() {
+						if !slices.ContainsFunc(row.Options, func(opt hg.FilterOption) bool { return opt.Value == "" }) && a.hgPill(c, "fopt-reset:"+row.Key, "全部", selectedVal == "") {
+							a.hgSelectFilterOption(row.Key, "")
+						}
 						for _, opt := range row.Options {
 							on := opt.Value == selectedVal
 							if a.hgPill(c, "fopt:"+row.Key+":"+opt.Value+":"+opt.Name, opt.Name, on) {
@@ -648,15 +681,23 @@ func (a *app) hgFilterView(c *ui.Context, h *hgApp) {
 			}
 		})
 	}
-	l := h.filterResult
-	a.hgSeriesGrid(c, h, "filter", l, "当前筛选条件下暂无剧集", func() {
-		a.hgLoadFilterResults(false)
-	}, func() {
-		a.hgLoadFilterResults(len(l.items) == 0)
-	})
 }
 
 func (a *app) hgNewView(c *ui.Context, h *hgApp) {
+	ui.Row(c.Key("hg-new-tabs")).Height(42).PaddingX(24).Gap(24).AlignItems(ui.Center).Children(func() {
+		if a.hgUnderlineTab(c, "hg-new-picks-tab", "新剧推荐", !h.newCalendar) {
+			h.newCalendar = false
+		}
+		if a.hgUnderlineTab(c, "hg-new-calendar-tab", "上新日历", h.newCalendar) {
+			h.newCalendar = true
+		}
+	})
+	a.hgEnsureNewLoaded()
+	if !h.newCalendar {
+		ui.Text(c, "已上线新剧精选 · 来自近期上新日历（部分剧集）").Margin(8, 24).FontSize(12.5).TextColor(pal.muted)
+		a.hgSeriesGrid(c, h, "new-picks", h.newPicks, "近期没有可展示的已上线新剧", nil, a.hgLoadNewPicks)
+		return
+	}
 	if len(h.newDays) > 0 {
 		ui.ScrollHorizontal(c.Key("hg-new-days")).Height(36+barGutter).Padding(4, 24, barGutter, 24).Gap(8).AlignItems(ui.Center).Children(func() {
 			for _, d := range h.newDays {
@@ -841,12 +882,14 @@ func hgTag(c *ui.Context, text string, tone ui.Color) {
 
 func (a *app) hgSearchView(c *ui.Context, h *hgApp, p *hgPage) {
 	ui.Row(c.Key("hg-search-filters")).Height(40).PaddingX(24).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "体裁").FontSize(12.5).FontWeight(600).TextColor(pal.faint)
 		for _, f := range hgSearchFilters {
 			if a.hgPill(c, "sf:"+f.label, f.label, p.searchFilter == f.value) {
 				a.hgSetSearchFilter(p, f.value)
 			}
 		}
 	})
+	ui.Text(c, "关键词搜索仅支持体裁；主题、设定、背景、排序等仅用于分类浏览。").Margin(4, 24, 8, 24).FontSize(12.5).TextColor(pal.muted)
 	a.hgSeriesGrid(c, h, "search:"+p.query+":"+p.searchFilter, p.results, "没有找到相关短剧或漫剧", func() {
 		a.hgLoadSearch(p, false)
 	}, func() {

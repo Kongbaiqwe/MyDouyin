@@ -856,6 +856,8 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	a.switchMode(modeHongguo)
 	tt.Frame()
 
+	// Exercise ordinary playback and Escape, independently of the feed root.
+	a.hgSelectRoot(hgRootTrack)
 	a.hgOpenPlayer(hg.Series{ID: "ser-ctl", Title: "控制测试"}, []hg.Episode{{ID: "ep-1", Index: 1, Duration: 90 * time.Second}}, 0)
 	tt.Frame()
 	waitUntil(t, a, tt, "player ready", func() bool {

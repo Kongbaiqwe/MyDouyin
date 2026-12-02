@@ -19,12 +19,12 @@ import (
 type hgRootKind uint8
 
 const (
-	hgRootOrbit hgRootKind = iota
-	hgRootDiscover
+	hgRootDiscover hgRootKind = iota
 	hgRootRank
 	hgRootFilter
 	hgRootNew
 	hgRootTrack
+	hgRootOrbit // retired; retained for the dormant Orbit implementation
 )
 
 func (r hgRootKind) title() string {
@@ -32,17 +32,17 @@ func (r hgRootKind) title() string {
 	case hgRootOrbit:
 		return "引力场"
 	case hgRootDiscover:
-		return "发现"
+		return "推荐"
 	case hgRootRank:
-		return "榜单"
+		return "排行榜"
 	case hgRootFilter:
-		return "分类"
+		return "找剧"
 	case hgRootNew:
-		return "上新"
+		return "新剧"
 	case hgRootTrack:
 		return "追剧"
 	default:
-		return "引力场"
+		return "推荐"
 	}
 }
 
@@ -211,6 +211,8 @@ type hgApp struct {
 	rankErr      hg.ErrorInfo
 	rankList     ui.ListState
 	rankGen      int
+	rankPlayGen  int
+	rankPlayID   string
 
 	// Filter
 	filterGenre        string
@@ -223,9 +225,11 @@ type hgApp struct {
 	filterPanelGen     int
 
 	// New releases
-	newDate   string
-	newDays   []hg.NewReleaseDay
-	newResult *hgSeriesList
+	newCalendar bool
+	newDate     string
+	newDays     []hg.NewReleaseDay
+	newResult   *hgSeriesList
+	newPicks    *hgSeriesList
 
 	// Track (favorites, watch history & reservations)
 	trackTab    int  // 0 = 我的追剧, 1 = 最近观看, 2 = 我的预约
@@ -239,7 +243,11 @@ type hgApp struct {
 	resErr       string
 	resList      ui.ListState
 
-	// Search & suggest (the box's text is the app's one a.query)
+	// Search is a view state of the Find root, not a navigation destination.
+	findQuery    string
+	findSearch   *hgPage
+	findFocus    bool
+	hotAttempted bool
 	searchBox    ui.Handle
 	hot          hg.HotSearch
 	hotLoaded    bool
@@ -256,7 +264,10 @@ type hgApp struct {
 	detailCache map[string]*hgDetailCacheEntry
 
 	// Active episode player controller (PR-5).
-	player *hgPlayer
+	player     *hgPlayer
+	parkedFeed *hgPlayer
+	forYouOpen bool
+	uiPrefs    *hg.FeedPreferences
 
 	// Signed-in Hongguo account and its cloud data (hg_sync.go).
 	auth hgAuth
@@ -265,12 +276,14 @@ type hgApp struct {
 func newHGApp(cfg hg.Config) *hgApp {
 	return &hgApp{
 		cfg:            cfg,
+		root:           hgRootDiscover,
 		discChannel:    hgDiscoverChannels[0],
 		discPages:      map[string]*hgSeriesList{},
 		rankSeen:       map[string]bool{},
 		filterSelected: map[string]string{},
 		filterResult:   newHGSeriesList(),
 		newResult:      newHGSeriesList(),
+		newPicks:       newHGSeriesList(),
 		suggestDelay:   hgSuggestDelay,
 		actorIDs:       map[string]string{},
 		detailCache:    map[string]*hgDetailCacheEntry{},
@@ -412,15 +425,31 @@ func (a *app) hgPop() {
 }
 
 func (a *app) hgSelectRoot(r hgRootKind) {
+	a.hgSelectRootWithLoad(r, true)
+}
+
+func (a *app) hgSelectRootWithLoad(r hgRootKind, load bool) {
+	if r >= hgRootOrbit {
+		return
+	}
 	h := a.ensureHG()
+	if f := a.hgActiveFeed(); f != nil && h.top() == f.page && h.root == r {
+		a.hgRefreshRecommendation()
+		return
+	}
 	if h.player != nil {
 		a.hgStopPlayer()
 	}
+	h.parkedFeed, h.forYouOpen = nil, false
+	h.sugSeq++
+	h.findFocus = false
 	if h.root != r {
 		h.closeStackPrefetch()
 		h.root = r
 		h.stack = nil
-		a.hgEnsureRootLoaded()
+		if load {
+			a.hgEnsureRootLoaded()
+		}
 		if r == hgRootTrack {
 			a.hgRefreshCloud()
 		}
@@ -429,14 +458,14 @@ func (a *app) hgSelectRoot(r hgRootKind) {
 	if len(h.stack) > 0 {
 		h.closeStackPrefetch()
 		h.stack = nil
-		a.hgEnsureRootLoaded()
+		if load {
+			a.hgEnsureRootLoaded()
+		}
 		return
 	}
-	if r == hgRootOrbit {
-		a.hgCycleOrbit()
-		return
+	if load {
+		a.hgRefreshRoot()
 	}
-	a.hgRefreshRoot()
 }
 
 func (a *app) hgEnsureActiveLoaded() {
@@ -444,7 +473,7 @@ func (a *app) hgEnsureActiveLoaded() {
 		return
 	}
 	a.hgCheckAuth()
-	a.hgLoadHotSearch()
+	a.hgResumeRecommendation()
 	if top := a.hg.top(); top != nil {
 		if top.kind == hgPagePlayer {
 			a.hgEnsurePlayerResumed()
@@ -460,27 +489,16 @@ func (a *app) hgEnsureRootLoaded() {
 		return
 	}
 	switch h.root {
-	case hgRootOrbit:
-		a.hgEnsureOrbitLoaded()
 	case hgRootDiscover:
-		l := h.discoverList(h.discChannel)
-		if !l.loaded && !l.loading && l.err.Kind == hg.ErrKindNone {
-			a.hgLoadDiscover(h.discChannel, true)
-		}
+		// Start the feed from the visible stage, not during a mode/deep-link jump.
 	case hgRootRank:
 		if !h.rankLoaded && !h.rankLoading && h.rankErr.Kind == hg.ErrKindNone {
 			a.hgLoadRank(true)
 		}
 	case hgRootFilter:
-		if !h.filterPanelLoaded && !h.filterPanelLoading && h.filterPanelErr.Kind == hg.ErrKindNone {
-			a.hgLoadFilterPanel(h.filterGenre)
-		} else if h.filterPanelLoaded && !h.filterResult.loaded && !h.filterResult.loading && h.filterResult.err.Kind == hg.ErrKindNone {
-			a.hgLoadFilterResults(true)
-		}
+		a.hgEnsureFindLoaded()
 	case hgRootNew:
-		if !h.newResult.loaded && !h.newResult.loading && h.newResult.err.Kind == hg.ErrKindNone {
-			a.hgLoadNewReleases(true)
-		}
+		a.hgEnsureNewLoaded()
 	case hgRootTrack:
 		// Local HistoryStore; read directly on render.
 	}
@@ -492,20 +510,19 @@ func (a *app) hgRefreshRoot() {
 		return
 	}
 	switch h.root {
-	case hgRootOrbit:
-		a.hgCycleOrbit()
 	case hgRootDiscover:
-		a.hgLoadDiscover(h.discChannel, true)
+		a.hgRefreshRecommendation()
 	case hgRootRank:
 		a.hgLoadRank(true)
 	case hgRootFilter:
-		if !h.filterPanelLoaded {
-			a.hgLoadFilterPanel(h.filterGenre)
+		if h.findSearch != nil {
+			a.hgLoadSearch(h.findSearch, true)
 		} else {
-			a.hgLoadFilterResults(true)
+			a.hgLoadFilterPanel(h.filterGenre)
+			a.hgLoadFindBrowse(true)
 		}
 	case hgRootNew:
-		a.hgLoadNewReleases(true)
+		a.hgRefreshNew()
 	case hgRootTrack:
 		h.trackList = ui.ListState{}
 		a.hgRefreshCloud()
@@ -539,54 +556,31 @@ func (a *app) hgRetryIfErrored() {
 		return
 	}
 	switch h.root {
-	case hgRootOrbit:
-		a.hgRetryOrbit(h)
 	case hgRootDiscover:
-		l := h.discoverList(h.discChannel)
-		if l.err.Kind != hg.ErrKindNone {
-			a.hgLoadDiscover(h.discChannel, len(l.items) == 0)
-		}
+		a.hgRetryRecommendation()
 	case hgRootRank:
 		if h.rankErr.Kind != hg.ErrKindNone {
 			a.hgLoadRank(len(h.rankItems) == 0)
 		}
 	case hgRootFilter:
-		if h.filterPanelErr.Kind != hg.ErrKindNone {
-			a.hgLoadFilterPanel(h.filterGenre)
-		} else if h.filterResult.err.Kind != hg.ErrKindNone {
-			a.hgLoadFilterResults(len(h.filterResult.items) == 0)
+		if p := h.findSearch; p != nil {
+			if p.results.err.Kind != hg.ErrKindNone {
+				a.hgLoadSearch(p, len(p.results.items) == 0)
+			}
+		} else {
+			if h.filterPanelErr.Kind != hg.ErrKindNone {
+				a.hgLoadFilterPanel(h.filterGenre)
+			}
+			if l := h.findBrowseList(); l.err.Kind != hg.ErrKindNone {
+				a.hgLoadFindBrowse(len(l.items) == 0)
+			}
 		}
 	case hgRootNew:
-		if h.newResult.err.Kind != hg.ErrKindNone {
+		if h.newCalendar && h.newResult.err.Kind != hg.ErrKindNone {
 			a.hgLoadNewReleases(len(h.newResult.items) == 0)
+		} else if !h.newCalendar && h.newPicks.err.Kind != hg.ErrKindNone {
+			a.hgLoadNewPicks()
 		}
-	}
-}
-
-func (a *app) hgSelectDiscoverChannel(ch string) {
-	h := a.ensureHG()
-	if ch == "" {
-		ch = hgDiscoverChannels[0]
-	}
-	if h.discChannel == ch {
-		a.hgLoadDiscover(ch, true)
-		return
-	}
-	h.discChannel = ch
-	l := h.discoverList(ch)
-	if !l.loaded && !l.loading {
-		a.hgLoadDiscover(ch, true)
-	}
-}
-
-func (a *app) hgPrefetchDiscoverCovers(h *hgApp, channel string) {
-	if h == nil || h.img == nil {
-		return
-	}
-	l := h.discoverList(channel)
-	n := min(len(l.items), 12)
-	for i := range n {
-		h.img.getSized(l.items[i].CoverURL, coverEdge)
 	}
 }
 
@@ -618,7 +612,7 @@ func (a *app) hgLoadDiscover(channel string, reset bool) {
 		page, err := svc.Discover(ctx, channel, cursor)
 		cancel()
 		a.post(func() {
-			if l.gen != gen {
+			if a.hg != h || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -641,7 +635,6 @@ func (a *app) hgLoadDiscover(channel string, reset bool) {
 			nextCursor := page.Cursor
 			l.hasMore = page.HasMore && nextCursor != "" && nextCursor != cursor
 			l.cursor = nextCursor
-			a.hgPrefetchDiscoverCovers(h, channel)
 			a.saveHGDiscoverCache(channel, l.items)
 			a.onHGOrbitChannelLoaded(h, channel)
 		})
@@ -650,10 +643,10 @@ func (a *app) hgLoadDiscover(channel string, reset bool) {
 
 func (a *app) hgLoadHotSearch() {
 	h := a.hg
-	if h == nil || h.svc == nil || h.hotLoaded || h.hotLoading {
+	if !a.hgSearchAvailable() || h.svc == nil || h.hotLoaded || h.hotLoading || h.hotAttempted {
 		return
 	}
-	h.hotLoading = true
+	h.hotAttempted, h.hotLoading = true, true
 	svc := h.svc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
@@ -674,11 +667,11 @@ func (a *app) hgLoadHotSearch() {
 
 func (a *app) hgSuggest() {
 	h := a.hg
-	if h == nil || h.svc == nil {
+	if !a.hgSearchAvailable() || h.svc == nil {
 		return
 	}
 	h.sugSeq++
-	seq, q := h.sugSeq, strings.TrimSpace(a.query)
+	seq, q := h.sugSeq, strings.TrimSpace(h.findQuery)
 	if q == "" {
 		h.sugs, h.sugFor = nil, ""
 		return
@@ -694,7 +687,7 @@ func (a *app) hgSuggest() {
 	go func() {
 		time.Sleep(delay)
 		a.post(func() {
-			if a.hg != h || seq != h.sugSeq {
+			if a.hg != h || !a.hgSearchAvailable() || seq != h.sugSeq {
 				return
 			}
 			go func() {
@@ -705,7 +698,7 @@ func (a *app) hgSuggest() {
 					return
 				}
 				a.post(func() {
-					if a.hg != h || seq != h.sugSeq {
+					if a.hg != h || !a.hgSearchAvailable() || seq != h.sugSeq {
 						return
 					}
 					h.sugs, h.sugFor = ws, q
@@ -715,35 +708,74 @@ func (a *app) hgSuggest() {
 	}()
 }
 
+// hgSearchAvailable gates the field, keyboard focus and dropdown together.
+func (a *app) hgSearchAvailable() bool {
+	h := a.hg
+	return a.mode == modeHongguo && h != nil && h.root == hgRootFilter && h.top() == nil
+}
+
 func (a *app) hgSearch(query string) {
 	q := strings.TrimSpace(query)
 	if q == "" {
+		a.hgClearSearch()
 		return
+	}
+	h := a.ensureHG()
+	if h.root != hgRootFilter || h.top() != nil {
+		a.hgSelectRootWithLoad(hgRootFilter, false)
 	}
 	if a.hub != nil {
 		a.hub.RecordSearch(q, hub.Hongguo)
 	}
-	h := a.ensureHG()
-	a.query = q
-	if top := h.top(); top != nil && top.kind == hgPageSearch {
-		if top.query == q {
-			a.hgLoadSearch(top, true)
-			return
+	h.findQuery = q
+	h.sugSeq++
+	p := h.findSearch
+	if p == nil {
+		p = &hgPage{kind: hgPageSearch, searchFilter: hgKeywordGenre(h.filterGenre), results: newHGSeriesList()}
+		h.findSearch = p
+	}
+	p.query = q
+	a.hgLoadSearch(p, true)
+}
+
+func hgKeywordGenre(genre string) string {
+	switch genre {
+	case "short_play":
+		return "真人剧"
+	case "comic_series":
+		return "漫剧"
+	case "ai_series":
+		return "AI剧"
+	}
+	for _, option := range hgSearchFilters {
+		if option.value == genre {
+			return option.value
 		}
-		top.query = q
-		top.title = "搜索：" + q
-		top.searchFilter = ""
-		a.hgLoadSearch(top, true)
+	}
+	return ""
+}
+
+func (a *app) hgClearSearch() {
+	h := a.hg
+	if !a.hgSearchAvailable() {
 		return
 	}
-	p := &hgPage{
-		kind:    hgPageSearch,
-		title:   "搜索：" + q,
-		query:   q,
-		results: newHGSeriesList(),
+	if h.findSearch != nil {
+		h.findSearch.results.reset()
+		h.findSearch = nil
 	}
-	h.stack = append(h.stack, p)
-	a.hgLoadSearch(p, true)
+	h.findQuery, h.sugFor, h.sugs = "", "", nil
+	h.sugSeq++
+	h.filterResult.reset()
+	if h.filterGenre != "" {
+		h.filterPanelLoaded = false
+		h.filterPanelLoading = false
+		h.filterPanelErr = hg.ErrorInfo{}
+		h.filterPanelGen++
+	}
+	h.filterGenre, h.filterSelected = "", nil
+	h.discoverList(hgDiscoverChannels[0]).list = ui.ListState{}
+	a.hgEnsureFindLoaded()
 }
 
 func (a *app) hgSetSearchFilter(p *hgPage, filter string) {
@@ -780,7 +812,7 @@ func (a *app) hgLoadSearch(p *hgPage, reset bool) {
 		page, err := svc.Search(ctx, q, cursor, filters)
 		cancel()
 		a.post(func() {
-			if l.gen != gen {
+			if a.hg != h || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -959,44 +991,94 @@ func (a *app) hgLoadFilterPanel(genre string) {
 			h.filterPanelLoaded = true
 			h.filterPanelErr = hg.ErrorInfo{}
 			h.filterRows = rows
-			if h.filterSelected == nil {
-				h.filterSelected = map[string]string{}
-			}
+			// The panel is genre-dependent: keep only choices present in it.
+			valid := make(map[string]string)
 			for _, row := range rows {
-				if _, exists := h.filterSelected[row.Key]; exists {
-					continue
-				}
-				for _, opt := range row.Options {
-					if opt.Selected {
-						h.filterSelected[row.Key] = opt.Value
-						if row.Key == "genre" && h.filterGenre == "" {
-							h.filterGenre = opt.Value
+				if selected := h.filterSelected[row.Key]; selected != "" {
+					for _, opt := range row.Options {
+						if opt.Value == selected {
+							valid[row.Key] = selected
+							break
 						}
-						break
 					}
 				}
 			}
-			a.hgLoadFilterResults(true)
+			changed := !maps.Equal(h.filterSelected, valid)
+			h.filterSelected = valid
+			if changed {
+				h.filterResult.reset()
+			}
+			if a.hgSearchAvailable() && h.findSearch == nil {
+				a.hgEnsureFindLoaded()
+			}
 		})
 	}()
 }
 
+func (h *hgApp) hasFindFilters() bool {
+	return h.filterGenre != "" || len(h.filterSelected) != 0
+}
+
+func (h *hgApp) findBrowseList() *hgSeriesList {
+	if h.hasFindFilters() {
+		return h.filterResult
+	}
+	return h.discoverList(hgDiscoverChannels[0])
+}
+
+func (a *app) hgEnsureFindLoaded() {
+	h := a.hg
+	if h.findSearch != nil {
+		return
+	}
+	if !h.filterPanelLoaded && !h.filterPanelLoading && h.filterPanelErr.Kind == hg.ErrKindNone {
+		a.hgLoadFilterPanel(h.filterGenre)
+	}
+	l := h.findBrowseList()
+	if (!l.loaded || l.stale) && !l.loading && l.err.Kind == hg.ErrKindNone {
+		a.hgLoadFindBrowse(true)
+	}
+}
+
+func (a *app) hgLoadFindBrowse(reset bool) {
+	h := a.hg
+	if !h.hasFindFilters() {
+		a.hgLoadDiscover(hgDiscoverChannels[0], reset)
+	} else if !h.filterPanelLoading {
+		a.hgLoadFilterResults(reset)
+	}
+}
+
 func (a *app) hgSelectFilterOption(rowKey, value string) {
 	h := a.hg
-	if h == nil {
+	if h == nil || h.findSearch != nil {
 		return
 	}
-	if h.filterSelected == nil {
-		h.filterSelected = map[string]string{}
-	}
-	if h.filterSelected[rowKey] == value {
-		return
-	}
-	h.filterSelected[rowKey] = value
 	if rowKey == "genre" {
+		if h.filterGenre == value {
+			return
+		}
 		h.filterGenre = value
+		h.filterSelected = nil // the remaining rows depend on genre
+		h.filterPanelLoaded = false
+		h.filterResult.reset()
+		a.hgLoadFilterPanel(value)
+	} else {
+		if h.filterPanelLoading || h.filterSelected[rowKey] == value {
+			return
+		}
+		if value == "" {
+			delete(h.filterSelected, rowKey)
+		} else {
+			if h.filterSelected == nil {
+				h.filterSelected = make(map[string]string)
+			}
+			h.filterSelected[rowKey] = value
+		}
+		h.filterResult.reset()
 	}
-	a.hgLoadFilterResults(true)
+	h.discoverList(hgDiscoverChannels[0]).list = ui.ListState{}
+	a.hgEnsureFindLoaded()
 }
 
 func (a *app) hgLoadFilterResults(reset bool) {
@@ -1023,7 +1105,7 @@ func (a *app) hgLoadFilterResults(reset bool) {
 		page, err := svc.ShortFilter(ctx, genre, sel, cursor)
 		cancel()
 		a.post(func() {
-			if l.gen != gen {
+			if a.hg != h || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -1073,10 +1155,15 @@ func (a *app) hgLoadNewReleases(reset bool) {
 	gen, date, cursor, svc := l.gen, h.newDate, l.cursor, h.svc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
+		// The opaque SDK cursor has its own server date (even when the
+		// response omits that date from its tab list).
+		if cursor != "" {
+			date = ""
+		}
 		page, err := svc.NewReleases(ctx, date, cursor)
 		cancel()
 		a.post(func() {
-			if l.gen != gen {
+			if a.hg != h || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -1088,15 +1175,14 @@ func (a *app) hgLoadNewReleases(reset bool) {
 			l.err = hg.ErrorInfo{}
 			if len(page.Days) > 0 {
 				h.newDays = page.Days
-				if h.newDate == "" {
+				// Only a first page may normalize the selected date; subsequent
+				// pages belong to the date that owns their cursor.
+				if cursor == "" {
 					for _, d := range page.Days {
 						if d.Selected {
 							h.newDate = d.Date
 							break
 						}
-					}
-					if h.newDate == "" {
-						h.newDate = page.Days[0].Date
 					}
 				}
 			}
@@ -1113,6 +1199,10 @@ func (a *app) hgOpenDetail(seed hg.Series) {
 		return
 	}
 	h := a.ensureHG()
+	a.hgParkRecommendation()
+	if h.parkedFeed != nil && (a.theater || a.fullScreen()) {
+		a.setFullScreen(false)
+	}
 	a.hgSeenRelease(seed.ID)
 	title := seed.Title
 	if title == "" {
@@ -1605,7 +1695,7 @@ func (a *app) hgLoadPersonWorks(p *hgPage, reset bool) {
 		}
 		cancel()
 		a.post(func() {
-			if l.gen != gen {
+			if a.hg != h || l.gen != gen {
 				return
 			}
 			l.loading = false

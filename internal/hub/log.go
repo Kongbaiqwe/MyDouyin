@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-// maxWatched and maxSearches bound what the log keeps, newest first.
+// maxWatched and maxSearches bound current sources, newest first. Records
+// for unavailable sources are kept on disk but never surfaced.
 const (
 	maxWatched  = 2000
 	maxSearches = 60
@@ -76,7 +77,7 @@ func OpenLog(path string) (*Log, error) {
 // A key recorded again takes this play's episode, keeps the further progress
 // within one episode, and any metadata the earlier record had and this lacks.
 func (l *Log) Record(it Item) {
-	if l == nil || it.ID == "" {
+	if l == nil || it.ID == "" || !it.Source.Supported() {
 		return
 	}
 	at := it.WatchedAt
@@ -94,16 +95,13 @@ func (l *Log) Record(it Item) {
 	l.scheduleLocked()
 }
 
-// Recent is the timeline, newest first, up to limit (all when 0).
+// Recent is the supported sources' timeline, newest first, up to limit (all when 0).
 func (l *Log) Recent(limit int) []Item {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
-	out := make([]Item, 0, len(l.watched))
-	for _, it := range l.watched {
-		out = append(out, it)
-	}
+	out := l.supportedWatchedLocked()
 	l.mu.Unlock()
 	sortNewest(out)
 	return clip(out, limit)
@@ -113,26 +111,31 @@ func (l *Log) Recent(limit int) []Item {
 // the front instead of listing it twice.
 func (l *Log) RecordSearch(q string, source Source) {
 	q = strings.TrimSpace(q)
-	if l == nil || q == "" {
+	if l == nil || q == "" || !source.Supported() {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for i, old := range l.searches {
-		if strings.EqualFold(old.Text, q) {
-			l.searches = append(l.searches[:i], l.searches[i+1:]...)
-			break
+	l.searches = append(l.searches, Query{})
+	copy(l.searches[1:], l.searches)
+	l.searches[0] = Query{Text: q, Source: source, At: l.now()}
+	count := 1
+	kept := l.searches[:1]
+	for _, old := range l.searches[1:] {
+		if old.Source.Supported() {
+			if count >= maxSearches || strings.EqualFold(old.Text, q) {
+				continue
+			}
+			count++
 		}
+		kept = append(kept, old)
 	}
-	l.searches = append([]Query{{Text: q, Source: source, At: l.now()}}, l.searches...)
-	if len(l.searches) > maxSearches {
-		l.searches = l.searches[:maxSearches]
-	}
+	l.searches = kept
 	l.scheduleLocked()
 }
 
-// ForgetSearch drops q from the recent searches; ForgetSearch("") drops them
-// all.
+// ForgetSearch drops q from the visible recent searches; ForgetSearch("")
+// clears all visible searches.
 func (l *Log) ForgetSearch(q string) {
 	if l == nil {
 		return
@@ -142,7 +145,7 @@ func (l *Log) ForgetSearch(q string) {
 	defer l.mu.Unlock()
 	kept := l.searches[:0]
 	for _, s := range l.searches {
-		if q != "" && !strings.EqualFold(s.Text, q) {
+		if !s.Source.Supported() || (q != "" && !strings.EqualFold(s.Text, q)) {
 			kept = append(kept, s)
 		}
 	}
@@ -150,14 +153,19 @@ func (l *Log) ForgetSearch(q string) {
 	l.scheduleLocked()
 }
 
-// Searches is the recent searches, newest first.
+// Searches is the supported sources' recent searches, newest first.
 func (l *Log) Searches(limit int) []Query {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	out := append([]Query(nil), l.searches...)
+	var out []Query
+	for _, s := range l.searches {
+		if s.Source.Supported() {
+			out = append(out, s)
+		}
+	}
+	l.mu.Unlock()
 	sort.SliceStable(out, func(i, j int) bool { return out[i].At.After(out[j].At) })
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
@@ -221,13 +229,23 @@ func (l *Log) write() error {
 	return nil
 }
 
+func (l *Log) supportedWatchedLocked() []Item {
+	items := make([]Item, 0, len(l.watched))
+	for _, it := range l.watched {
+		if it.Source.Supported() {
+			items = append(items, it)
+		}
+	}
+	return items
+}
+
 func (l *Log) pruneLocked() {
 	if len(l.watched) <= maxWatched {
 		return
 	}
-	items := make([]Item, 0, len(l.watched))
-	for _, it := range l.watched {
-		items = append(items, it)
+	items := l.supportedWatchedLocked()
+	if len(items) <= maxWatched {
+		return
 	}
 	sortNewest(items)
 	for _, drop := range items[maxWatched:] {

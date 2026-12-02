@@ -47,7 +47,9 @@ func (f *fakeHGService) ShortFilter(context.Context, string, map[string]string, 
 func (f *fakeHGService) NewReleases(context.Context, string, string) (hg.NewReleasePage, error) {
 	return hg.NewReleasePage{}, nil
 }
-func (f *fakeHGService) GetSeries(context.Context, string) (hg.Series, error) { return hg.Series{}, nil }
+func (f *fakeHGService) GetSeries(context.Context, string) (hg.Series, error) {
+	return hg.Series{}, nil
+}
 func (f *fakeHGService) ListEpisodes(context.Context, string) ([]hg.Episode, error) {
 	return nil, nil
 }
@@ -252,6 +254,32 @@ func TestSettingsModeAndHGRoundTrip(t *testing.T) {
 	}
 }
 
+func TestStoredModeCompatibility(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want appMode
+	}{
+		{`0`, modeDouyin}, {`1`, modeHongguo}, {`2`, modeTikTok}, {`3`, modeBili}, {`4`, modeYouTube},
+		{`"DOUYIN"`, modeDouyin}, {`"hongguo"`, modeHongguo}, {`"tiktok"`, modeTikTok}, {`"bili"`, modeBili}, {`"yt"`, modeYouTube},
+		{`5`, modeDouyin}, {`6`, modeDouyin}, {`257`, modeDouyin}, {`null`, modeDouyin},
+		{`"renren"`, modeDouyin}, {`"rrtv"`, modeDouyin}, {`"rrsp"`, modeDouyin},
+		{`"tvbox"`, modeDouyin}, {`"tv"`, modeDouyin}, {`"  MyTV  "`, modeDouyin},
+	}
+	file := filepath.Join(t.TempDir(), "settings.json")
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			if err := os.WriteFile(file, []byte(`{"mode":`+tc.raw+`,"volume":0.6,"autoNext":true}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			a := &app{}
+			a.loadSettings(file)
+			if a.mode != tc.want || a.volume != 0.6 || !a.autoNext {
+				t.Fatalf("loadSettings: mode=%v want %v, volume=%v autoNext=%v", a.mode, tc.want, a.volume, a.autoNext)
+			}
+		})
+	}
+}
+
 func TestHongguoShellViewAndAccentIsolation(t *testing.T) {
 	origLightAccent := lightPal.accent
 	origDarkAccent := darkPal.accent
@@ -267,9 +295,14 @@ func TestHongguoShellViewAndAccentIsolation(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 
-	for _, want := range []string{"MyHongguo", "双星", "真人剧", "漫剧", "追剧"} {
+	for _, want := range []string{"MyHongguo", "推荐", "真人剧", "漫剧", "猜你喜欢"} {
 		if !tt.HasText(want) {
-			t.Fatalf("Hongguo view missing %q: %q", want, tt.Texts())
+			t.Fatalf("Hongguo recommendation view missing %q: %q", want, tt.Texts())
+		}
+	}
+	for _, want := range []string{"找剧", "追剧"} {
+		if _, ok := tt.Find(want); !ok {
+			t.Fatalf("Hongguo dock missing %q", want)
 		}
 	}
 	// Douyin-only top-right controls must be hidden in MyHongguo mode.
@@ -414,18 +447,18 @@ func TestBrandSwitcherPositionUnifiedAcrossModesAndPages(t *testing.T) {
 	dyPicksX, dyPicksY := measure("Douyin 精选")
 
 	a.switchMode(modeHongguo)
-	hgOrbitX, hgOrbitY := measure("Hongguo 引力场")
+	hgRecommendX, hgRecommendY := measure("Hongguo 推荐")
 
-	a.hgSelectRoot(hgRootDiscover)
-	hgDiscX, hgDiscY := measure("Hongguo 发现")
+	a.hgSelectRoot(hgRootFilter)
+	hgFindX, hgFindY := measure("Hongguo 找剧")
 
 	for _, tc := range []struct {
 		name string
 		x, y float32
 	}{
 		{"Douyin 精选", dyPicksX, dyPicksY},
-		{"Hongguo 引力场", hgOrbitX, hgOrbitY},
-		{"Hongguo 发现", hgDiscX, hgDiscY},
+		{"Hongguo 推荐", hgRecommendX, hgRecommendY},
+		{"Hongguo 找剧", hgFindX, hgFindY},
 	} {
 		if tc.x != dyOrbitX || tc.y != dyOrbitY {
 			t.Fatalf("brand switcher jumped on %s: got (%v, %v), want (%v, %v)", tc.name, tc.x, tc.y, dyOrbitX, dyOrbitY)
@@ -444,7 +477,6 @@ func TestBrandLogoPerMode(t *testing.T) {
 		{modeTikTok, tiktokLogo},
 		{modeBili, biliLogo},
 		{modeYouTube, youtubeLogo},
-		{modeRenren, renrenLogo},
 	}
 	seen := make(map[*ui.Bitmap]appMode, len(cases))
 	for _, tc := range cases {
@@ -470,7 +502,6 @@ func TestModeLogosTransparentCorners(t *testing.T) {
 		{"tiktok_logo.png", tiktokLogoPNG},
 		{"bili_logo.png", biliLogoPNG},
 		{"youtube_logo.png", youtubeLogoPNG},
-		{"renren_logo.png", renrenLogoPNG},
 	}
 	for _, asset := range assets {
 		img, err := png.Decode(bytes.NewReader(asset.raw))

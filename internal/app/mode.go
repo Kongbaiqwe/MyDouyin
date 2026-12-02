@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -11,24 +12,19 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/hg"
-	"douyin/internal/rr"
-	"douyin/internal/tvbox"
 	"douyin/internal/yt"
 )
 
 // appMode selects which top-level product surface is active in the window.
 type appMode uint8
 
-// modeTikTok shows TikTok on MyDouyin's short-video surface: the same pages
-// and player, with TikTok's state swapped in (swapVideoState).
+// These IDs are persisted; do not renumber them or reuse 5 (Renren) or 6 (TVBox).
 const (
-	modeDouyin appMode = iota
-	modeHongguo
-	modeTikTok
-	modeBili
-	modeYouTube
-	modeRenren
-	modeTVBox
+	modeDouyin  appMode = 0
+	modeHongguo appMode = 1
+	modeTikTok  appMode = 2 // shares the short-video surface via swapVideoState
+	modeBili    appMode = 3
+	modeYouTube appMode = 4
 )
 
 func (m appMode) String() string {
@@ -41,10 +37,6 @@ func (m appMode) String() string {
 		return "bilibili"
 	case modeYouTube:
 		return "youtube"
-	case modeRenren:
-		return "renren"
-	case modeTVBox:
-		return "tvbox"
 	}
 	return "douyin"
 }
@@ -59,12 +51,32 @@ func parseAppMode(s string) appMode {
 		return modeBili
 	case "youtube", "yt":
 		return modeYouTube
-	case "renren", "rrtv", "rrsp":
-		return modeRenren
-	case "tvbox", "tv", "mytv":
-		return modeTVBox
+	case "renren", "rrtv", "rrsp", "tvbox", "tv", "mytv":
+		return modeDouyin
 	}
 	return modeDouyin
+}
+
+// parseStoredAppMode accepts the current string names and legacy numeric IDs.
+func parseStoredAppMode(raw json.RawMessage) appMode {
+	var id appMode
+	if err := json.Unmarshal(raw, &id); err == nil {
+		return normalizeAppMode(id)
+	}
+	var name string
+	if err := json.Unmarshal(raw, &name); err == nil {
+		return parseAppMode(name)
+	}
+	return modeDouyin
+}
+
+func normalizeAppMode(m appMode) appMode {
+	switch m {
+	case modeDouyin, modeHongguo, modeTikTok, modeBili, modeYouTube:
+		return m
+	default: // retired and unknown IDs fall back to Douyin
+		return modeDouyin
+	}
 }
 
 // isShortVideo reports whether the shared Douyin/TikTok short-video surface
@@ -83,10 +95,6 @@ func (a *app) windowTitle() string {
 		return "MyBili"
 	case modeYouTube:
 		return "MyYouTube"
-	case modeRenren:
-		return "MyRenren"
-	case modeTVBox:
-		return "MyTV"
 	}
 	return "MyDouyin"
 }
@@ -101,10 +109,6 @@ func (a *app) brandLogo() *ui.Bitmap {
 		return biliLogo
 	case modeYouTube:
 		return youtubeLogo
-	case modeRenren:
-		return renrenLogo
-	case modeTVBox:
-		return tvboxLogo
 	}
 	return logo
 }
@@ -173,11 +177,7 @@ func (a *app) ensureHG() *hgApp {
 		res, _ = hg.NewReservationStore("")
 	}
 	h.res = res
-	for _, ch := range hgDiscoverChannels {
-		a.loadHGDiscoverCache(h, ch)
-	}
-	a.hgPrefetchOrbitCovers(h)
-	a.hgPrefetchDiscoverCovers(h, hgDiscoverChannels[0])
+	a.loadHGDiscoverCache(h, hgDiscoverChannels[0])
 	a.hg = h
 	return h
 }
@@ -256,6 +256,7 @@ func (a *app) hgSuspend() {
 	if a.hg != nil {
 		a.hgCloseAuthDialogs()
 		a.hg.closeStackPrefetch()
+		a.hgParkRecommendation()
 		if a.hg.player != nil {
 			hp := a.hg.player
 			a.hgCheckpoint(true)
@@ -404,139 +405,11 @@ func (a *app) ytClose() {
 	a.yt = nil
 }
 
-func (a *app) rrDir() string {
-	if a.settingsFile == "" {
-		return ""
-	}
-	return filepath.Dir(a.settingsFile)
-}
-
-func (a *app) rrConfig() rr.Config {
-	return rr.Config{
-		ProfileDir:   a.rrDir(),
-		Direct:       true,
-		AllowHEVC:    false,
-		PreferAliCDN: true,
-	}
-}
-
-// ensureRR lazily creates the MyRenren state and pure-Go Renren Video client on
-// first entry into MyRenren mode.
-func (a *app) ensureRR() *rrApp {
-	if a.rr != nil {
-		return a.rr
-	}
-	cfg := a.rrConfig()
-	r := newRRApp(cfg)
-	newSvc := a.newRRService
-	if newSvc == nil {
-		newSvc = func(c rr.Config) rr.Service {
-			return rr.New(c)
-		}
-	}
-	r.svc = newSvc(cfg)
-	r.initImages(a)
-	a.rr = r
-	return r
-}
-
-// rrSuspend checkpoints active Renren Video episode progress and releases media
-// playback when leaving MyRenren mode, keeping the player page on the stack so
-// returning resumes cleanly.
-func (a *app) rrSuspend() {
-	if a.rr != nil {
-		a.rrCloseLogin()
-		a.rr.accountOpen = false
-		a.rrCheckpoint(true)
-		if a.rr.player != nil {
-			rp := a.rr.player
-			if rp.pl.vp != nil && !rp.finished {
-				rp.resume = rp.currentPos()
-			}
-			rp.releasePlayer()
-		}
-	}
-	a.mainVideo.hide()
-	a.mainVideo.player = nil
-}
-
-// rrClose cleans up Renren Video resources on window close.
-func (a *app) rrClose() {
-	a.rrSuspend()
-	a.rr = nil
-}
-
-func (a *app) tvDir() string {
-	if a.settingsFile == "" {
-		return ""
-	}
-	return filepath.Join(filepath.Dir(a.settingsFile), "tvbox")
-}
-
-func (a *app) tvConfig() tvbox.Config {
-	return tvbox.Config{
-		ProfileDir: a.tvDir(),
-		ProxyURL:   strings.TrimSpace(a.proxyURL),
-	}
-}
-
-// ensureTV lazily creates the MyTV state, pure-Go TVBox client and local
-// subscription/history store on first entry into MyTV mode.
-func (a *app) ensureTV() *tvApp {
-	if a.tv != nil {
-		return a.tv
-	}
-	cfg := a.tvConfig()
-	newSvc := a.newTVService
-	if newSvc == nil {
-		newSvc = func(c tvbox.Config) tvbox.Service { return tvbox.New(c) }
-	}
-	t := newTVApp(cfg, newSvc(cfg), tvbox.NewStore(cfg.ProfileDir))
-	t.initImages(a)
-	a.tv = t
-	return t
-}
-
-// tvSuspend checkpoints VOD progress and releases media playback when leaving
-// MyTV mode, keeping the player page on the stack so returning resumes.
-func (a *app) tvSuspend() {
-	if a.tv != nil {
-		a.tv.subDialogOpen = false
-		a.tv.siteMenuOpen = false
-		a.tvCheckpoint(true)
-		if tp := a.tv.player; tp != nil {
-			if tp.pl.vp != nil && !tp.finished {
-				tp.resume = tp.currentPos()
-			}
-			tp.releasePlayer()
-		}
-	}
-	a.mainVideo.hide()
-	a.mainVideo.player = nil
-}
-
-// tvClose cleans up MyTV resources on window close.
-func (a *app) tvClose() {
-	a.tvSuspend()
-	if a.tv != nil {
-		if a.tv.compUICancel != nil {
-			a.tv.compUICancel() // the dialog poller, which would outlive this MyTV
-		}
-		a.tv.releaseExtProxy()
-		if a.tv.store != nil {
-			_ = a.tv.store.Flush()
-		}
-		if cs := a.tv.companion(); cs != nil {
-			_ = cs.Close() // reaps the local Java T3 engine
-		}
-	}
-	a.tv = nil
-}
-
 // switchMode transitions cleanly between MyDouyin, MyHongguo, MyTikTok, MyBili,
-// MyYouTube, and MyRenren, releasing active media from the outgoing mode and
+// and MyYouTube, releasing active media from the outgoing mode and
 // lazily initializing the target mode.
 func (a *app) switchMode(next appMode) {
+	next = normalizeAppMode(next)
 	a.brandMenuOpen = false
 	if next == a.mode {
 		return
@@ -582,10 +455,6 @@ func (a *app) switchMode(next appMode) {
 		a.biliSuspend()
 	case a.mode == modeYouTube:
 		a.ytSuspend()
-	case a.mode == modeRenren:
-		a.rrSuspend()
-	case a.mode == modeTVBox:
-		a.tvSuspend()
 	}
 
 	if (a.mode == modeTikTok) != (next == modeTikTok) {
@@ -610,12 +479,6 @@ func (a *app) switchMode(next appMode) {
 		a.ensureYT()
 		a.ytEnsureActiveLoaded()
 		a.ytPrewarm()
-	case modeRenren:
-		a.ensureRR()
-		a.rrEnsureActiveLoaded()
-	case modeTVBox:
-		a.ensureTV()
-		a.tvEnsureActiveLoaded()
 	case modeTikTok:
 		if a.win != nil && (!a.signedIn || a.me.ID == "") {
 			a.startTikTokLogin()
@@ -737,20 +600,6 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			title:    "MyYouTube",
 			subtitle: "YouTube · 双语字幕 · 订阅",
 			hint:     onOff(runtime.GOOS == "darwin", "⌘5", "Ctrl+5"),
-		},
-		{
-			mode:     modeRenren,
-			icon:     renrenLogo,
-			title:    "MyRenren",
-			subtitle: "人人视频 · 美剧韩剧 · 弹幕",
-			hint:     onOff(runtime.GOOS == "darwin", "⌘6", "Ctrl+6"),
-		},
-		{
-			mode:     modeTVBox,
-			icon:     tvboxLogo,
-			title:    "MyTV",
-			subtitle: "TVBox 订阅 · T4 / CMS · 直播",
-			hint:     onOff(runtime.GOOS == "darwin", "⌘7", "Ctrl+7"),
 		},
 	}
 

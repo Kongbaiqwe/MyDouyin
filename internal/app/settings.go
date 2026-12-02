@@ -114,8 +114,12 @@ func settingsFile() string {
 // puts them in place.
 func (a *app) loadSettings(file string) {
 	s := defaultSettings
+	raw := struct {
+		*settings
+		Mode json.RawMessage `json:"mode"`
+	}{settings: &s}
 	if b, err := os.ReadFile(file); err == nil {
-		json.Unmarshal(b, &s) // a damaged file leaves the defaults
+		json.Unmarshal(b, &raw) // a damaged file leaves the defaults
 	} else if !errors.Is(err, os.ErrNotExist) {
 		a.toast = "设置没读出来：" + err.Error()
 	}
@@ -136,7 +140,7 @@ func (a *app) loadSettings(file string) {
 	a.dmMergeOff = s.DanmakuMerge != nil && !*s.DanmakuMerge
 	a.setDanmakuBlock(s.DanmakuBlock)
 	a.orbit.theme = s.Theme
-	a.mode = parseAppMode(s.Mode)
+	a.mode = parseStoredAppMode(raw.Mode)
 	a.hgDirect = hgDirect
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
 	a.hgSignerToken = strings.TrimSpace(s.HGSignerToken)
@@ -240,13 +244,12 @@ const (
 	settingsPlay settingsPage = iota
 	settingsDanmaku
 	settingsHongguo
-	settingsTV
 	settingsKeys
 	settingsAccount
 	settingsAbout
 )
 
-var settingsPageNames = [...]string{"播放", "弹幕", "红果短剧", "MyTV", "快捷键", "账号", "关于"}
+var settingsPageNames = [...]string{"播放", "弹幕", "红果短剧", "快捷键", "账号", "关于"}
 
 // openSettings opens the settings on page p rather than the mode's own.
 func (a *app) openSettings(p settingsPage) {
@@ -261,8 +264,6 @@ func (a *app) settingsDialog(c *ui.Context) {
 		switch a.mode {
 		case modeHongguo:
 			a.settingsPage = settingsHongguo
-		case modeTVBox:
-			a.settingsPage = settingsTV
 		default:
 			a.settingsPage = settingsPlay
 		}
@@ -291,7 +292,7 @@ func (a *app) settingsDialog(c *ui.Context) {
 					ui.Text(c, "设置").FontSize(17).FontWeight(700).TextColor(pal.strong).Padding(0, 10, 14, 10)
 					for i, name := range settingsPageNames {
 						p := settingsPage(i)
-						if p == settingsAccount && a.c == nil && a.mode != modeYouTube && a.mode != modeRenren && a.mode != modeHongguo {
+						if p == settingsAccount && a.c == nil && a.mode != modeYouTube && a.mode != modeHongguo {
 							continue
 						}
 						on := p == a.settingsPage
@@ -331,6 +332,9 @@ func (a *app) settingsDialog(c *ui.Context) {
 		if a.hg != nil && a.hgConfig() != a.hg.cfg {
 			a.reconfigureHG()
 		}
+	}
+	if !a.settingsOpen || a.settingsPage != settingsHongguo {
+		a.hgClearLearningArmed = false
 	}
 	a.settingsWasOpen = a.settingsOpen
 }
@@ -540,8 +544,7 @@ func (a *app) settingsBody(c *ui.Context) {
 				field("hgSignerToken", &a.hgSignerTokenBox, &a.hgSignerToken, "Token", "红果签名服务 Token")
 			})
 		})
-	case settingsTV:
-		a.tvSettings(c, group, row)
+		a.hgPreferenceSettings(c, group, row)
 	case settingsKeys:
 		for _, g := range keyGroups {
 			group(g.title, func() {
@@ -558,30 +561,6 @@ func (a *app) settingsBody(c *ui.Context) {
 		if a.mode == modeHongguo {
 			group("", func() {
 				a.hgAccountSettingsRow(c, row)
-			})
-			return
-		}
-		if a.mode == modeRenren {
-			r := a.ensureRR()
-			who := "没登录"
-			if r.signedIn {
-				who = rrFirstNonEmpty(r.account.Nickname, "已登录")
-				if r.account.IsVIP {
-					who += " · VIP"
-				}
-			}
-			group("", func() {
-				row("人人视频账号", who, func() {
-					if !r.signedIn {
-						if ui.Button(c.Key("rr-settings-login"), "登录人人视频").Clicked() {
-							a.settingsOpen = false
-							a.rrOpenLogin()
-						}
-					} else if ui.Button(c.Key("rr-settings-logout"), "退出登录").Clicked() {
-						a.settingsOpen = false
-						a.rrLogout()
-					}
-				})
 			})
 			return
 		}

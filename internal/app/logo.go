@@ -83,35 +83,3 @@ var youtubeLogo = func() *ui.Bitmap {
 	}
 	return b
 }()
-
-// renren_logo.png is the MyRenren rounded-square badge at 128 pixels, drawn
-// from resources/renren-icon.svg.
-//
-//go:embed renren_logo.png
-var renrenLogoPNG []byte
-
-// renrenLogo is the MyRenren mode icon, shown in the top-left brand switcher
-// and brand menu.
-var renrenLogo = func() *ui.Bitmap {
-	b, err := ui.DecodeBitmap(renrenLogoPNG)
-	if err != nil {
-		panic(err)
-	}
-	return b
-}()
-
-// tvbox_logo.png is the MyTV rounded-square badge at 128 pixels, drawn from
-// resources/tvbox-icon.svg.
-//
-//go:embed tvbox_logo.png
-var tvboxLogoPNG []byte
-
-// tvboxLogo is the MyTV mode icon, shown in the top-left brand switcher and
-// brand menu.
-var tvboxLogo = func() *ui.Bitmap {
-	b, err := ui.DecodeBitmap(tvboxLogoPNG)
-	if err != nil {
-		panic(err)
-	}
-	return b
-}()

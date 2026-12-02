@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/hub"
-	"douyin/internal/rr"
 	"douyin/internal/yt"
 
 	"github.com/egoist/mygo/ui"
@@ -55,10 +53,6 @@ func (a *app) currentHubSource() hub.Source {
 		return hub.Bili
 	case modeYouTube:
 		return hub.YouTube
-	case modeRenren:
-		return hub.Renren
-	case modeTVBox:
-		return hub.TVBox
 	}
 	return hub.Douyin
 }
@@ -338,14 +332,6 @@ func (a *app) hubImages(src hub.Source) *images {
 		if a.yt != nil {
 			return a.yt.img
 		}
-	case hub.Renren:
-		if a.rr != nil {
-			return a.rr.img
-		}
-	case hub.TVBox:
-		if a.tv != nil {
-			return a.tv.img
-		}
 	}
 	return a.img
 }
@@ -364,7 +350,7 @@ func (a *app) hubCover(src hub.Source, url string, edge int) *ui.Bitmap {
 // it stopped. A Douyin or TikTok video is read again by id first: the timeline
 // keeps no play address, and one would have expired.
 func (a *app) hubOpenItem(it hub.Item) {
-	if it.ID == "" {
+	if it.ID == "" || !it.Source.Supported() {
 		return
 	}
 	a.hubUI.open = false
@@ -376,6 +362,7 @@ func (a *app) hubOpenItem(it hub.Item) {
 		}
 	case hub.Hongguo:
 		a.switchMode(modeHongguo)
+		a.hgParkRecommendation()
 		a.hgOpenPlayer(hg.Series{ID: it.ID, Title: it.Title, CoverURL: it.Cover}, nil, 0)
 	case hub.Bili:
 		a.switchMode(modeBili)
@@ -387,16 +374,6 @@ func (a *app) hubOpenItem(it hub.Item) {
 	case hub.YouTube:
 		a.switchMode(modeYouTube)
 		a.ytOpenVideoAt(yt.Video{ID: it.ID, Title: it.Title, Author: it.Author, Cover: it.Cover}, it.Progress)
-	case hub.Renren:
-		a.switchMode(modeRenren)
-		epSID := ""
-		if it.Ref > 0 {
-			epSID = strconv.FormatInt(it.Ref, 10)
-		}
-		a.rrOpenDramaAt(rr.Drama{ID: it.ID, Title: it.Title, CoverURL: it.Cover}, epSID, it.Episode, it.Progress)
-	case hub.TVBox:
-		a.switchMode(modeTVBox)
-		a.tvHubOpen(it)
 	default:
 		a.switchMode(modeDouyin)
 		if it.Live || a.c == nil {
@@ -409,6 +386,9 @@ func (a *app) hubOpenItem(it hub.Item) {
 // hubOpenNative runs q's search in src's own mode and page, which knows its
 // tabs, filters and pagination better than the panel's first six.
 func (a *app) hubOpenNative(src hub.Source, q string) {
+	if !src.Supported() {
+		return
+	}
 	a.hubUI.open = false
 	switch src {
 	case hub.TikTok:
@@ -424,12 +404,6 @@ func (a *app) hubOpenNative(src hub.Source, q string) {
 	case hub.YouTube:
 		a.switchMode(modeYouTube)
 		a.ytSearch(q)
-	case hub.Renren:
-		a.switchMode(modeRenren)
-		a.rrSearch(q)
-	case hub.TVBox:
-		a.switchMode(modeTVBox)
-		a.tvSearch(q)
 	default:
 		a.switchMode(modeDouyin)
 		a.query = q
@@ -735,7 +709,7 @@ const (
 )
 
 func hubPortrait(src hub.Source) bool {
-	return src == hub.Douyin || src == hub.TikTok || src == hub.Hongguo || src == hub.Renren || src == hub.TVBox
+	return src == hub.Douyin || src == hub.TikTok || src == hub.Hongguo
 }
 
 func hubSourceColor(src hub.Source) ui.Color {
@@ -748,10 +722,6 @@ func hubSourceColor(src hub.Source) ui.Color {
 		return biliAccent
 	case hub.YouTube:
 		return youtubeAccent
-	case hub.Renren:
-		return renrenAccent
-	case hub.TVBox:
-		return tvboxAccent
 	}
 	return douyinAccent
 }

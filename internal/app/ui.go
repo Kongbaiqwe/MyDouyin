@@ -64,6 +64,7 @@ var (
 
 func (a *app) view(c *ui.Context) {
 	pal = paletteFor(a.orbitIsDark(), a.mode)
+	a.syncWindowButtonsTheme()
 	t := onOff(pal.dark, baseDark, baseLight)
 	t.Background, t.Text, t.TextMuted = ui.Color{}, pal.text, pal.muted
 	if a.win != nil && a.winBg != pal.bgHex { // what shows as the window resizes, before a frame
@@ -86,10 +87,6 @@ func (a *app) view(c *ui.Context) {
 		a.mainVideo.off = !(a.biliPlaying() || a.biliLivePlaying()) || a.settingsOpen || a.brandMenuOpen || a.biliModalOpen() || a.picViewer.open
 	case modeYouTube:
 		a.mainVideo.off = !a.ytPlaying() || a.settingsOpen || a.brandMenuOpen || a.ytModalOpen() || a.picViewer.open
-	case modeRenren:
-		a.mainVideo.off = !a.rrPlaying() || a.settingsOpen || a.brandMenuOpen || a.rrModalOpen() || a.picViewer.open
-	case modeTVBox:
-		a.mainVideo.off = !(a.tvPlaying() || a.tvLivePlaying()) || a.settingsOpen || a.brandMenuOpen || a.tvModalOpen() || a.picViewer.open
 	default:
 		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.loginOpen && a.login.verify && a.web.v != nil
 	}
@@ -104,49 +101,39 @@ func (a *app) view(c *ui.Context) {
 
 	liveInputFocused := a.isShortVideo() && a.liveChat != nil && c.Focused(a.liveChat.input)
 	commentInputFocused := a.isShortVideo() && a.sheet != nil && a.sheet.tab == sheetTabComments && (c.Focused(a.sheet.draft.input) || a.sheet.draft.emojiOpen)
-	settingsInputFocused := c.Focused(a.hgSignerURLBox) || c.Focused(a.hgSignerTokenBox) || c.Focused(a.dmBlockBox)
-	hgSearchFocused := a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox)
+	settingsInputFocused := a.settingsOpen && (c.Focused(a.hgSignerURLBox) || c.Focused(a.hgSignerTokenBox) || c.Focused(a.dmBlockBox) || c.Focused(a.hgLikedBox) || c.Focused(a.hgDislikedBox))
+	hgSearchFocused := a.hgSearchAvailable() && c.Focused(a.hg.searchBox)
 	biliSearchFocused := a.mode == modeBili && a.bili != nil && c.Focused(a.bili.searchBox)
 	biliPlayerInputFocused := a.mode == modeBili && a.bili != nil &&
 		((a.bili.player != nil && (c.Focused(a.bili.player.dmInputBox) || c.Focused(a.bili.player.cmInputBox))) ||
 			(a.bili.live != nil && c.Focused(a.bili.live.chatBox)))
 	ytSearchFocused := a.mode == modeYouTube && a.yt != nil && c.Focused(a.yt.searchBox)
-	rrInputFocused := a.mode == modeRenren && a.rr != nil &&
-		(c.Focused(a.rr.searchBox) || c.Focused(a.rr.mobileBox) || c.Focused(a.rr.smsCodeBox))
-	tvInputFocused := a.mode == modeTVBox && a.tv != nil && a.tv.inputFocused(c)
-	modalOpen := a.settingsOpen || a.loginOpen || a.group.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.rrModalOpen() || a.tvModalOpen() || a.hubUI.open
-	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || rrInputFocused || tvInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
+	modalOpen := a.settingsOpen || a.loginOpen || a.group.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.hubUI.open || a.mode == modeHongguo && a.hg != nil && a.hg.forYouOpen
+	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
+	if a.hgSearchAvailable() && !modalOpen && !a.brandMenuOpen {
+		c.OnShortcut(ui.Cmd, ui.KeyF, func() { a.hg.findFocus = true })
+	}
 	if !modalOpen && !textFocused {
 		c.OnShortcut(ui.Cmd, ui.Key1, func() { a.switchMode(modeDouyin) })
 		c.OnShortcut(ui.Cmd, ui.Key2, func() { a.switchMode(modeHongguo) })
 		c.OnShortcut(ui.Cmd, ui.Key3, func() { a.switchMode(modeTikTok) })
 		c.OnShortcut(ui.Cmd, ui.Key4, func() { a.switchMode(modeBili) })
 		c.OnShortcut(ui.Cmd, ui.Key5, func() { a.switchMode(modeYouTube) })
-		c.OnShortcut(ui.Cmd, ui.Key6, func() { a.switchMode(modeRenren) })
-		c.OnShortcut(ui.Cmd, ui.Key7, func() { a.switchMode(modeTVBox) })
 	}
 	if a.isShortVideo() && !giftOpen && !a.picViewer.open && !liveInputFocused && !commentInputFocused {
 		letters := !modalOpen && !textFocused
 		onArrow(c, ui.KeyDown, letters, func() { a.step(1) })
 		onArrow(c, ui.KeyUp, letters, func() { a.step(-1) })
 	}
-	if a.hgPlaying() && !modalOpen && !textFocused {
-		onArrow(c, ui.KeyDown, true, func() { a.hgStepEpisode(1) })
-		onArrow(c, ui.KeyUp, true, func() { a.hgStepEpisode(-1) })
+	if a.hgPlaying() && !modalOpen && !textFocused && !a.brandMenuOpen {
+		onArrow(c, ui.KeyDown, true, func() { a.hgNavigatePlayer(1) })
+		onArrow(c, ui.KeyUp, true, func() { a.hgNavigatePlayer(-1) })
 	}
 	if a.biliPlaying() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyLeft, true, func() { a.biliSeekRelative(-5 * time.Second) })
 		onArrow(c, ui.KeyRight, true, func() { a.biliSeekRelative(5 * time.Second) })
 		onArrow(c, ui.KeyDown, true, func() { a.biliStepPart(1) })
 		onArrow(c, ui.KeyUp, true, func() { a.biliStepPart(-1) })
-	}
-	if a.rrPlaying() && !modalOpen && !textFocused {
-		onArrow(c, ui.KeyDown, true, func() { a.rrStepEpisode(1) })
-		onArrow(c, ui.KeyUp, true, func() { a.rrStepEpisode(-1) })
-	}
-	if a.tvPlaying() && !modalOpen && !textFocused {
-		onArrow(c, ui.KeyDown, true, func() { a.tvStepEpisode(1) })
-		onArrow(c, ui.KeyUp, true, func() { a.tvStepEpisode(-1) })
 	}
 	c.OnShortcut(0, ui.KeyEscape, a.escape)
 	a.playerKeys(c, modalOpen || textFocused)
@@ -182,14 +169,6 @@ func (a *app) view(c *ui.Context) {
 		root.OnShortcut(0, ui.KeySpace, a.ytTogglePlay)
 		c.OnShortcut(0, ui.KeySpace, a.ytTogglePlay)
 	}
-	if a.rrPlaying() && !modalOpen && !textFocused {
-		root.OnShortcut(0, ui.KeySpace, a.rrTogglePlay)
-		c.OnShortcut(0, ui.KeySpace, a.rrTogglePlay)
-	}
-	if (a.tvPlaying() || a.tvLivePlaying()) && !modalOpen && !textFocused {
-		root.OnShortcut(0, ui.KeySpace, a.tvTogglePlay)
-		c.OnShortcut(0, ui.KeySpace, a.tvTogglePlay)
-	}
 	root.Children(func() {
 		if a.mode == modeHongguo {
 			a.hgView(c)
@@ -201,14 +180,6 @@ func (a *app) view(c *ui.Context) {
 		}
 		if a.mode == modeYouTube {
 			a.ytView(c)
-			return
-		}
-		if a.mode == modeRenren {
-			a.rrView(c)
-			return
-		}
-		if a.mode == modeTVBox {
-			a.tvView(c)
 			return
 		}
 		if chat := a.liveChat; chat != nil && chat.view != nil {
@@ -344,17 +315,21 @@ func (a *app) view(c *ui.Context) {
 	if a.isShortVideo() && c.Focused(a.searchBox) && !a.isHome(p) {
 		a.searchList(c)
 	}
-	if a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox) && !a.isHGOrbit() {
-		a.hgSearchList(c)
+	if a.hgSearchAvailable() && !modalOpen && !a.brandMenuOpen {
+		if c.Focused(a.hg.searchBox) {
+			if strings.TrimSpace(a.hg.findQuery) == "" {
+				a.hgLoadHotSearch()
+			}
+			a.hgSearchList(c)
+		} else if !a.hg.hotLoading {
+			a.hg.hotAttempted = false
+		}
 	}
 	if a.mode == modeBili && a.bili != nil && c.Focused(a.bili.searchBox) {
 		a.biliSearchList(c)
 	}
 	if a.mode == modeYouTube && a.yt != nil && c.Focused(a.yt.searchBox) {
 		a.ytSearchList(c)
-	}
-	if a.mode == modeRenren && a.rr != nil && c.Focused(a.rr.searchBox) {
-		a.rrSearchList(c)
 	}
 	a.brandMenu(c, a.brandMenuLeft())
 	a.settingsDialog(c)
@@ -379,14 +354,6 @@ func (a *app) view(c *ui.Context) {
 		a.ytLoginDialog(c)
 		a.ytAccountDialog(c)
 		a.ytVerifyDialog(c)
-	}
-	if a.mode == modeRenren {
-		a.rrLoginDialog(c)
-		a.rrAccountDialog(c)
-	}
-	if a.mode == modeTVBox {
-		a.tvSiteMenu(c)
-		a.tvSubDialog(c)
 	}
 	a.hubOverlay(c) // 历史 / 全部来源搜索, over whichever mode shows
 	if a.toast != "" {
@@ -1736,10 +1703,6 @@ func (a *app) showsPlayer() bool {
 		return a.hgPlaying()
 	case modeBili:
 		return a.biliPlaying() || a.biliLivePlaying()
-	case modeRenren:
-		return a.rrPlaying()
-	case modeTVBox:
-		return a.tvPlaying() || a.tvLivePlaying()
 	case modeYouTube:
 		return a.ytPlaying()
 	}
@@ -1910,6 +1873,7 @@ func (a *app) toggleFullScreen() {
 		a.win.SetFullScreen(on)
 	}
 	a.theater = on || a.theaterPrev
+	a.syncWindowButtonsTheme()
 }
 
 // setFullScreen has the video fill the screen, or not: the window full
@@ -1919,6 +1883,7 @@ func (a *app) setFullScreen(on bool) {
 		a.win.SetFullScreen(on)
 	}
 	a.theater = on
+	a.syncWindowButtonsTheme()
 }
 
 // progressFPS is how often the bar's fill moves on as the video plays: a few

@@ -82,13 +82,6 @@ func (a *app) applyProxySetting(raw string) error {
 			return err
 		}
 	}
-	if a.tv != nil && a.tv.svc != nil {
-		if sp, ok := a.tv.svc.(interface{ SetProxy(string) error }); ok {
-			if err := sp.SetProxy(trimmed); err != nil {
-				return err
-			}
-		}
-	}
 	a.proxyURL = trimmed
 	a.proxyDraft = trimmed
 	return nil

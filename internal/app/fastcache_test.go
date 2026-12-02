@@ -99,7 +99,7 @@ func TestHGDiscoverStaleWhileRevalidateCache(t *testing.T) {
 	})
 
 	h := a.ensureHG()
-	h.root = hgRootDiscover
+	h.root = hgRootFilter
 	l := h.discoverList(hgDiscoverChannels[0])
 	if len(l.items) != 2 || l.items[0].ID != "c1" || !l.stale {
 		t.Fatalf("expected stale cached items on ensureHG: items=%+v stale=%v", l.items, l.stale)
@@ -158,7 +158,7 @@ func TestHGDiscoverStaleCacheKeptOnRefreshError(t *testing.T) {
 		},
 	})
 	h := a.ensureHG()
-	h.root = hgRootDiscover
+	h.root = hgRootFilter
 	l := h.discoverList(hgDiscoverChannels[0])
 	a.hgEnsureActiveLoaded()
 	deadline := time.After(2 * time.Second)

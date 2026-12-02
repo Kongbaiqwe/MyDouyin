@@ -53,6 +53,7 @@ func TestHGReserveUpcomingSeason(t *testing.T) {
 	}
 	a.hgPop()
 	a.hgSelectRoot(hgRootNew)
+	a.hg.newCalendar = true
 	tt.Frame()
 	waitUntil(t, a, tt, "上新 card marked", func() bool { return tt.HasText("已预约 · 12-03上线") })
 	a.hgOpenDetail(hg.Series{ID: "2002", Title: "逆袭千金", ReleaseStatus: hg.ReleaseUpcoming})
@@ -115,7 +116,7 @@ func TestHGReleaseCheck(t *testing.T) {
 	}
 	mu.Unlock()
 
-	a.hgSelectRoot(hgRootTrack) // the dock's 追剧; 引力场 has a 追剧 of its own
+	a.hgSelectRoot(hgRootTrack)
 	tt.Frame()
 	if err := tt.Click("我的预约 · 1 部上线"); err != nil {
 		t.Fatalf("%v; texts=%q", err, tt.Texts())

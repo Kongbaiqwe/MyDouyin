@@ -18,19 +18,19 @@ import (
 type stubHGService struct {
 	mu sync.Mutex
 
-	discoverFn    func(ctx context.Context, channel, cursor string) (hg.Page[hg.Series], error)
-	searchFn      func(ctx context.Context, query, cursor string, filters []string) (hg.Page[hg.Series], error)
-	suggestFn     func(ctx context.Context, prefix string) ([]string, error)
-	hotSearchFn   func(ctx context.Context) (hg.HotSearch, error)
-	shortRankFn   func(ctx context.Context, content, board, cursor string) (hg.ShortRankPage, error)
-	filterPanelFn func(ctx context.Context, genre string) ([]hg.FilterRow, error)
-	filterFn      func(ctx context.Context, genre string, selected map[string]string, cursor string) (hg.Page[hg.Series], error)
-	newReleasesFn func(ctx context.Context, date, cursor string) (hg.NewReleasePage, error)
-	getSeriesFn   func(ctx context.Context, seriesID string) (hg.Series, error)
-	batchFn       func(ctx context.Context, seriesIDs []string) ([]hg.Series, error)
-	episodesFn    func(ctx context.Context, seriesID string) ([]hg.Episode, error)
-	seasonsFn     func(ctx context.Context, seriesID string) ([]hg.Season, error)
-	recommendFn   func(ctx context.Context, seriesID string) ([]hg.Series, error)
+	discoverFn       func(ctx context.Context, channel, cursor string) (hg.Page[hg.Series], error)
+	searchFn         func(ctx context.Context, query, cursor string, filters []string) (hg.Page[hg.Series], error)
+	suggestFn        func(ctx context.Context, prefix string) ([]string, error)
+	hotSearchFn      func(ctx context.Context) (hg.HotSearch, error)
+	shortRankFn      func(ctx context.Context, content, board, cursor string) (hg.ShortRankPage, error)
+	filterPanelFn    func(ctx context.Context, genre string) ([]hg.FilterRow, error)
+	filterFn         func(ctx context.Context, genre string, selected map[string]string, cursor string) (hg.Page[hg.Series], error)
+	newReleasesFn    func(ctx context.Context, date, cursor string) (hg.NewReleasePage, error)
+	getSeriesFn      func(ctx context.Context, seriesID string) (hg.Series, error)
+	batchFn          func(ctx context.Context, seriesIDs []string) ([]hg.Series, error)
+	episodesFn       func(ctx context.Context, seriesID string) ([]hg.Episode, error)
+	seasonsFn        func(ctx context.Context, seriesID string) ([]hg.Season, error)
+	recommendFn      func(ctx context.Context, seriesID string) ([]hg.Series, error)
 	personFn         func(ctx context.Context, userID string) (hg.Person, error)
 	personWorksFn    func(ctx context.Context, userID, cursor string) (hg.Page[hg.Series], error)
 	epCommentsFn     func(ctx context.Context, seriesID, episodeID, cursor string) (hg.CommentPage, error)
@@ -295,7 +295,7 @@ func waitUntil(t *testing.T, a *app, tt *ui.Tester, desc string, cond func() boo
 	}
 }
 
-func TestHGLazyDiscoverHotSearchAndThemes(t *testing.T) {
+func TestHGFindDefaultWallHotSearchAndThemes(t *testing.T) {
 	svc := &stubHGService{
 		discoverFn: func(_ context.Context, channel, cursor string) (hg.Page[hg.Series], error) {
 			return hg.Page[hg.Series]{
@@ -322,11 +322,14 @@ func TestHGLazyDiscoverHotSearchAndThemes(t *testing.T) {
 	}
 
 	a.switchMode(modeHongguo)
-	a.hgSelectRoot(hgRootDiscover)
+	a.hgSelectRoot(hgRootFilter)
 	tt.Frame()
-	waitUntil(t, a, tt, "discover and hot search loaded", func() bool {
-		return a.hg != nil && a.hg.hotLoaded && a.hg.discoverList("推荐").loaded
+	waitUntil(t, a, tt, "discover wall loaded", func() bool {
+		return a.hg.discoverList("推荐").loaded
 	})
+	if a.hg.hotLoading || a.hg.hotLoaded {
+		t.Fatal("hot search requested before Find search focus")
+	}
 
 	if !tt.HasText("逆袭龙王") || !tt.HasText("全80集") || !tt.HasText("2550万热度") {
 		t.Fatalf("discover card missing expected text: %q", tt.Texts())
@@ -337,6 +340,7 @@ func TestHGLazyDiscoverHotSearchAndThemes(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	waitUntil(t, a, tt, "hot search loaded", func() bool { return a.hg.hotLoaded })
 	if !tt.HasText("猜你想搜") || !tt.HasText("战神归来") || !tt.HasText("闪婚总裁") {
 		t.Fatalf("hot search dropdown missing items: %q", tt.Texts())
 	}
@@ -384,7 +388,7 @@ func TestHGDiscoverChannelCacheAndDeduplication(t *testing.T) {
 
 	a, tt := newHGTestApp(t, svc)
 	a.switchMode(modeHongguo)
-	a.hgSelectRoot(hgRootDiscover)
+	a.hgSelectRoot(hgRootFilter)
 	tt.Frame()
 	waitUntil(t, a, tt, "推荐 paginated and deduplicated", func() bool {
 		l := a.hg.discoverList("推荐")
@@ -399,35 +403,16 @@ func TestHGDiscoverChannelCacheAndDeduplication(t *testing.T) {
 		t.Fatalf("unexpected dedup order: %+v", recList.items)
 	}
 
-	// Switch to 漫剧 (already warmed by orbit startup), then back to 推荐:
-	// both channels must reuse their in-memory cache without extra Discover calls.
-	svc.mu.Lock()
-	recCallsBefore := len(svc.discoverCalls)
-	svc.mu.Unlock()
-
-	if err := tt.Click("漫剧"); err != nil {
-		t.Fatal(err)
-	}
+	// Find keeps the recommendation wall even if the playback channel changes.
+	a.hg.discChannel = "漫剧"
 	tt.Frame()
-	waitUntil(t, a, tt, "漫剧 loaded", func() bool {
-		return a.hg.discoverList("漫剧").loaded
-	})
-	if !tt.HasText("漫剧之王") {
-		t.Fatalf("expected 漫剧 content, got %q", tt.Texts())
-	}
-
-	if err := tt.Click("推荐"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("推荐一") || !tt.HasText("推荐三") {
-		t.Fatalf("cached 推荐 items not visible after switch back: %q", tt.Texts())
+	if !tt.HasText("推荐一") || !tt.HasText("推荐三") || tt.HasText("漫剧之王") {
+		t.Fatalf("wall leaked the playback channel: %q", tt.Texts())
 	}
 	svc.mu.Lock()
-	totalCalls := len(svc.discoverCalls)
-	svc.mu.Unlock()
-	if totalCalls != recCallsBefore {
-		t.Fatalf("expected cached channel switches to trigger 0 extra Discover calls, got %d -> %d (%v)", recCallsBefore, totalCalls, svc.discoverCalls)
+	defer svc.mu.Unlock()
+	if len(svc.discoverCalls) != 2 {
+		t.Fatalf("expected two Find page requests, got %v", svc.discoverCalls)
 	}
 }
 
@@ -468,7 +453,7 @@ func TestHGRankBoardSwitchSeriesAndActorNavigation(t *testing.T) {
 					Content:  "drama",
 					Board:    "new",
 					Items: []hg.RankItem{
-						{Position: 1, SeriesID: "s-new", Title: "新晋爆款", Score: "500万", EpisodeCount: 60},
+						{Position: 1, SeriesID: "20002", Title: "新晋爆款", Score: "500万", EpisodeCount: 60},
 					},
 				}, nil
 			default:
@@ -477,7 +462,7 @@ func TestHGRankBoardSwitchSeriesAndActorNavigation(t *testing.T) {
 					Content:  "drama",
 					Board:    "hot",
 					Items: []hg.RankItem{
-						{Position: 1, SeriesID: "s-hot", Title: "热播第一", Score: "3000万", EpisodeCount: 100},
+						{Position: 1, SeriesID: "20001", Title: "热播第一", Score: "3000万", EpisodeCount: 100},
 					},
 				}, nil
 			}
@@ -498,7 +483,7 @@ func TestHGRankBoardSwitchSeriesAndActorNavigation(t *testing.T) {
 	a, tt := newHGTestApp(t, svc)
 	a.switchMode(modeHongguo)
 	tt.Frame()
-	if err := tt.Click("榜单"); err != nil {
+	if err := tt.Click("排行榜"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -521,7 +506,7 @@ func TestHGRankBoardSwitchSeriesAndActorNavigation(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if top := a.hg.top(); top == nil || top.kind != hgPageDetail || top.seriesID != "s-new" {
+	if top := a.hg.top(); top == nil || top.kind != hgPageDetail || top.seriesID != "20002" {
 		t.Fatalf("expected hgPageDetail for s-new, got %+v", top)
 	}
 
@@ -553,6 +538,9 @@ func TestHGFilterPanelReloadAndDropStaleGen(t *testing.T) {
 	firstEntered := make(chan struct{})
 
 	svc := &stubHGService{
+		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "all", Title: "默认精选剧"}}}, nil
+		},
 		filterPanelFn: func(context.Context, string) ([]hg.FilterRow, error) {
 			return []hg.FilterRow{
 				{
@@ -589,12 +577,12 @@ func TestHGFilterPanelReloadAndDropStaleGen(t *testing.T) {
 	a, tt := newHGTestApp(t, svc)
 	a.switchMode(modeHongguo)
 	tt.Frame()
-	if err := tt.Click("分类"); err != nil {
+	if err := tt.Click("找剧"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	waitUntil(t, a, tt, "filter panel and initial results loaded", func() bool {
-		return a.hg.filterPanelLoaded && a.hg.filterResult.loaded
+		return a.hg.filterPanelLoaded && a.hg.discoverList("推荐").loaded
 	})
 	if !tt.HasText("默认精选剧") {
 		t.Fatalf("expected initial filter item: %q", tt.Texts())
@@ -631,7 +619,7 @@ func TestHGFilterPanelReloadAndDropStaleGen(t *testing.T) {
 	}
 }
 
-func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
+func TestHGFindSearchSuggestGenreAndClear(t *testing.T) {
 	svc := &stubHGService{
 		suggestFn: func(_ context.Context, prefix string) ([]string, error) {
 			return []string{prefix + "总裁", prefix + "战神"}, nil
@@ -651,11 +639,10 @@ func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
 	a, tt := newHGTestApp(t, svc)
 	a.switchMode(modeHongguo)
 	a.hg.suggestDelay = 10 * time.Millisecond
+	a.hgSelectRoot(hgRootFilter)
 	tt.Frame()
-
-	if err := tt.Click("搜索"); err != nil {
-		t.Fatal(err)
-	}
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Frame()
 	tt.Type("霸总")
 	tt.Frame()
 
@@ -666,11 +653,11 @@ func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
 		t.Fatalf("expected suggest dropdown items: %q", tt.Texts())
 	}
 
-	// Submit search via Enter -> pushes hgPageSearch.
+	// Submit search via Enter without pushing a navigation page.
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	waitUntil(t, a, tt, "search results loaded", func() bool {
-		top := a.hg.top()
+		top := a.hg.findSearch
 		return top != nil && top.kind == hgPageSearch && top.results.loaded
 	})
 	if !tt.HasText("霸总真人版") {
@@ -683,18 +670,19 @@ func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
 	}
 	tt.Frame()
 	waitUntil(t, a, tt, "filtered search loaded", func() bool {
-		top := a.hg.top()
+		top := a.hg.findSearch
 		return top != nil && top.searchFilter == "漫剧" && top.results.loaded && !top.results.loading
 	})
 	if !tt.HasText("霸总漫剧版") {
 		t.Fatalf("expected filtered search result 霸总漫剧版: %q", tt.Texts())
 	}
 
-	// Escape pops back to root.
-	tt.Key(0, ui.KeyEscape)
+	if err := tt.Click("清空搜索"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
-	if len(a.hg.stack) != 0 {
-		t.Fatalf("Escape did not pop hgPageSearch: stack=%d", len(a.hg.stack))
+	if a.hg.findSearch != nil || a.hg.findQuery != "" || a.hg.hasFindFilters() || len(a.hg.stack) != 0 || !tt.HasText("推荐海报墙") {
+		t.Fatalf("clearing did not restore the recommendation wall: %q", tt.Texts())
 	}
 }
 
@@ -734,7 +722,7 @@ func TestHGDetailFavoritePersistencePlayerAndTrackView(t *testing.T) {
 
 	a, tt := newHGTestApp(t, svc)
 	a.switchMode(modeHongguo)
-	a.hgSelectRoot(hgRootDiscover)
+	a.hgSelectRoot(hgRootFilter)
 	tt.Frame()
 	waitUntil(t, a, tt, "discover loaded", func() bool {
 		return a.hg.discoverList("推荐").loaded
@@ -817,7 +805,7 @@ func TestHGErrorBannerAnonymousLimitedAndResetRetry(t *testing.T) {
 
 	a, tt := newHGTestApp(t, svc)
 	a.switchMode(modeHongguo)
-	a.hgSelectRoot(hgRootDiscover)
+	a.hgSelectRoot(hgRootFilter)
 	tt.Frame()
 	waitUntil(t, a, tt, "discover error classified", func() bool {
 		return a.hg.discoverList("推荐").err.Kind == hg.ErrKindAnonymousLimited

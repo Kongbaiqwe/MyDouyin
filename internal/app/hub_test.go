@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,7 +14,6 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/hub"
-	"douyin/internal/rr"
 	"douyin/internal/tiktok"
 	"douyin/internal/yt"
 
@@ -32,7 +33,6 @@ func newHubApp(t *testing.T) *app {
 	a.newHGService = func(hg.Config) (hg.Service, error) { return &fakeHGService{}, nil }
 	a.newBiliService = func(bili.Config) bili.Service { return &stubBiliService{} }
 	a.newYTService = func(yt.Config) yt.Service { return &stubYTService{} }
-	a.newRRService = func(rr.Config) rr.Service { return &stubRRService{} }
 	tt, err := tiktok.New()
 	if err != nil {
 		t.Fatal(err)
@@ -59,8 +59,17 @@ func drainPost(t *testing.T, a *app) {
 // the ready modes' own histories answer.
 func TestHubHistoryPanel(t *testing.T) {
 	a := newHubApp(t)
-	a.hub.Record(hub.Item{Source: hub.Douyin, ID: "v1", Title: "抖音看过的视频", Author: "阿三"})
-	a.hub.Record(hub.Item{Source: hub.Hongguo, ID: "s1", Title: "红果看过的短剧", Episode: 3, Progress: 10 * time.Second})
+	path := filepath.Join(filepath.Dir(a.settingsFile), "hub.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"watched":[
+		{"src":"douyin","id":"v1","title":"抖音看过的视频"},
+		{"src":"hongguo","id":"s1","title":"红果看过的短剧","ep":3},
+		{"src":"renren","id":"r1","title":"旧人人记录"},
+		{"src":"tvbox","id":"t1","title":"旧影视记录"},
+		{"src":"unknown","id":"u1","title":"未知来源记录"}
+	]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.openHubLog()
 	tt := newTester(a)
 	tt.Frame()
 	if err := tt.Click("历史"); err != nil {
@@ -75,8 +84,13 @@ func TestHubHistoryPanel(t *testing.T) {
 	if got := a.hubUI.items; len(got) != 2 {
 		t.Fatalf("timeline = %+v", got)
 	}
-	if !tt.HasText("抖音看过的视频") || !tt.HasText("红果看过的短剧") {
+	if !tt.HasText("抖音看过的视频") || !tt.HasText("红果看过的短剧") || !tt.HasText("全部 2") {
 		t.Fatalf("panel texts = %q", tt.Texts())
+	}
+	for _, hidden := range []string{"旧人人记录", "旧影视记录", "未知来源记录", "人人视频", "影视"} {
+		if tt.HasText(hidden) {
+			t.Fatalf("panel showed unsupported source %q: %q", hidden, tt.Texts())
+		}
 	}
 	// The 红果 chip narrows the timeline to that source alone.
 	if err := tt.Click("红果"); err != nil {
@@ -174,11 +188,6 @@ func TestHubSearchReachesModesNeverEntered(t *testing.T) {
 			return yt.FeedPage{Items: []yt.Video{{ID: "ytcat", Title: "YouTube 的猫"}}}, nil
 		}}
 	}
-	a.newRRService = func(rr.Config) rr.Service {
-		return &stubRRService{searchFn: func(context.Context, string, string, int) (rr.Page[rr.Drama], error) {
-			return rr.Page[rr.Drama]{Items: []rr.Drama{{ID: "rrcat", Title: "人人视频的猫"}}}, nil
-		}}
-	}
 	tt := newTester(a)
 	a.openHubSearch("猫")
 	for deadline := time.Now().Add(10 * time.Second); len(a.hubUI.pending) > 0; {
@@ -188,11 +197,28 @@ func TestHubSearchReachesModesNeverEntered(t *testing.T) {
 		drainPost(t, a)
 	}
 	tt.Frame()
-	if !tt.HasText("B站的猫") || !tt.HasText("YouTube 的猫") || !tt.HasText("人人视频的猫") {
+	if !tt.HasText("B站的猫") || !tt.HasText("YouTube 的猫") || !tt.HasText("红果") || !tt.HasText("TikTok") {
 		t.Fatalf("texts = %q", tt.Texts())
 	}
-	if !tt.HasText("红果") || !tt.HasText("TikTok") || !tt.HasText("人人视频") {
-		t.Fatalf("a source went missing: %q", tt.Texts())
+	// Douyin always has a client in the running app. Supply one after the
+	// search so this test can verify wiring without a real Douyin request.
+	a.c = &dy.Client{}
+	var sources []hub.Source
+	for _, p := range a.hubProviders() {
+		sources = append(sources, p.Source())
+	}
+	want := []hub.Source{hub.Douyin, hub.Hongguo, hub.TikTok, hub.Bili, hub.YouTube}
+	if !slices.Equal(sources, want) || !slices.Equal(hub.Sources(), want) {
+		t.Fatalf("provider sources = %v, Hub sources = %v; want %v", sources, hub.Sources(), want)
+	}
+}
+
+func TestHubOpenHongguoSearchInFindDrama(t *testing.T) {
+	a := newHubApp(t)
+	a.hubUI.open = true
+	a.hubOpenNative(hub.Hongguo, "猫")
+	if a.hubUI.open || !a.hgSearchAvailable() || a.hg.findQuery != "猫" {
+		t.Fatalf("Hub did not open Hongguo search in 找剧: mode=%v Hub open=%v search available=%v", a.mode, a.hubUI.open, a.hgSearchAvailable())
 	}
 }
 

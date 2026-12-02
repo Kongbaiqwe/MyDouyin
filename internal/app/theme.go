@@ -129,8 +129,6 @@ var (
 	hongguoAccent = ui.Hex("#ff4d3d")
 	biliAccent    = ui.Hex("#fb7299")
 	youtubeAccent = ui.Hex("#ff0033")
-	renrenAccent  = ui.Hex("#0a84ff")
-	tvboxAccent   = ui.Hex("#7c5cff")
 )
 
 // paletteFor returns the window palette for the given appearance and app mode
@@ -146,10 +144,6 @@ func paletteFor(dark bool, mode appMode) palette {
 		p.accent = biliAccent
 	case modeYouTube:
 		p.accent = youtubeAccent
-	case modeRenren:
-		p.accent = renrenAccent
-	case modeTVBox:
-		p.accent = tvboxAccent
 	default:
 		p.accent = douyinAccent
 	}
@@ -184,9 +178,30 @@ func (a *app) applyThemeSource() {
 	default:
 		mygo.Theme.SetSource(mygo.ThemeSystem)
 	}
+	a.syncWindowButtonsTheme()
 }
 
 func (a *app) toggleOrbitTheme() {
 	a.orbit.theme = onOff(a.orbitIsDark(), "light", "dark")
 	a.applyThemeSource()
+}
+
+// windowButtonsTheme matches the surface behind MyGo's hidden-titlebar buttons.
+// In immersive playback the caption sits over the dark stage, not the app palette.
+func windowButtonsTheme(dark, immersive bool) mygo.ThemeSource {
+	if dark || immersive {
+		return mygo.ThemeDark
+	}
+	return mygo.ThemeLight
+}
+
+func (a *app) syncWindowButtonsTheme() {
+	if a.win == nil {
+		return
+	}
+	next := windowButtonsTheme(a.orbitIsDark(), a.theater && a.showsPlayer())
+	if a.winButtonsTheme != next {
+		a.winButtonsTheme = next
+		a.win.SetWindowButtonsTheme(next)
+	}
 }

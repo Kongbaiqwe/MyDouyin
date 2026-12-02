@@ -818,44 +818,6 @@ func (a *app) topRight(c *ui.Context) {
 					a.ytOpenLogin()
 				}
 			}
-		} else if a.mode == modeRenren && a.rr != nil {
-			r := a.rr
-			if r.signedIn {
-				btn := ui.ButtonBase(c.Key("rr-account")).Height(32).Padding(0, 11, 0, 5).Gap(7).Radius(16).
-					AlignItems(ui.Center).FocusRing(false).Label(rrFirstNonEmpty(r.account.Nickname, "人人视频账号"))
-				on := r.accountOpen
-				btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
-					Border(1, onOff(on || r.account.IsVIP, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
-					a.rrAvatar(c, r, r.account.Avatar, r.account.Nickname, 22)
-					ui.Text(c, rrFirstNonEmpty(r.account.Nickname, "已登录")).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
-				})
-				if btn.Clicked() {
-					r.accountOpen = !r.accountOpen
-				}
-			} else if r.svc != nil {
-				btn := ui.ButtonBase(c.Key("rr-login")).Height(32).PaddingX(12).Gap(6).Radius(16).
-					AlignItems(ui.Center).FocusRing(false).Label("登录")
-				btn.Background(onOff(btn.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder).Children(func() {
-					ui.Icon(c, iconUser).Size(14, 14).TextColor(pal.text)
-					ui.Text(c, "登录").FontSize(12.5).FontWeight(500).TextColor(pal.text)
-				})
-				if btn.Clicked() {
-					a.rrOpenLogin()
-				}
-			}
-		} else if a.mode == modeTVBox && a.tv != nil {
-			t := a.tv
-			btn := ui.ButtonBase(c.Key("tv-subs")).Height(32).PaddingX(12).Gap(6).Radius(16).
-				AlignItems(ui.Center).FocusRing(false).Label("片源")
-			on := t.subDialogOpen
-			btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
-				Border(1, onOff(on, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
-				ui.Icon(c, iconLayers).Size(14, 14).TextColor(onOff(on, pal.accent, pal.text))
-				ui.Text(c, "片源").FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
-			})
-			if btn.Clicked() {
-				a.tvOpenSubDialog()
-			}
 		}
 		if iconButton(c.Key("settings"), iconSettings, 16, onOff(a.settingsOpen, pal.strong, pal.muted), "设置").Clicked() {
 			a.settingsOpen = true
