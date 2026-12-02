@@ -17,6 +17,22 @@ import (
 	"douyin/internal/yt"
 )
 
+func BenchmarkSaveUnchangedSettings(b *testing.B) {
+	a := &app{
+		settingsFile:    filepath.Join(b.TempDir(), "settings.json"),
+		hgDirect:        true,
+		dmMergeOff:      true,
+		subtitlesOff:    true,
+		subTranslateOff: true,
+		playbackSpeeds:  map[string]float64{"douyin": 1.25, "hongguo": 1.5},
+	}
+	a.saved = a.current()
+	b.ReportAllocs()
+	for b.Loop() {
+		a.saveSettings()
+	}
+}
+
 // The settings start from the defaults, open from the dock, take a
 // switch, and are written once changed, as the bar's changes are; the next
 // launch reads them back.

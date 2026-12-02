@@ -202,9 +202,18 @@ func (a *app) restorePlaybackSpeed() {
 	a.applyRate()
 }
 
+// settingsFlags owns the optional booleans referenced by a settings snapshot.
+type settingsFlags struct {
+	hgDirect, dmMerge, subtitles, subTranslate bool
+}
+
 // current is the settings as they are now.
 func (a *app) current() settings {
-	hgDirect := a.hgDirect
+	return a.currentWithFlags(new(settingsFlags))
+}
+
+func (a *app) currentWithFlags(flags *settingsFlags) settings {
+	*flags = settingsFlags{hgDirect: a.hgDirect}
 	dm := a.danmakuStyle()
 	region := a.ttRegion
 	if region == "" || region == "US" {
@@ -212,16 +221,13 @@ func (a *app) current() settings {
 	}
 	var subs, subTr, dmMerge *bool
 	if a.dmMergeOff {
-		f := false
-		dmMerge = &f
+		dmMerge = &flags.dmMerge
 	}
 	if a.subtitlesOff {
-		f := false
-		subs = &f
+		subs = &flags.subtitles
 	}
 	if a.subTranslateOff {
-		f := false
-		subTr = &f
+		subTr = &flags.subTranslate
 	}
 	return settings{
 		AutoNext:       a.autoNext,
@@ -243,7 +249,7 @@ func (a *app) current() settings {
 		Muted:          a.muted,
 		Theme:          a.orbit.theme,
 		Mode:           a.mode.String(),
-		HGDirect:       &hgDirect,
+		HGDirect:       &flags.hgDirect,
 		HGSignerURL:    strings.TrimSpace(a.hgSignerURL),
 		HGSignerToken:  strings.TrimSpace(a.hgSignerToken),
 		HGDataDir:      a.hgConfiguredDataDir(),
@@ -257,10 +263,14 @@ func (a *app) current() settings {
 
 // saveSettings writes the settings once they changed, as each frame ends.
 func (a *app) saveSettings() {
-	s := a.current()
-	if a.settingsFile == "" || s.equal(a.saved) {
+	if a.settingsFile == "" {
 		return
 	}
+	var flags settingsFlags
+	if a.currentWithFlags(&flags).equal(a.saved) {
+		return
+	}
+	s := a.current()
 	if err := a.writeSettingsValue(s); err != nil {
 		a.toast = "设置没存上：" + err.Error()
 		return

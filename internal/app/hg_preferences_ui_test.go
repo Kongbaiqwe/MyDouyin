@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -9,6 +11,44 @@ import (
 
 	"douyin/internal/hg"
 )
+
+func BenchmarkHGPreferenceSettings(b *testing.B) {
+	dir := b.TempDir()
+	a := withRoots(&app{
+		pages:        []*page{stub("推荐", 1)},
+		settingsFile: filepath.Join(dir, "settings.json"),
+		hgDirect:     true,
+		newHGService: func(hg.Config) (hg.Service, error) { return &stubHGService{}, nil },
+	})
+	h := a.ensureHG()
+	if err := hg.WriteFeedPreferences(a.hgDir(), hg.DefaultFeedPreferences()); err != nil {
+		b.Fatal(err)
+	}
+	if err := hg.ClearFeedLearning(a.hgDir()); err != nil {
+		b.Fatal(err)
+	}
+	for i := range 64 {
+		id := fmt.Sprintf("series-%d", i)
+		s := hg.Series{ID: id, Category: "奇幻", Tags: []string{"都市", "武侠"}}
+		if err := h.hist.RecordProgress(s, hg.Episode{ID: id + "-1"}, time.Second); err != nil {
+			b.Fatal(err)
+		}
+		if i < hgDetailCacheMax {
+			h.detailCache[id] = &hgDetailCacheEntry{series: s, savedAt: time.Now()}
+		}
+	}
+	a.openSettings(settingsHongguo)
+	tt := newTester(a)
+	tt.Frame()
+	tt.Scroll(650, 475, 0, 700)
+	if !tt.HasText("来自 64 部看过 / 收藏的剧") {
+		b.Fatalf("missing fixture learning summary in %q", tt.Texts())
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		tt.Frame()
+	}
+}
 
 func TestHGPreferenceSettingsSwitchAndChoices(t *testing.T) {
 	a, tt := newHGTestApp(t, &stubHGService{})

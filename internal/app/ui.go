@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -56,17 +57,12 @@ var appFont = func() string {
 	return "MiSans, system-ui, Microsoft YaHei UI"
 }()
 
-var (
-	white     = ui.RGB(255, 255, 255)
-	baseDark  = *ui.DarkTheme()
-	baseLight = *ui.LightTheme()
-)
+var white = ui.RGB(255, 255, 255)
 
 func (a *app) view(c *ui.Context) {
-	pal = paletteFor(a.orbitIsDark(), a.mode)
+	mode := a.mode
+	pal = paletteFor(a.orbitIsDark(), mode)
 	a.syncWindowButtonsTheme()
-	t := onOff(pal.dark, baseDark, baseLight)
-	t.Background, t.Text, t.TextMuted = ui.Color{}, pal.text, pal.muted
 	if a.win != nil && a.winBg != pal.bgHex { // what shows as the window resizes, before a frame
 		a.winBg = pal.bgHex
 		a.win.SetBackgroundColor(pal.bgHex)
@@ -91,11 +87,7 @@ func (a *app) view(c *ui.Context) {
 		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.loginOpen && a.login.verify && a.web.v != nil
 	}
 	a.syncAwake()
-	t.Accent, t.AccentText = pal.accent, white
-	t.Inverse, t.InverseText = onOff(pal.dark, white, ui.Hex("#11141e")), onOff(pal.dark, ui.Hex("#11141e"), white) // toasts': by default the text is the Background, clear here
-	t.Selection = pal.accent.Alpha(0.35)
-	t.Font = appFont
-	c.SetTheme(&t)
+	c.SetTheme(&windowThemes[onOff(pal.dark, 1, 0)][normalizeAppMode(mode)])
 	defer a.img.sweep()
 	defer a.saveSettings()
 
@@ -2776,10 +2768,9 @@ type emojiCached struct {
 	dm    *dmShaped // the text shaped as a bullet comment, once one shows it (danmakuText)
 }
 
-// emojiSpans are text in size and weight, the emoji it names objects in it,
-// as Douyin draws them, whose pictures pics draws (Element.DrawObjects). A
-// name not among a.emoji stays text; a.emoji loads once first asked for.
-func (a *app) emojiSpans(text string, size float32, weight int) ([]ui.Span, emojiPics) {
+// cachedEmojiText stores spans and emoji URLs in rune order. The image cache
+// resolves the URLs each frame as their bitmaps become available.
+func (a *app) cachedEmojiText(text string, size float32, weight int) emojiCached {
 	a.ensureEmojis()
 	key := emojiKey{text: text, size: size, weight: weight}
 	entry, ok := a.emojiCache[key]
@@ -2811,6 +2802,12 @@ func (a *app) emojiSpans(text string, size float32, weight int) ([]ui.Span, emoj
 		}
 		a.emojiCache[key] = entry
 	}
+	return entry
+}
+
+// emojiSpans returns the spans and their pictures keyed by rune position.
+func (a *app) emojiSpans(text string, size float32, weight int) ([]ui.Span, emojiPics) {
+	entry := a.cachedEmojiText(text, size, weight)
 	if len(entry.refs) == 0 {
 		return entry.spans, nil
 	}
@@ -2827,11 +2824,22 @@ func (a *app) commentBody(c *ui.Context, sh *sheet, cm dy.Comment, size float32)
 	if len(cm.Links) != 0 {
 		a.commentRichText(c, sh, cm, size)
 	} else if cm.Text != "" {
-		spans, pics := a.emojiSpans(cm.Text, size, 0)
-		if len(pics) == 0 {
+		entry := a.cachedEmojiText(cm.Text, size, 0)
+		if len(entry.refs) == 0 {
 			ui.Text(c, cm.Text).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text)
 		} else {
-			ui.RichText(c, spans...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Label(cm.Text).DrawObjects(pics.draw)
+			refs := entry.refs
+			pics := make([]*ui.Bitmap, len(refs))
+			for i, ref := range refs {
+				pics[i] = a.img.getSized(ref.url, emojiEdge)
+			}
+			ui.RichText(c, entry.spans...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Label(cm.Text).
+				DrawObjects(func(p *ui.Painter, at int, r ui.Rect) {
+					i := sort.Search(len(refs), func(i int) bool { return refs[i].runePos >= at })
+					if i < len(refs) && refs[i].runePos == at {
+						p.Image(pics[i], r, ui.Contain)
+					}
+				})
 		}
 	}
 	for i, pic := range cm.Pics {

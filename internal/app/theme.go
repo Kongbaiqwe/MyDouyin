@@ -150,6 +150,29 @@ func paletteFor(dark bool, mode appMode) palette {
 	return p
 }
 
+// The frame and its widgets share these themes by pointer. They are immutable.
+var windowThemes = func() [2][modeYouTube + 1]ui.Theme {
+	var themes [2][modeYouTube + 1]ui.Theme
+	for appearance := range themes {
+		dark := appearance == 1
+		base := *onOff(dark, ui.DarkTheme(), ui.LightTheme())
+		base.Background = ui.Color{}
+		base.AccentText = white
+		// Toasts use the inverse colors because the normal background is clear.
+		base.Inverse = onOff(dark, white, ui.Hex("#11141e"))
+		base.InverseText = onOff(dark, ui.Hex("#11141e"), white)
+		base.Font = appFont
+		for mode := range themes[appearance] {
+			p := paletteFor(dark, appMode(mode))
+			t := base
+			t.Text, t.TextMuted = p.text, p.muted
+			t.Accent, t.Selection = p.accent, p.accent.Alpha(0.35)
+			themes[appearance][mode] = t
+		}
+	}
+	return themes
+}()
+
 // orbitIsDark reports whether the window is dark: as chosen, or as the system is.
 func (a *app) orbitIsDark() bool {
 	switch a.orbit.theme {

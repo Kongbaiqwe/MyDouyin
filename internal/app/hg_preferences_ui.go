@@ -100,7 +100,9 @@ func (a *app) hgPreferenceSettings(c *ui.Context, group func(string, func()), ro
 				a.hgUIWritePreferences(p)
 			}
 		})
-		learned := a.hgUILearnedGenres()
+		signals := a.hgFeedSignals()
+		learned := signals.learnedGenres()
+		learned = learned[:min(len(learned), 12)]
 		genreRow := func(key, title, note string, draft *string, box *ui.Handle, disliked bool) {
 			labels := &p.Liked
 			if disliked {
@@ -150,7 +152,7 @@ func (a *app) hgPreferenceSettings(c *ui.Context, group func(string, func()), ro
 		}
 		summary := "暂无学习记录"
 		if len(learned) != 0 {
-			summary = a.hgUILearningSummary()
+			summary = fmt.Sprintf("来自 %d 部看过 / 收藏的剧，收藏权重更高", len(signals.weights))
 		}
 		row("从你的观看学到的", summary, nil)
 		if len(learned) != 0 {
