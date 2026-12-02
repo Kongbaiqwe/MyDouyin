@@ -990,6 +990,11 @@ func (c *Client) tryFetchSubtitleURL(ctx context.Context, baseURL, ua string) []
 			continue
 		}
 		req.Header.Set("User-Agent", ua)
+		if c.cfg.WebCookies != nil {
+			if ck := c.cfg.WebCookies(); ck != "" {
+				req.Header.Set("Cookie", ck)
+			}
+		}
 		resp, err := c.http.Do(req)
 		if err != nil {
 			continue
@@ -1042,6 +1047,11 @@ func (c *Client) fetchIOSCaptionTracks(ctx context.Context, videoID string) []Su
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", iosUA)
+	if c.cfg.WebCookies != nil {
+		if ck := c.cfg.WebCookies(); ck != "" {
+			req.Header.Set("Cookie", ck)
+		}
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil

@@ -1009,7 +1009,9 @@ func (a *app) ytSelectSubtitle(yp *ytPlayer, idx int) {
 				return
 			}
 			yp.subLoading = false
-			if err != nil {
+			if err != nil || len(cues) == 0 {
+				yp.activeSubIdx = -1
+				yp.subCues = nil
 				return
 			}
 			yp.subCues = cues

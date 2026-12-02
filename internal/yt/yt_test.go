@@ -50,8 +50,8 @@ func TestPickFormatsCodecConstraints(t *testing.T) {
 		t.Fatalf("expected non-DRC mp4a itag=140, got %+v", a)
 	}
 	heights := AvailableHeights(fmts, false)
-	if len(heights) != 2 || heights[0] != 1080 || heights[1] != 720 {
-		t.Fatalf("AvailableHeights(allowAV1=false) = %v, want [1080 720]", heights)
+	if len(heights) != 3 || heights[0] != 2160 || heights[1] != 1080 || heights[2] != 720 {
+		t.Fatalf("AvailableHeights = %v, want [2160 1080 720]", heights)
 	}
 
 	// M3+ macOS with allowAV1=true: allows 4K AV1.

@@ -3,6 +3,7 @@ package yt
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -95,4 +96,47 @@ func TestWatchLoudnessFromAudioConfig(t *testing.T) {
 			t.Errorf("%s: got %+v, want %+v", tc.name, sess.Loudness, tc.want)
 		}
 	}
+}
+
+func TestFetchSubtitlesSendsSignInCookieToTimedTextAndIOSFallback(t *testing.T) {
+	const cookie = "SAPISID=test-session"
+	var timedTextCalls, ioTrackCalls int
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != cookie {
+			t.Errorf("%s missing sign-in cookie: %q", r.URL.Path, r.Header.Get("Cookie"))
+		}
+		switch r.URL.Path {
+		case "/api/timedtext":
+			timedTextCalls++
+			if r.URL.Query().Get("ios") == "1" {
+				_, _ = w.Write([]byte(`{"events":[{"tStartMs":1000,"dDurationMs":2500,"segs":[{"utf8":"中文字幕"}]}]}`))
+				return
+			}
+			_, _ = w.Write(nil) // WEB exp=xpe URL without its PO token.
+		case "/youtubei/v1/player":
+			if r.Method != http.MethodPost {
+				t.Errorf("iOS player method = %s", r.Method)
+			}
+			ioTrackCalls++
+			fmt.Fprintf(w, `{"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{"baseUrl":%q,"languageCode":"zh-CN","name":{"simpleText":"中文"}}]}}}`, srvURL(r, "/api/timedtext?v=M7lc1UVf-VE&ios=1"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(Config{HTTPClient: srv.Client(), BaseURL: srv.URL, WebCookies: func() string { return cookie }})
+	cues, err := c.FetchSubtitles(t.Context(), SubtitleTrack{
+		Lang:    "zh-CN",
+		BaseURL: srv.URL + "/api/timedtext?v=M7lc1UVf-VE",
+	})
+	if err != nil || len(cues) != 1 || cues[0].Text != "中文字幕" || timedTextCalls != 3 || ioTrackCalls != 1 {
+		t.Fatalf("cues=%+v err=%v timedtext=%d ios=%d", cues, err, timedTextCalls, ioTrackCalls)
+	}
+}
+
+// srvURL rewrites a relative test path to the server's absolute URL.
+func srvURL(r *http.Request, path string) string {
+	return "http://" + r.Host + path
 }

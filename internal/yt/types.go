@@ -392,13 +392,14 @@ func isCompatibleAudio(f Format) bool {
 	return strings.Contains(low, "mp4a")
 }
 
-// AvailableHeights returns sorted descending playable video heights.
-func AvailableHeights(formats []Format, allowAV1 bool) []int {
+// AvailableHeights returns sorted descending video heights the watch page
+// advertises, including AV1 and VP9 formats the current decoder may not play.
+func AvailableHeights(formats []Format, _ bool) []int {
 	seen := map[int]bool{}
 	var out []int
 	for _, f := range formats {
 		r := f.Res()
-		if !isCompatibleVideo(f, allowAV1) || r <= 0 || seen[r] {
+		if !f.IsVideo || f.Itag <= 0 || r <= 0 || seen[r] {
 			continue
 		}
 		seen[r] = true
