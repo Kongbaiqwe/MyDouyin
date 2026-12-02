@@ -25,7 +25,7 @@ func (a *app) hgView(c *ui.Context) {
 		if a.theater && a.hgPlaying() {
 			ui.Row(c.Key("hg-theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 				if f := a.hgActiveFeed(); f != nil && h.top() == f.page {
-					a.hgDiscoverView(c, h)
+					a.hgPlaybackDiscoverView(c, h)
 				} else {
 					a.hgPlayerView(c, h, h.top())
 				}
@@ -55,7 +55,7 @@ func (a *app) hgView(c *ui.Context) {
 					}
 					switch h.root {
 					case hgRootDiscover:
-						a.hgDiscoverView(c, h)
+						a.hgPlaybackDiscoverView(c, h)
 					case hgRootRank:
 						a.hgRankView(c, h)
 					case hgRootFilter:
@@ -68,6 +68,59 @@ func (a *app) hgView(c *ui.Context) {
 				})
 			})
 		})
+	})
+}
+
+// Keep the recommendation landing view for empty and initial loading states.
+// Once a series is current, the shared player owns the channel and series UI.
+func (a *app) hgPlaybackDiscoverView(c *ui.Context, h *hgApp) {
+	f := a.hgActiveFeed()
+	if f == nil || h.player.series.ID == "" {
+		a.hgDiscoverView(c, h)
+		return
+	}
+	a.hgPruneBlockedQueue(f)
+	ui.Box(c.Key("hg-feed-playing")).Grow(1).FillWidth().MinHeight(0).Children(func() {
+		a.hgPlayerView(c, h, f.page)
+		if h.forYouOpen {
+			a.hgForYouOverlay(c, h, f)
+		}
+	})
+}
+
+func (a *app) hgStageChannels(c *ui.Context, h *hgApp, f *hgFeedState) {
+	ui.Row(c.Key("hg-stage-channels")).Padding(3, 4).Gap(2).Radius(18).Background(ui.RGBA(18, 18, 23, 0.86)).Children(func() {
+		if chip(c.Key("hg-stage-follow"), "关注", false).Tooltip("查看我的追剧").Clicked() {
+			h.trackTab, h.trackPicked = 0, true
+			a.hgSelectRoot(hgRootTrack)
+		}
+		for _, channel := range []string{"漫剧", "真人剧", hgDiscoverChannels[0]} {
+			selected := f != nil && f.channel == channel
+			label := channel
+			if selected && channel == hgDiscoverChannels[0] {
+				label += " ↻"
+			}
+			if chip(c.Key("hg-stage-channel:"+channel), label, selected).Label(channel).Clicked() {
+				switch {
+				case f == nil:
+					a.hgSelectRoot(hgRootDiscover)
+					a.hgEnsureFeed(channel)
+				case channel == hgDiscoverChannels[0]:
+					h.forYouOpen = false
+					a.hgStartFeed(channel, true)
+				case !selected:
+					h.forYouOpen = false
+					a.hgEnsureFeed(channel)
+				}
+			}
+		}
+		if chip(c.Key("hg-stage-for-you"), "猜你喜欢", h.forYouOpen).Clicked() {
+			if f == nil {
+				a.hgSelectRoot(hgRootDiscover)
+				a.hgEnsureFeed("")
+			}
+			h.forYouOpen = !h.forYouOpen
+		}
 	})
 }
 
