@@ -129,3 +129,25 @@ func TestSignPOSTStubCoversGzippedWireBody(t *testing.T) {
 		t.Fatal("POST signature does not cover the body")
 	}
 }
+
+func TestSignDeviceClearsPlaybackRiskFlags(t *testing.T) {
+	pairs := [][2]string{
+		{"device_type", "23127PN0CC"},
+		{"device_brand", "Xiaomi"},
+		{"os_version", "14"},
+		{"version_name", "7.3.9.32"},
+		{"device_id", "1234567890123456"},
+	}
+	ent := fixedEntropy
+	_, getH := SignGET(pairs, 1_700_000_000_123, "1234567890123456", "7.3.9.32", &ent)
+	_, postH := SignPOST("/novel/player/multi_video_model/player/v1", pairs, 1_700_000_000_123, "1234567890123456", "7.3.9.32", []byte(`{}`), &ent)
+	for name, h := range map[string]map[string]string{"GET": getH, "POST": postH} {
+		g, err := hex.DecodeString(h["x-gorgon"])
+		if err != nil || len(g) < 6 {
+			t.Fatalf("%s x-gorgon invalid: %q (%v)", name, h["x-gorgon"], err)
+		}
+		if g[4] != 0 || g[5] != 0 {
+			t.Fatalf("%s x-gorgon flag bytes = %02x%02x, want 0000 (bit 6 / bit 8 rejected by playback)", name, g[4], g[5])
+		}
+	}
+}

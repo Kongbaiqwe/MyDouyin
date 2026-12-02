@@ -40,9 +40,11 @@ const (
 
 var (
 	medusaEmulatorFlags = []byte{0x08, 0, 0, 0, 0, 0, 0, 0}
-	// medusaDeviceFlags is message field 10 on a real device. Its first two
-	// bytes are also bytes 4 and 5 of x-gorgon.
-	medusaDeviceFlags = []byte{0x04, 0x05, 0, 0, 0, 0, 0, 0}
+	// medusaDeviceFlags is message field 10 on a clean device (no risk bits
+	// set). Its first two bytes are also bytes 4 and 5 of x-gorgon. Since
+	// 2026-12-02 playback returns an empty 200 body when bit 6 (0x40,0x00) or
+	// bit 8 (0x00,0x01, present in the captured 04 05 value) is set.
+	medusaDeviceFlags = []byte{0, 0, 0, 0, 0, 0, 0, 0}
 )
 
 // flags is message field 10.
