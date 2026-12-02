@@ -148,7 +148,7 @@ func TestResolveStartupLogin(t *testing.T) {
 
 	t.Run("http valid skips page check", func(t *testing.T) {
 		pageCalled := false
-		got := resolveStartupLogin(signedCookies, nil,
+		got := resolveStartupLogin(nil, signedCookies, nil,
 			func([]dy.Cookie) (bool, error) { return true, nil },
 			func() loginCheck { pageCalled = true; return loginCheckInvalid },
 		)
@@ -159,7 +159,7 @@ func TestResolveStartupLogin(t *testing.T) {
 
 	t.Run("http false negative confirmed valid by page", func(t *testing.T) {
 		pageCalled := false
-		got := resolveStartupLogin(signedCookies, nil,
+		got := resolveStartupLogin(nil, signedCookies, nil,
 			func([]dy.Cookie) (bool, error) { return false, nil },
 			func() loginCheck { pageCalled = true; return loginCheckValid },
 		)
@@ -169,7 +169,7 @@ func TestResolveStartupLogin(t *testing.T) {
 	})
 
 	t.Run("inconclusive page check with sessionid keeps login", func(t *testing.T) {
-		got := resolveStartupLogin(signedCookies, nil,
+		got := resolveStartupLogin(nil, signedCookies, nil,
 			func([]dy.Cookie) (bool, error) { return false, errors.New("timeout") },
 			func() loginCheck { return loginCheckUnknown },
 		)
@@ -179,8 +179,8 @@ func TestResolveStartupLogin(t *testing.T) {
 	})
 
 	t.Run("explicit invalid logs out", func(t *testing.T) {
-		got := resolveStartupLogin(signedCookies, nil,
-			func([]dy.Cookie) (bool, error) { return false, nil },
+		got := resolveStartupLogin(nil, signedCookies, nil,
+			func([]dy.Cookie) (bool, error) { return false, errors.New("timeout") },
 			func() loginCheck { return loginCheckInvalid },
 		)
 		if got != startupLoginLoggedOut {
@@ -188,20 +188,30 @@ func TestResolveStartupLogin(t *testing.T) {
 		}
 	})
 
-	t.Run("missing session cookie logs out without checks", func(t *testing.T) {
+	t.Run("http rejection with inconclusive page logs out", func(t *testing.T) {
+		got := resolveStartupLogin(nil, signedCookies, nil,
+			func([]dy.Cookie) (bool, error) { return false, nil },
+			func() loginCheck { return loginCheckUnknown },
+		)
+		if got != startupLoginLoggedOut {
+			t.Fatalf("got=%v want startupLoginLoggedOut", got)
+		}
+	})
+
+	t.Run("missing session cookie shows login without cleanup or checks", func(t *testing.T) {
 		httpCalled, pageCalled := false, false
-		got := resolveStartupLogin(nil, nil,
+		got := resolveStartupLogin(nil, nil, nil,
 			func([]dy.Cookie) (bool, error) { httpCalled = true; return true, nil },
 			func() loginCheck { pageCalled = true; return loginCheckValid },
 		)
-		if got != startupLoginLoggedOut || httpCalled || pageCalled {
+		if got != startupLoginAnonymous || httpCalled || pageCalled {
 			t.Fatalf("got=%v http=%v page=%v", got, httpCalled, pageCalled)
 		}
 	})
 
 	t.Run("cookie read error keeps existing state", func(t *testing.T) {
 		httpCalled, pageCalled := false, false
-		got := resolveStartupLogin(nil, errors.New("cookie store busy"),
+		got := resolveStartupLogin(nil, nil, errors.New("cookie store busy"),
 			func([]dy.Cookie) (bool, error) { httpCalled = true; return false, nil },
 			func() loginCheck { pageCalled = true; return loginCheckInvalid },
 		)
@@ -209,6 +219,38 @@ func TestResolveStartupLogin(t *testing.T) {
 			t.Fatalf("got=%v http=%v page=%v", got, httpCalled, pageCalled)
 		}
 	})
+
+	for _, tc := range []struct {
+		name     string
+		web      []dy.Cookie
+		webErr   error
+		valid    bool
+		checkErr error
+		want     startupLoginAction
+	}{
+		{name: "saved session with empty WebView", valid: true, want: startupLoginRestored},
+		{name: "saved session with WebView read error", webErr: errors.New("cookie store busy"), valid: true, want: startupLoginRestored},
+		{name: "saved session with network error", checkErr: errors.New("timeout"), want: startupLoginRestored},
+		{name: "saved session takes priority over WebView", web: []dy.Cookie{{Name: "sessionid", Value: "other"}}, valid: true, want: startupLoginRestored},
+		{name: "saved session explicitly rejected", want: startupLoginLoggedOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpCalled := false
+			got := resolveStartupLogin(signedCookies, tc.web, tc.webErr, func(cs []dy.Cookie) (bool, error) {
+				httpCalled = true
+				if sessionID(cs) != "abc" {
+					t.Fatal("HTTP check did not use the saved session")
+				}
+				return tc.valid, tc.checkErr
+			}, func() loginCheck {
+				t.Fatal("WebView check must not run for a saved session")
+				return loginCheckUnknown
+			})
+			if got != tc.want || !httpCalled {
+				t.Fatalf("got=%v want=%v httpCalled=%v", got, tc.want, httpCalled)
+			}
+		})
+	}
 }
 
 // WebKit's store, as WebKit 26 answers at a cold start: no cookies until one

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -363,38 +364,75 @@ const (
 	startupLoginKeep startupLoginAction = iota
 	startupLoginSignedIn
 	startupLoginLoggedOut
+	startupLoginRestored
+	startupLoginAnonymous
 )
 
+func savedDouyinCookies() []dy.Cookie {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "Douyin", "cookies.json"))
+	if err != nil {
+		return nil
+	}
+	var cs []dy.Cookie
+	if json.Unmarshal(raw, &cs) != nil {
+		return nil
+	}
+	return cs
+}
+
 func resolveStartupLogin(
+	saved []dy.Cookie,
 	cs []dy.Cookie,
 	cookieErr error,
 	httpCheck func([]dy.Cookie) (bool, error),
 	pageCheck func() loginCheck,
 ) startupLoginAction {
+	if dy.LoggedIn(saved) {
+		if httpCheck != nil {
+			if ok, err := httpCheck(saved); err == nil && !ok {
+				return startupLoginLoggedOut
+			}
+		}
+		return startupLoginRestored
+	}
 	if cookieErr != nil {
 		return startupLoginKeep
 	}
 	if !dy.LoggedIn(cs) {
-		return startupLoginLoggedOut
+		return startupLoginAnonymous
 	}
+	httpRejected := false
 	if httpCheck != nil {
-		if ok, err := httpCheck(cs); err == nil && ok {
-			return startupLoginSignedIn
+		if ok, err := httpCheck(cs); err == nil {
+			if ok {
+				return startupLoginSignedIn
+			}
+			httpRejected = true
 		}
 	}
-	if pageCheck != nil && pageCheck() == loginCheckInvalid {
+	var page loginCheck
+	if pageCheck != nil {
+		page = pageCheck()
+	}
+	if page == loginCheckInvalid || (page == loginCheckUnknown && httpRejected) {
 		return startupLoginLoggedOut
 	}
 	return startupLoginSignedIn
 }
 
-// startLogin follows the login WebKit keeps: logged in, the client reads
-// with its cookies; not, the client goes on anonymous and the login shows,
-// the first time and after a logout.
 func (a *app) startLogin() {
 	go func() {
-		cs, err := a.web.Cookies()
-		action := resolveStartupLogin(cs, err, a.c.CheckLogin, func() loginCheck {
+		saved := savedDouyinCookies()
+		var cs []dy.Cookie
+		var err error
+		if !dy.LoggedIn(saved) {
+			cs, err = a.web.Cookies()
+		}
+		action := resolveStartupLogin(saved, cs, err, a.c.CheckLogin, func() loginCheck {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			return a.web.checkSignedIn(ctx)
@@ -403,7 +441,7 @@ func (a *app) startLogin() {
 		case startupLoginSignedIn:
 			err = a.c.SaveCookies(cs)
 		case startupLoginLoggedOut:
-			err = a.c.Logout() // cookies.json from elsewhere: no login of this device
+			err = a.c.Logout()
 		}
 		a.post(func() {
 			if a.isTikTok() {
@@ -411,7 +449,7 @@ func (a *app) startLogin() {
 					a.dySnap = &platformSnapshot{}
 				}
 				switch action {
-				case startupLoginSignedIn:
+				case startupLoginSignedIn, startupLoginRestored:
 					a.dySnap.signedIn = true
 					a.loadAccount()
 				case startupLoginLoggedOut:
@@ -425,12 +463,14 @@ func (a *app) startLogin() {
 			switch action {
 			case startupLoginKeep:
 				a.fill()
-			case startupLoginSignedIn:
+			case startupLoginSignedIn, startupLoginRestored:
 				a.signedIn = true
 				a.fill()
 				a.loadAccount()
 			case startupLoginLoggedOut:
 				a.signedIn = false
+				fallthrough
+			case startupLoginAnonymous:
 				a.fill()
 				if a.mode == modeDouyin {
 					a.openLogin()
@@ -574,6 +614,7 @@ func sessionID(cs []dy.Cookie) string {
 func (w *web) checkSignedIn(ctx context.Context) loginCheck {
 	b, err := w.Eval(ctx, `try {
 	const resp = await fetch("/aweme/v1/web/user/profile/self/?device_platform=webapp&aid=6383&channel=channel_pc_web", { credentials: "include" });
+	if (!resp.ok || resp.headers.get("X-Vc-Bdturing-Parameters")) return "unknown";
 	const r = await resp.json();
 	if (!r || typeof r.status_code !== "number") return "unknown";
 	if (r.status_code === 0 && r.user && r.user.sec_uid) return "valid";
