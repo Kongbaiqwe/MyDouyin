@@ -856,6 +856,91 @@ func TestHGPlayerDashDualTrackBridgesToMediaDASH(t *testing.T) {
 	}
 }
 
+func TestHGPlayerDanmakuClearsTopHUD(t *testing.T) {
+	if hgStageChipFontSize != 12.5+1 {
+		t.Fatalf("top chip font = %v DIP, want one DIP above 12.5", hgStageChipFontSize)
+	}
+	for _, tc := range []struct {
+		name          string
+		width, height int
+		picture       ui.Rect
+		danmakuTop    float32
+	}{
+		{"top letterbox", 450, 1100, ui.Rect{Y: 150, W: 450, H: 800}, 150},
+		{"no top letterbox", 900, 800, ui.Rect{X: 225, W: 450, H: 800}, 68},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &app{hg: &hgApp{}}
+			vp := &fakeHGVideoPlayer{pos: 2 * time.Second, dur: time.Minute}
+			comments := []hg.Danmaku{{Text: "顶部区域检查弹幕"}}
+			hp := &hgPlayer{
+				series:   hg.Series{Title: "布局测试剧", EpisodeCount: 42},
+				episodes: []hg.Episode{{ID: "ep1", Index: 1}},
+				pl:       players{vp: vp}, paused: true, danmaku: comments,
+			}
+			tt := ui.NewTester(func(c *ui.Context) {
+				a.hgStage(c, a.hg, hp)
+			}, tc.width, tc.height)
+			tt.Frame()
+			tt.Frame()
+			for _, label := range []string{"布局测试剧", "第 1 集", "关注", "漫剧", "真人剧", "猜你喜欢", "1 / 42", "滚轮 / ↑↓ 切换"} {
+				bounds, ok := tt.Find(label)
+				if !ok || bounds.Y < 0 || bounds.Y+bounds.H > tc.danmakuTop {
+					t.Errorf("%q bounds = %+v, found = %v, want entirely above y=%v", label, bounds, ok, tc.danmakuTop)
+				}
+			}
+			progress, ok := tt.Find("进度")
+			if !ok {
+				t.Fatal("bottom controls should be visible")
+			}
+			checkPixels := func() {
+				t.Helper()
+				bottom := min(progress.Y, tc.picture.Y+tc.picture.H)
+				if want := a.dmLaneCount(bottom - tc.danmakuTop); hp.dm.lanes != want {
+					t.Fatalf("danmaku allocated %d lanes, want %d inside the video and above the controls", hp.dm.lanes, want)
+				}
+				on := slices.Clone(tt.Image().Pix)
+				hp.danmaku = nil
+				tt.Frame()
+				off := tt.Image()
+				hp.danmaku = comments
+				tt.Frame()
+				changed := 0
+				for y := 0; y < tc.height; y++ {
+					for x := 0; x < tc.width; x++ {
+						i := off.PixOffset(x, y)
+						if bytes.Equal(on[i:i+3], off.Pix[i:i+3]) {
+							continue
+						}
+						if float32(x) < tc.picture.X || float32(x) >= tc.picture.X+tc.picture.W ||
+							float32(y) < tc.danmakuTop || float32(y) >= bottom {
+							t.Fatalf("danmaku changed pixel (%d, %d) outside its video region", x, y)
+						}
+						changed++
+					}
+				}
+				if changed < 100 {
+					t.Fatalf("danmaku changed only %d pixels in its video region", changed)
+				}
+			}
+			checkPixels()
+			tt.Advance(hgHUDIdle + time.Second)
+			tt.Frame()
+			if _, ok := tt.Find("关注"); ok {
+				t.Fatal("top buttons should hide when the HUD idles")
+			}
+			checkPixels()
+			a.clear = true
+			tt.Move(150, 200)
+			tt.Frame()
+			if _, ok := tt.Find("进度"); !ok {
+				t.Fatal("bottom controls should remain available in 清屏")
+			}
+			checkPixels()
+		})
+	}
+}
+
 func TestHGPlayerDanmakuRenderAndToggle(t *testing.T) {
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {

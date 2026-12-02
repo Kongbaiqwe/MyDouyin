@@ -1855,16 +1855,26 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) bool {
 
 		// Bullet comments are content, not chrome: the HUD auto-hiding and 清屏
 		// take away the buttons and text but leave the comments flying.
-		a.danmakuLayer(c, "hg-danmaku-layer", !hp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-			if py >= bounds.H-72 || px >= bounds.W-80 || py < 74 {
-				pt = dmPointer{}
-			}
-			at := hp.at() - time.Duration(float64(late)*a.rate())
-			flying, next := flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, pt)
-			if next > 0 {
-				next = time.Duration(float64(next) / a.rate())
-			}
-			return flying, next
+		left, right := a.windowButtonsInset(c, 12)
+		stacked := hgStageTopStacked(bounds.W, left, right)
+		pictureBounds := hgStagePictureBounds(bounds.W, bounds.H, hp.pl.vp)
+		top := max(pictureBounds.Y, onOff(stacked, float32(88), 68))
+		area := videoIntersection(pictureBounds, ui.Rect{
+			Y: top, W: bounds.W, H: max(0, bounds.H-top-hgProgressHeight-hgControlsRowHeight),
+		})
+		ui.Box(c.Key("hg-danmaku-area")).Absolute().Left(area.X).Top(area.Y).
+			Width(area.W).Height(area.H).Clip().PassThrough().Children(func() {
+			a.danmakuLayer(c, "hg-danmaku-layer", !hp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+				if py >= bounds.H-72 || px >= bounds.W-80 || py < 74 {
+					pt = dmPointer{}
+				}
+				at := hp.at() - time.Duration(float64(late)*a.rate())
+				flying, next := flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, pt)
+				if next > 0 {
+					next = time.Duration(float64(next) / a.rate())
+				}
+				return flying, next
+			})
 		})
 		a.hgStageStatusOverlay(c, hp, wantControls)
 		if hp.pl.vp != nil && !hp.paused {
@@ -1875,18 +1885,38 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) bool {
 		if a.theater && !a.fullScreen() {
 			ui.Box(c.Key("hg-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
 		}
+		ui.Box(c.Key("hg-stage-header")).Absolute().Top(0).Left(0).Right(0).Height(top).PassThrough().Children(func() {
+			if wantControls && !a.clear {
+				a.hgStageTopOverlay(c, h, hp, bounds.W, left, right, stacked)
+			}
+			a.hgStageCounter(c, hp, wantControls, right)
+		})
 		if wantControls {
 			if !a.clear {
-				a.hgStageTopOverlay(c, h, hp, bounds.W)
 				a.hgStageIntro(c, hp, bounds.W, bounds.H)
 				a.hgStageActions(c, h, hp, bounds.H)
 			}
 			a.hgControls(c, hp, at, dur, bounds.W)
 			a.boostBadge(c)
 		}
-		a.hgStageCounter(c, hp, wantControls)
 	})
 	return wantControls
+}
+
+const hgProgressHeight = 18
+const hgControlsRowHeight = 44
+
+func hgStagePictureBounds(width, height float32, vp videoPlayer) ui.Rect {
+	picture := ui.Rect{W: width, H: height}
+	if vp != nil {
+		vw, vh := vp.Size()
+		if vw > 0 && vh > 0 {
+			scale := min(width/float32(vw), height/float32(vh))
+			picture.W, picture.H = float32(vw)*scale, float32(vh)*scale
+			picture.X, picture.Y = (width-picture.W)/2, (height-picture.H)/2
+		}
+	}
+	return picture
 }
 
 func (a *app) hgPlaybackCover(c *ui.Context, h *hgApp, url string) {
@@ -1931,11 +1961,11 @@ func hgStageIconButton(c *ui.Context, icon *ui.SVG, size float32, color ui.Color
 func hgStageChip(c *ui.Context, label string, on bool) ui.Element {
 	b := ui.ButtonBase(c).Height(28).PaddingX(10).Radius(8).Center().FocusRing(false).Label(label)
 	return b.Children(func() {
-		ui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(onOff(on, white, white.Alpha(0.55)))
+		ui.Text(c, label).FontSize(hgStageChipFontSize).FontWeight(600).TextColor(onOff(on, white, white.Alpha(0.55)))
 	})
 }
 
-func (a *app) hgStageCounter(c *ui.Context, hp *hgPlayer, showHUD bool) {
+func (a *app) hgStageCounter(c *ui.Context, hp *hgPlayer, showHUD bool, right float32) {
 	index, total := hp.episodeNumber(hp.epIdx), max(len(hp.episodes), hp.series.EpisodeCount)
 	more := ""
 	if f := hp.feed; f != nil && f.index >= 0 {
@@ -1944,7 +1974,6 @@ func (a *app) hgStageCounter(c *ui.Context, hp *hgPlayer, showHUD bool) {
 			more = "+"
 		}
 	}
-	_, right := a.windowButtonsInset(c, 12)
 	ui.Column(c.Key("hg-stage-counter")).Absolute().Top(10).Right(right).Padding(4, 8).Gap(3).Radius(8).
 		AlignItems(ui.End).TextStroke(hgStageStrokeWidth, hgStageOutline).PassThrough().Children(func() {
 		if total > 0 {
@@ -1964,9 +1993,13 @@ func (a *app) hgStageCounter(c *ui.Context, hp *hgPlayer, showHUD bool) {
 	})
 }
 
-func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, w float32) {
-	left, right := a.windowButtonsInset(c, 12)
-	stacked := w > 0 && w-left-right < 680
+const hgStageChipFontSize = 13.5
+
+func hgStageTopStacked(width, left, right float32) bool {
+	return width > 0 && width-left-right < 680
+}
+
+func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, w, left, right float32, stacked bool) {
 	ui.Column(c.Key("hg-stage-top")).Absolute().Top(10).Left(left).Right(right).Gap(6).
 		TextStroke(hgStageStrokeWidth, hgStageOutline).PassThrough().Children(func() {
 		ui.Row(c).PaddingEnd(104).Gap(8).AlignItems(ui.Center).PassThrough().Children(func() {
@@ -2223,7 +2256,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w f
 		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.65), 180)
 	col.Children(func() {
 		a.hgProgress(c, hp, at, dur)
-		ui.Row(c).Height(44).PaddingX(10).Gap(4).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Height(hgControlsRowHeight).PaddingX(10).Gap(4).AlignItems(ui.Center).Children(func() {
 			icon, label := iconPause, "暂停"
 			if hp.paused {
 				icon, label = iconPlay, "播放"
@@ -2361,7 +2394,7 @@ func fitBar(w, base float32, widths []float32) []bool {
 }
 
 func (a *app) hgProgress(c *ui.Context, hp *hgPlayer, at, dur time.Duration) {
-	bar := ui.Box(c.Key("hg-progress")).Height(18).Margin(0, 12).Cursor(ui.CursorPointer).Label("进度")
+	bar := ui.Box(c.Key("hg-progress")).Height(hgProgressHeight).Margin(0, 12).Cursor(ui.CursorPointer).Label("进度")
 	w := bar.Bounds().W
 	frac := func(x float32) float32 {
 		if w <= 0 {
