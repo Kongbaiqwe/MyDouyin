@@ -974,8 +974,8 @@ const controlsHideAfter = 2500 * time.Millisecond
 // stage is p's current video, with its author and text over its foot, the
 // play controls along its bottom and its actions down its right side. All of
 // it takes the wheel, which steps through the list; the picture takes
-// clicks, which pause. Not the stage: a handler there would take the press
-// from the buttons over the picture.
+// clicks, which pause — or, on a live preview, open its room. Not the stage:
+// a handler there would take the press from the buttons over the picture.
 func (a *app) stage(c *ui.Context, p *page) {
 	box := ui.Box(c.Key("stage")).Grow(1).Radius(12).Clip().Background(ui.RGB(0, 0, 0))
 	if p.idx < len(p.list) && !a.listen && !a.pipOn && nativePlayer(p.list[p.idx].vp) {
@@ -1007,7 +1007,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			case ev.Kind == ui.InputPointerDown && ev.Button == 0:
 				return true // taking the press is what brings its release here
 			case ev.Kind == ui.InputPointerUp && !ev.Canceled && ev.Button == 0:
-				a.toggle()
+				a.tapStage(p)
 				return true
 			}
 			return false

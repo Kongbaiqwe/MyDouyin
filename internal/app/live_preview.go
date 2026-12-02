@@ -29,22 +29,30 @@ func (a *app) enterLiveRoomFromPreview(p *page, s *slot) {
 	a.open(&page{title: "直播间", liveOnly: true, done: true, list: []*slot{{v: v}}})
 }
 
+// tapStage routes a press of the picture: a live preview opens the room,
+// as Douyin's web does from its live card ("点击进入直播间"), and any other
+// video pauses, as it always has.
+func (a *app) tapStage(p *page) {
+	if p != nil && p.idx >= 0 && p.idx < len(p.list) && a.isLivePreview(p, p.list[p.idx]) {
+		a.enterLiveRoomFromPreview(p, p.list[p.idx])
+		return
+	}
+	a.toggle()
+}
+
 // livePreview draws the preview's only addition over the playing stream:
-// who is watching the room and the entry that opens it. The stream itself
-// plays on the stage, sound and all, as any short video on the way does;
-// no room interaction is connected until 进入直播间. 清屏 leaves the stream
-// alone, as it leaves the bar.
+// who is watching the room, top right. A click on the picture opens the
+// room; sound, pause and resume are the stage's own bottom bar, as on any
+// short video, and no room interaction is connected until the room opens.
+// 清屏 leaves the stream alone, as it leaves the bar.
 func (a *app) livePreview(c *ui.Context, p *page, s *slot) {
 	if a.clear {
 		return
 	}
 	ui.Row(c.Key("live-preview")).Absolute().Top(14).Right(14).
-		Padding(6, 12).Gap(12).Radius(8).AlignItems(ui.Center).
+		Padding(6, 12).Radius(8).AlignItems(ui.Center).
 		Background(ui.RGBA(0, 0, 0, 0.45)).Children(func() {
 		ui.Text(c, "直播预览 · "+livePreviewViewers(s)).FontSize(12).TextColor(white).SingleLine()
-		if ui.PrimaryButton(c.Key("enter-live-room"), "进入直播间").Clicked() {
-			a.enterLiveRoomFromPreview(p, s)
-		}
 	})
 }
 

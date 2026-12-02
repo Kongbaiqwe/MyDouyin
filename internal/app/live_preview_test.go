@@ -13,9 +13,10 @@ import (
 
 // A live room scrolled onto in a mixed feed plays on the stage at once:
 // refreshed when stale, streamed with the app's sound, and alone — no room
-// chat, danmaku or gifts are connected until 进入直播间, which opens the
-// room's own page; 返回 comes back to the same feed position and releases
-// the room's player and interaction.
+// chat, danmaku or gifts are connected until a click on the picture opens
+// the room's own page; 返回 comes back to the same feed position and releases
+// the room's player and interaction. The picture enters the room while the
+// pause is the bar's own button at the bottom left.
 func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 	feed := stub("推荐", 3)
 	first, preview, next := feed.list[0], feed.list[1], feed.list[2]
@@ -69,10 +70,13 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 	if a.liveChat != nil {
 		t.Fatal("preview connected the room's interaction session")
 	}
-	for _, text := range []string{preview.v.Desc, "直播预览 · 256 人在看", "进入直播间", "直播中 · 256 人在看"} {
+	for _, text := range []string{preview.v.Desc, "直播预览 · 256 人在看", "暂停", "直播中 · 256 人在看"} {
 		if !tt.HasText(text) {
 			t.Fatalf("preview missing %q: %v", text, tt.Texts())
 		}
+	}
+	if tt.HasText("进入直播间") {
+		t.Fatalf("preview still showed the room-entry button: %v", tt.Texts())
 	}
 	for _, text := range []string{"直播互动", "送礼", "弹幕"} {
 		if _, ok := tt.Find(text); ok {
@@ -83,7 +87,9 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 		t.Fatalf("preview changed the playback preferences: muted=%v volume=%v paused=%v", a.muted, a.volume, a.paused)
 	}
 
-	// It pauses and resumes as any short video on the way: space, or a click.
+	// It pauses and resumes as any short video on the way: space, or the
+	// bar's own button at the bottom left. A click on the picture opens the
+	// room instead.
 	tt.Key(0, ui.KeySpace)
 	tt.Frame()
 	if !a.paused || preview.vp.Playing() {
@@ -94,13 +100,20 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 	if a.paused || !preview.vp.Playing() {
 		t.Fatal("space did not resume the preview")
 	}
-	tt.ClickAt(650, 300)
+	if err := tt.Click("暂停"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	if !a.paused || preview.vp.Playing() {
-		t.Fatal("a click on the picture did not pause the preview")
+		t.Fatal("the bottom-left button did not pause the preview")
 	}
-	tt.ClickAt(650, 300)
+	if err := tt.Click("播放"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
+	if a.paused || !preview.vp.Playing() {
+		t.Fatal("the bottom-left button did not resume the preview")
+	}
 
 	// Stepping away releases its stream; stepping back streams again without
 	// asking the room twice inside the freshness window.
@@ -120,11 +133,11 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 			preview.vp.Playing(), refreshes.Load(), streams.Load())
 	}
 
-	// 进入直播间 opens an independent room page: the copy is refreshed and
-	// streamed again, while the feed preview has let go of its player.
-	if err := tt.Click("进入直播间"); err != nil {
-		t.Fatal(err)
-	}
+	// A click on the picture opens an independent room page: the copy is
+	// refreshed and streamed again, while the feed preview has let go of its
+	// player.
+	tt.ClickAt(650, 300)
+	tt.Frame()
 	p := a.cur()
 	if p == feed || !p.isLiveOnly() || len(p.list) != 1 {
 		t.Fatal("entry did not open a page for just the selected room")
@@ -162,7 +175,9 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 
 // 精选's featured card is a grid cover until pressed; as the first card of
 // the page it plays its live stream silent, as it did before the preview,
-// and pressing it opens the same streaming preview with its entry.
+// and pressing it opens the same streaming preview: the bar's pause at the
+// bottom left, no separate room-entry button, the picture itself entering
+// the room.
 func TestDouyinLivePreviewFeaturedCardStreamsSilently(t *testing.T) {
 	p := stub("精选", 3)
 	p.grid = true
@@ -206,7 +221,10 @@ func TestDouyinLivePreviewFeaturedCardStreamsSilently(t *testing.T) {
 	if !p.playing || a.cur() != p || !s.vp.Playing() || refreshes.Load() != 1 || streams.Load() != 1 {
 		t.Fatal("featured live card did not open its preview")
 	}
-	if !tt.HasText("进入直播间") || !tt.HasText("直播预览 · 256 人在看") {
-		t.Fatalf("preview entry missing: %v", tt.Texts())
+	if !tt.HasText("直播预览 · 256 人在看") || !tt.HasText("暂停") {
+		t.Fatalf("preview hint or pause missing: %v", tt.Texts())
+	}
+	if tt.HasText("进入直播间") {
+		t.Fatalf("preview still showed the room-entry button: %v", tt.Texts())
 	}
 }
