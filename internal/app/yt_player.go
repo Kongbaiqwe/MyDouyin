@@ -857,11 +857,7 @@ func (a *app) ytLoadWatchAndPlay(yp *ytPlayer, resume time.Duration) {
 			yp.curFPS = selFPS
 			yp.errMsg = ""
 			yp.finished = false
-			speed := a.speed
-			if speed <= 0 {
-				speed = 1
-			}
-			yp.applySpeed(speed)
+			yp.applySpeed(a.rate())
 			if resume > 0 {
 				yp.seekMedia(resume)
 			}

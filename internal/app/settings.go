@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -35,7 +36,6 @@ type settings struct {
 	Quality        string   `json:"quality"`                // "" or 智能 for Douyin's pick
 	LiveQuality    string   `json:"liveQuality,omitempty"`  // "" or 智能 for live default
 	Volume         float64  `json:"volume"`
-	PlaybackSpeed  float64  `json:"playbackSpeed"`
 	Muted          bool     `json:"muted"`
 	Theme          string   `json:"theme,omitempty"` // "", "light", or "dark"
 	Mode           string   `json:"mode,omitempty"`
@@ -48,6 +48,8 @@ type settings struct {
 	Subtitles      *bool    `json:"subtitles,omitempty"`    // nil or true shows WebVTT subtitles on TikTok
 	SubTranslate   *bool    `json:"subTranslate,omitempty"` // nil or true translates non-Chinese subtitles to Chinese
 	SeeThrough     float64  `json:"seeThrough,omitempty"`   // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
+
+	PlaybackSpeeds map[string]float64 `json:"playbackSpeeds,omitempty"` // keyed by appMode.String()
 }
 
 func (s settings) equal(other settings) bool {
@@ -83,7 +85,7 @@ func (s settings) equal(other settings) bool {
 		s.Quality == other.Quality &&
 		s.LiveQuality == other.LiveQuality &&
 		s.Volume == other.Volume &&
-		s.PlaybackSpeed == other.PlaybackSpeed &&
+		maps.Equal(s.PlaybackSpeeds, other.PlaybackSpeeds) &&
 		s.Muted == other.Muted &&
 		s.Theme == other.Theme &&
 		s.Mode == other.Mode &&
@@ -100,7 +102,7 @@ func (s settings) equal(other settings) bool {
 
 // defaultSettings are a first launch's. HGDirect stays nil so unmarshaling
 // cannot mutate a shared pointer and absent values default to true.
-var defaultSettings = settings{Danmaku: true, Volume: 1, PlaybackSpeed: 1}
+var defaultSettings = settings{Danmaku: true, Volume: 1}
 
 // settingsFile is where they are kept; "" without a configuration
 // directory, as in a test.
@@ -154,7 +156,14 @@ func (a *app) loadSettings(file string) {
 	a.loudnessNorm = s.LoudnessNorm
 	loudnessNormNow.Store(a.loudnessNorm)
 	a.setVolume(s.Volume, s.Muted)
-	a.setSpeed(s.PlaybackSpeed)
+	// The legacy global speed has no source mode and cannot seed these choices.
+	for mode, speed := range s.PlaybackSpeeds {
+		if !slices.Contains(speeds, speed) {
+			delete(s.PlaybackSpeeds, mode)
+		}
+	}
+	a.playbackSpeeds = s.PlaybackSpeeds
+	a.restorePlaybackSpeed()
 	a.subtitlesOff = s.Subtitles != nil && !*s.Subtitles
 	a.subTranslateOff = s.SubTranslate != nil && !*s.SubTranslate
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
@@ -165,6 +174,32 @@ func (a *app) loadSettings(file string) {
 		}
 	}
 	a.settingsFile, a.saved = file, a.current()
+}
+
+// setSpeed remembers the choice for the active mode and applies it immediately.
+func (a *app) setSpeed(speed float64) {
+	if !slices.Contains(speeds, speed) {
+		speed = 1
+	}
+	mode := a.mode.String()
+	if a.playbackSpeeds[mode] != speed {
+		// The saved settings snapshot may still refer to the previous map.
+		next := make(map[string]float64, len(a.playbackSpeeds)+1)
+		maps.Copy(next, a.playbackSpeeds)
+		next[mode] = speed
+		a.playbackSpeeds = next
+	}
+	a.speed = speed
+	a.applyRate()
+}
+
+// restorePlaybackSpeed loads the active mode's choice at startup or on entry.
+func (a *app) restorePlaybackSpeed() {
+	a.speed = a.playbackSpeeds[a.mode.String()]
+	if a.speed == 0 {
+		a.speed = 1
+	}
+	a.applyRate()
 }
 
 // current is the settings as they are now.
@@ -204,7 +239,7 @@ func (a *app) current() settings {
 		Quality:        a.quality,
 		LiveQuality:    a.liveQuality,
 		Volume:         a.volume,
-		PlaybackSpeed:  a.playSpeed(),
+		PlaybackSpeeds: a.playbackSpeeds,
 		Muted:          a.muted,
 		Theme:          a.orbit.theme,
 		Mode:           a.mode.String(),
@@ -422,13 +457,13 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.setLoudnessNorm(on)
 				}
 			})
-			row("全局倍速", "切换及重启后保留，直播除外", func() {
+			row("倍速", "仅当前功能，切换及重启后保留，直播除外", func() {
 				labels := make([]string, len(speeds))
 				for i, speed := range speeds {
 					labels[i] = fmt.Sprintf("%gx", speed)
 				}
 				label := fmt.Sprintf("%gx", a.playSpeed())
-				if ui.Select(c.Key("playbackSpeed"), &label, labels).Width(120).Label("全局倍速选择").Changed() {
+				if ui.Select(c.Key("playbackSpeed"), &label, labels).Width(120).Label("倍速选择").Changed() {
 					for i, choice := range labels {
 						if label == choice {
 							a.setSpeed(speeds[i])

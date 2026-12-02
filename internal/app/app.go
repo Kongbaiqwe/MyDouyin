@@ -303,7 +303,9 @@ type app struct {
 	sugSeq int  // the search box's changes, the last of which a suggestion waits for
 	dms    *dms // the direct messages open beside the page, or nil
 
-	speed          float64       // 1 as recorded
+	playbackSpeeds map[string]float64 // saved choices by mode; replace on write for settings snapshots
+
+	speed          float64       // current mode's choice, before any temporary boost
 	speedBits      atomic.Uint64 // speed for the decoders
 	fwd            forward       // → held down (shortcuts.go)
 	autoNext       bool          // 连播: the next video once one ends, rather than again
@@ -1082,32 +1084,29 @@ func (a *app) toggleAlwaysOnTop() {
 	a.toast = onOff(a.alwaysOnTop, "已置顶窗口，"+seeThroughKeyName+" 调透明度", "已取消置顶")
 }
 
-// setSpeed plays every video at s, and the ones to come.
-func (a *app) setSpeed(s float64) {
-	if !slices.Contains(speeds, s) {
-		s = 1
-	}
-	a.speed = s
-	a.applyRate()
-}
-
-// applyRate plays every video at rate(), and the ones to come.
+// applyRate updates the effective playback rate of the active mode's players.
 func (a *app) applyRate() {
 	r := a.rate()
 	a.speedBits.Store(math.Float64bits(r))
-	for _, p := range a.pages {
-		for _, sl := range p.list {
-			if sl.ap != nil {
-				sl.ap.SetSpeed(r)
-			}
-			if sl.live != nil && sl.v.Live == nil {
-				sl.live.SetSpeed(r)
+	switch a.mode {
+	case modeDouyin, modeTikTok:
+		for _, p := range a.pages {
+			for _, sl := range p.list {
+				if sl.ap != nil {
+					sl.ap.SetSpeed(r)
+				}
+				if sl.live != nil && sl.v.Live == nil {
+					sl.live.SetSpeed(r)
+				}
 			}
 		}
+	case modeHongguo:
+		a.hgApplySpeed(r)
+	case modeBili:
+		a.biliApplySpeed(r)
+	case modeYouTube:
+		a.ytApplySpeed(r)
 	}
-	a.hgApplySpeed(r)
-	a.biliApplySpeed(r)
-	a.ytApplySpeed(r)
 }
 
 func (s *slot) pruneDanmaku(at, flightDur time.Duration) {
@@ -3321,6 +3320,7 @@ func Run() error {
 			a.ytPrewarm()
 		case modeTikTok: // from Douyin's state, which it puts aside
 			a.mode = modeDouyin
+			a.restorePlaybackSpeed()
 			a.switchMode(modeTikTok)
 		default:
 			a.startDouyinServices()

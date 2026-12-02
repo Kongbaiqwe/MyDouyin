@@ -889,11 +889,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 			if dur := bp.duration(); dur > 2*time.Second && startPos >= dur-time.Second {
 				startPos = 0
 			}
-			speed := a.speed
-			if speed <= 0 {
-				speed = 1
-			}
-			bp.applySpeed(speed)
+			bp.applySpeed(a.playSpeed())
 			if startPos > 0 {
 				bp.seekMedia(startPos)
 			} else {
@@ -1292,11 +1288,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 			bp.pl = pl
 			bp.errMsg = ""
 			bp.finished = false
-			speed := a.speed
-			if speed <= 0 {
-				speed = 1
-			}
-			bp.applySpeed(speed)
+			bp.applySpeed(a.playSpeed())
 			if resume > 0 {
 				bp.seekMedia(resume)
 			}

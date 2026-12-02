@@ -10,7 +10,11 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/bili"
 	"douyin/internal/dy"
+	"douyin/internal/hg"
+	"douyin/internal/tiktok"
+	"douyin/internal/yt"
 )
 
 // The settings start from the defaults, open from the dock, take a
@@ -31,7 +35,7 @@ func TestSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || !tt.HasText("播完自动下一个") || !tt.HasText("清晰度") || !tt.HasText("全局倍速") {
+	if !a.settingsOpen || !tt.HasText("播完自动下一个") || !tt.HasText("清晰度") || !tt.HasText("倍速") {
 		t.Fatalf("dialog: %q", tt.Texts())
 	}
 	// Each page shows alone, chosen at the side.
@@ -50,7 +54,7 @@ func TestSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("全局倍速选择"); err != nil {
+	if err := tt.Click("倍速选择"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -59,7 +63,7 @@ func TestSettings(t *testing.T) {
 	}
 	tt.Frame()
 	if a.speed != 2 || math.Float64frombits(a.speedBits.Load()) != 2 {
-		t.Fatalf("global playback speed: %v", a.speed)
+		t.Fatalf("Douyin playback speed: %v", a.speed)
 	}
 	a.setVolume(0.4, false) // as the bar's volume
 	a.setDanmakuStyle(danmakuStyle{Speed: 0.75, Size: 21, Weight: dmWeightNormal, Stroke: dmStrokeThick, Opacity: 0.75, Area: 0.75})
@@ -181,19 +185,82 @@ func TestPlaybackSpeedSettings(t *testing.T) {
 	}
 }
 
-// Existing settings without a speed stay at 1x; invalid values cannot reach
-// the audio/video players, while a saved 2x setting is restored at startup.
+func TestPlaybackSpeedPerMode(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	newApp := func() *app {
+		a := withRoots(&app{
+			pages:          []*page{stub("推荐", 0)},
+			posted:         make(chan func(), 64),
+			tt:             &tiktok.Client{},
+			ttFeed:         stub("For You", 0),
+			newHGService:   func(hg.Config) (hg.Service, error) { return &fakeHGService{}, nil },
+			newBiliService: func(bili.Config) bili.Service { return &stubBiliService{} },
+			newYTService:   func(yt.Config) yt.Service { return &stubYTService{} },
+		})
+		a.loadSettings(file)
+		return a
+	}
+	check := func(a *app, mode appMode, want float64) {
+		t.Helper()
+		if a.mode != mode || a.playSpeed() != want || a.rate() != want {
+			t.Fatalf("want %s at %gx, got %s at %gx (effective %gx)", mode, want, a.mode, a.playSpeed(), a.rate())
+		}
+	}
+	a := newApp()
+	a.switchMode(modeHongguo)
+	check(a, modeHongguo, 1)
+	a.setSpeed(2)
+	a.saveSettings()
+	a.switchMode(modeDouyin)
+	check(a, modeDouyin, 1)
+	a.switchMode(modeHongguo)
+	check(a, modeHongguo, 2)
+
+	choices := []struct {
+		mode  appMode
+		speed float64
+	}{
+		{modeDouyin, 1.5},
+		{modeTikTok, 1.25},
+		{modeBili, 0.75},
+		{modeYouTube, 1.5},
+	}
+	for _, choice := range choices {
+		a.switchMode(choice.mode)
+		check(a, choice.mode, 1)
+		a.setSpeed(choice.speed)
+		a.saveSettings()
+	}
+	// A held 2x shortcut must end when leaving the current mode.
+	a.fwd = forward{held: true, boosted: true}
+	a.applyRate()
+	a.switchMode(modeBili)
+	check(a, modeBili, 0.75)
+	a.switchMode(modeHongguo)
+	check(a, modeHongguo, 2)
+
+	next := newApp()
+	check(next, modeHongguo, 2)
+	for _, choice := range choices {
+		next.switchMode(choice.mode)
+		check(next, choice.mode, choice.speed)
+	}
+}
+
+// Missing, legacy global and invalid choices default to 1x independently.
 func TestLoadPlaybackSpeed(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		json string
 		want float64
 	}{
-		{"legacy", `{}`, 1},
-		{"zero", `{"playbackSpeed":0}`, 1},
-		{"negative", `{"playbackSpeed":-2}`, 1},
-		{"unsupported", `{"playbackSpeed":3}`, 1},
-		{"double", `{"playbackSpeed":2}`, 2},
+		{"missing", `{}`, 1},
+		{"legacy global", `{"mode":"hongguo","playbackSpeed":2}`, 1},
+		{"other mode", `{"mode":"hongguo","playbackSpeeds":{"douyin":2}}`, 1},
+		{"zero", `{"playbackSpeeds":{"douyin":0}}`, 1},
+		{"negative", `{"playbackSpeeds":{"douyin":-2}}`, 1},
+		{"unsupported", `{"playbackSpeeds":{"douyin":3}}`, 1},
+		{"double", `{"mode":"hongguo","playbackSpeed":1.5,"playbackSpeeds":{"hongguo":2}}`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "settings.json")
@@ -202,7 +269,7 @@ func TestLoadPlaybackSpeed(t *testing.T) {
 			}
 			a := &app{}
 			a.loadSettings(file)
-			if a.speed != tc.want || math.Float64frombits(a.speedBits.Load()) != tc.want || a.current().PlaybackSpeed != tc.want {
+			if a.speed != tc.want || math.Float64frombits(a.speedBits.Load()) != tc.want {
 				t.Fatalf("speed: got %v, want %v", a.speed, tc.want)
 			}
 		})

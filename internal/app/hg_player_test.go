@@ -657,12 +657,29 @@ func TestHGPlayerModeSwitchSuspendsReleasesAndResumes(t *testing.T) {
 	mu.Lock()
 	vp1 := (*opened)[0].player
 	mu.Unlock()
+	if err := tt.Click("倍速：倍速"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("2x"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	vp1.mu.Lock()
+	speed1 := vp1.speed
+	vp1.mu.Unlock()
+	if speed1 != 2 {
+		t.Fatalf("Hongguo speed after selecting 2x = %gx", speed1)
+	}
 	vp1.setPos(42 * time.Second)
 	tt.Frame()
 
 	// Switch to Douyin -> checkpoints 42s and releases active player.
 	a.switchMode(modeDouyin)
 	tt.Frame()
+	if speed := a.rate(); speed != 1 {
+		t.Fatalf("Douyin inherited Hongguo speed: got %gx, want 1x", speed)
+	}
 
 	vp1.mu.Lock()
 	closed1 := vp1.closed
@@ -692,6 +709,12 @@ func TestHGPlayerModeSwitchSuspendsReleasesAndResumes(t *testing.T) {
 	}
 	vp2 := (*opened)[1].player
 	mu.Unlock()
+	vp2.mu.Lock()
+	speed2 := vp2.speed
+	vp2.mu.Unlock()
+	if speed2 != 2 {
+		t.Fatalf("Hongguo speed after returning = %gx, want 2x", speed2)
+	}
 
 	if vp2.Position() != 42*time.Second || !vp2.Playing() {
 		t.Fatalf("expected resumed player at 42s playing, got pos=%v playing=%v", vp2.Position(), vp2.Playing())

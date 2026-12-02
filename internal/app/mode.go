@@ -466,6 +466,8 @@ func (a *app) switchMode(next appMode) {
 	}
 	leftYouTube := a.mode == modeYouTube && next != modeYouTube
 	a.mode = next
+	a.fwd = forward{}
+	a.restorePlaybackSpeed()
 	if leftYouTube {
 		a.ytWeb.touch() // shorten idle timeout after leaving YouTube
 	}
