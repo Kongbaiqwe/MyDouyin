@@ -276,7 +276,7 @@ func TestSavedSessionSurvivesIncompleteWebView(t *testing.T) {
 		if _, err := r.Cookie("sessionid"); err != nil {
 			t.Error("direct account request omitted the saved cookie")
 		}
-		_, _ = w.Write([]byte(`{"message":"error","data":{}}`))
+		_, _ = w.Write([]byte(`{"message":"error","status_code":-1,"status_msg":"login service unavailable","data":{}}`))
 	}))
 	defer srv.Close()
 	reopened, err := New()

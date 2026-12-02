@@ -1229,12 +1229,11 @@ func (c *Client) Video(id string) (dy.Video, error) {
 // (~150ms, no WebView startup race) and falls back to the attached WebView.
 func (c *Client) Self() (dy.User, error) {
 	parseSelf := func(b []byte) (dy.User, error) {
-		if err := checkTikTokStatus(b); err != nil {
-			return dy.User{}, err
-		}
 		var r struct {
-			Message string `json:"message"`
-			Data    struct {
+			Message    string `json:"message"`
+			StatusCode int    `json:"status_code"`
+			WebStatus  int    `json:"statusCode"`
+			Data       struct {
 				UserIDStr string `json:"user_id_str"`
 				SecUserID string `json:"sec_user_id"`
 				Username  string `json:"username"`
@@ -1245,8 +1244,16 @@ func (c *Client) Self() (dy.User, error) {
 		if err := json.Unmarshal(b, &r); err != nil {
 			return dy.User{}, err
 		}
-		if r.Message != "success" || r.Data.UserIDStr == "" {
-			return dy.User{}, errors.New("tiktok: account response did not identify a user")
+		code := r.StatusCode
+		if code == 0 {
+			code = r.WebStatus
+		}
+		switch code {
+		case 8, 2483, 2154, 10004:
+			return dy.User{}, ErrNeedLogin
+		}
+		if code != 0 || r.Message != "success" || r.Data.UserIDStr == "" {
+			return dy.User{}, fmt.Errorf("tiktok: account response did not identify a user (status %d)", code)
 		}
 		return dy.User{
 			ID:     firstNonEmpty(r.Data.SecUserID, r.Data.Username),
@@ -1281,7 +1288,7 @@ func (c *Client) Self() (dy.User, error) {
 	if err == nil {
 		user, err = parseSelf(b)
 	}
-	if hasSession && errors.Is(err, ErrNeedLogin) {
+	if hasSession && err != nil && (errors.Is(err, ErrNeedLogin) || errors.Is(directErr, ErrNeedLogin)) {
 		return dy.User{}, directErr
 	}
 	return user, err
