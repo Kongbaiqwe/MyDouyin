@@ -9,10 +9,11 @@ import (
 func TestFeedLearningClearPreservesPreferencesAndProgress(t *testing.T) {
 	dir := t.TempDir()
 	prefs, err := ReadFeedPreferences(dir)
-	if err != nil || prefs.Strength != "light" || prefs.Bias != "balanced" || !prefs.AutoPlay {
+	if err != nil || prefs.Strength != "light" || prefs.Bias != "balanced" || !prefs.AutoPlay || prefs.RecommendOff {
 		t.Fatalf("defaults: %+v, error %v", prefs, err)
 	}
 	prefs.Liked, prefs.AutoPlay = []string{"悬疑"}, false
+	prefs.RecommendOff = true
 	if err := WriteFeedPreferences(dir, prefs); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +35,7 @@ func TestFeedLearningClearPreservesPreferencesAndProgress(t *testing.T) {
 		t.Fatalf("clear failed: %+v, error %v", learning, err)
 	}
 	updated, err := ReadFeedPreferences(dir)
-	if err != nil || len(updated.Liked) != 1 || updated.Liked[0] != "悬疑" || updated.AutoPlay {
+	if err != nil || len(updated.Liked) != 1 || updated.Liked[0] != "悬疑" || updated.AutoPlay || !updated.RecommendOff {
 		t.Fatalf("preferences changed: %+v, error %v", updated, err)
 	}
 	history, err = NewHistoryStore(filepath.Join(dir, "hongguo-history.json"))

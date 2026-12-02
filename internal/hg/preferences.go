@@ -15,6 +15,13 @@ type FeedPreferences struct {
 	Disliked      []string `json:"disliked,omitempty"`
 	BlockedSeries []string `json:"blocked_series,omitempty"`
 	AutoPlay      bool     `json:"auto_play"`
+	RecommendOff  bool     `json:"recommendOff"`
+}
+
+type LearnedGenre struct {
+	Name   string  `json:"name"`
+	Weight float64 `json:"weight"`
+	Count  int     `json:"count"`
 }
 
 type FeedLearning struct {

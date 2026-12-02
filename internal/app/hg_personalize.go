@@ -1,7 +1,9 @@
 package app
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -34,6 +36,9 @@ func (a *app) hgFeedSignals() hgFeedSignalSnapshot {
 	learning, _ := hg.ReadFeedLearning(a.hgDir())
 	s := hgFeedSignalSnapshot{prefs: a.hgReadFeedPreferences(), weights: map[string]int{}, metadata: map[string]hg.Series{},
 		skips: learning.Skips, popular: map[string]int{}, newPicks: map[string]bool{}}
+	if h == nil {
+		return s
+	}
 	for _, group := range []struct {
 		entries []hgTrackEntry
 		weight  int
@@ -87,6 +92,77 @@ func (a *app) hgFeedSignals() hgFeedSignalSnapshot {
 	return s
 }
 
+func hgFeedPersonalizationOff(prefs hg.FeedPreferences) bool {
+	return prefs.RecommendOff || prefs.Strength == "off"
+}
+
+func (s hgFeedSignalSnapshot) learnedGenreWeights(counts map[string]int) map[string]int {
+	weights := map[string]int{}
+	for id, weight := range s.weights {
+		for _, label := range hgFeedLabels(s.metadata[id]) {
+			weights[label] += weight
+			if counts != nil {
+				counts[label]++
+			}
+		}
+	}
+	for _, skip := range s.skips {
+		for _, label := range skip.Labels {
+			weights[label]--
+		}
+	}
+	return weights
+}
+
+func (s hgFeedSignalSnapshot) learnedGenres() []hg.LearnedGenre {
+	counts := map[string]int{}
+	weights := s.learnedGenreWeights(counts)
+	var peak int
+	for label := range counts {
+		peak = max(peak, weights[label])
+	}
+	var genres []hg.LearnedGenre
+	for label, count := range counts {
+		genre := hg.LearnedGenre{Name: label, Count: count}
+		if peak > 0 {
+			genre.Weight = float64(max(0, weights[label])) / float64(peak)
+		}
+		genres = append(genres, genre)
+	}
+	slices.SortFunc(genres, func(left, right hg.LearnedGenre) int {
+		if order := cmp.Compare(right.Weight, left.Weight); order != 0 {
+			return order
+		}
+		return cmp.Compare(left.Name, right.Name)
+	})
+	return genres
+}
+
+func (a *app) hgUILearnedGenres() []hg.LearnedGenre {
+	genres := a.hgFeedSignals().learnedGenres()
+	return genres[:min(len(genres), 12)]
+}
+
+func (a *app) hgUILearningSummary() string {
+	count := len(a.hgFeedSignals().weights)
+	if count == 0 {
+		return ""
+	}
+	return fmt.Sprintf("来自 %d 部看过 / 收藏的剧，收藏权重更高", count)
+}
+
+func (a *app) hgUIKnownGenres() []string {
+	signals := a.hgFeedSignals()
+	var labels []string
+	for _, genre := range signals.learnedGenres() {
+		labels = append(labels, genre.Name)
+	}
+	labels = append(labels, signals.prefs.Liked...)
+	labels = append(labels, signals.prefs.Disliked...)
+	labels = append(labels, "都市", "甜宠", "逆袭", "悬疑", "古装", "重生", "穿越", "家庭")
+	return hgFeedLabels(hg.Series{Tags: labels})
+}
+
 func hgFeedLabels(series hg.Series) []string {
 	labels := make([]string, 0, len(series.Tags)+1)
 	for _, label := range append([]string{series.Category}, series.Tags...) {
@@ -112,7 +188,7 @@ func (s hgFeedSignalSnapshot) blocked(series hg.Series) bool {
 }
 
 func (s hgFeedSignalSnapshot) enrich(ctx context.Context, svc hg.Service, candidates []hg.Series) {
-	if len(candidates) == 0 || (s.prefs.Strength == "off" && len(s.prefs.Disliked) == 0) {
+	if len(candidates) == 0 || (hgFeedPersonalizationOff(s.prefs) && len(s.prefs.Disliked) == 0) {
 		return
 	}
 	ids := make([]string, 0, hgFeedMetadataLimit)
@@ -153,20 +229,10 @@ func (s hgFeedSignalSnapshot) rank(items []hg.Series, offset int, reasons map[st
 	for _, item := range items {
 		delete(reasons, item.ID)
 	}
-	if s.prefs.Strength == "off" {
+	if hgFeedPersonalizationOff(s.prefs) {
 		return
 	}
-	weights := map[string]int{}
-	for id, weight := range s.weights {
-		for _, label := range hgFeedLabels(s.metadata[id]) {
-			weights[label] += weight
-		}
-	}
-	for _, skip := range s.skips {
-		for _, label := range skip.Labels {
-			weights[label]--
-		}
-	}
+	weights := s.learnedGenreWeights(nil)
 	for _, label := range s.prefs.Liked {
 		weights[strings.ToLower(strings.TrimSpace(label))] += 20
 	}
@@ -236,7 +302,7 @@ func (s hgFeedSignalSnapshot) rank(items []hg.Series, offset int, reasons map[st
 }
 
 func (a *app) hgNoteFeedSkip(series hg.Series) {
-	if a.hgReadFeedPreferences().Strength == "off" {
+	if hgFeedPersonalizationOff(a.hgReadFeedPreferences()) {
 		return
 	}
 	dir := a.hgDir()
