@@ -3,10 +3,36 @@ package app
 import (
 	"context"
 	"slices"
+	"strconv"
 	"testing"
 
 	"douyin/internal/hg"
 )
+
+func BenchmarkHGFeedRank(b *testing.B) {
+	for _, disliked := range []bool{false, true} {
+		b.Run("disliked="+strconv.FormatBool(disliked), func(b *testing.B) {
+			signals := hgFeedSignalSnapshot{
+				prefs: hg.FeedPreferences{Liked: []string{"悬疑", "都市"}, Strength: "strong"},
+			}
+			if disliked {
+				signals.prefs.Disliked = []string{"古装", "家庭"}
+			}
+			page := make([]hg.Series, 30)
+			categories := []string{"甜宠", "悬疑", "都市", "古装"}
+			for index := range page {
+				page[index] = hg.Series{ID: strconv.Itoa(index), Category: categories[index%len(categories)], Tags: []string{"重生", " 甜宠 ", "穿越"}}
+			}
+			items := make([]hg.Series, len(page))
+			reasons := make(map[string]string, len(page))
+			b.ReportAllocs()
+			for b.Loop() {
+				copy(items, page)
+				signals.rank(items, 0, reasons)
+			}
+		})
+	}
+}
 
 func TestHGLearnedGenresUseFeedLearning(t *testing.T) {
 	signals := hgFeedSignalSnapshot{

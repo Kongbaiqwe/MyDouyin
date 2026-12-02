@@ -165,7 +165,10 @@ func (a *app) hgUIKnownGenres() []string {
 
 func hgFeedLabels(series hg.Series) []string {
 	labels := make([]string, 0, len(series.Tags)+1)
-	for _, label := range append([]string{series.Category}, series.Tags...) {
+	if category := strings.ToLower(strings.TrimSpace(series.Category)); category != "" {
+		labels = append(labels, category)
+	}
+	for _, label := range series.Tags {
 		label = strings.ToLower(strings.TrimSpace(label))
 		if label != "" && !slices.Contains(labels, label) {
 			labels = append(labels, label)
@@ -178,7 +181,10 @@ func (s hgFeedSignalSnapshot) blocked(series hg.Series) bool {
 	if slices.Contains(s.prefs.BlockedSeries, series.ID) {
 		return true
 	}
-	labels := hgFeedLabels(series)
+	return len(s.prefs.Disliked) > 0 && s.hasDislikedLabel(hgFeedLabels(series))
+}
+
+func (s hgFeedSignalSnapshot) hasDislikedLabel(labels []string) bool {
 	for _, label := range s.prefs.Disliked {
 		if slices.Contains(labels, strings.ToLower(strings.TrimSpace(label))) {
 			return true
@@ -268,14 +274,23 @@ func (s hgFeedSignalSnapshot) rank(items []hg.Series, offset int, reasons map[st
 	}
 	scores := map[string]int{}
 	for _, item := range items {
-		if s.blocked(item) || item.IsUpcoming() {
+		if slices.Contains(s.prefs.BlockedSeries, item.ID) || item.IsUpcoming() {
 			continue
 		}
-		for _, label := range hgFeedLabels(item) {
-			if weight := weights[label]; weight > scores[item.ID] {
-				scores[item.ID] = weight
-				reasons[item.ID] = "你喜欢的 " + label
+		labels := hgFeedLabels(item)
+		if s.hasDislikedLabel(labels) {
+			continue
+		}
+		bestScore := scores[item.ID]
+		var bestLabel string
+		for _, label := range labels {
+			if weight := weights[label]; weight > bestScore {
+				bestScore, bestLabel = weight, label
 			}
+		}
+		if bestLabel != "" {
+			scores[item.ID] = bestScore
+			reasons[item.ID] = "你喜欢的 " + bestLabel
 		}
 	}
 	interval := 5
@@ -290,9 +305,10 @@ func (s hgFeedSignalSnapshot) rank(items []hg.Series, offset int, reasons map[st
 			continue
 		}
 		best := i
+		bestScore := scores[items[i].ID]
 		for j := i + 1; j < len(items); j++ {
-			if scores[items[j].ID] > scores[items[best].ID] {
-				best = j
+			if score := scores[items[j].ID]; score > bestScore {
+				best, bestScore = j, score
 			}
 		}
 		pick := items[best]

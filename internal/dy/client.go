@@ -884,8 +884,16 @@ func (a addr) first() string {
 
 // videos keeps the entries with a play address: ads and photo posts have none.
 func videos(list []aweme) []Video {
-	var out []Video
-	for _, a := range list {
+	var page [20]Video
+	if len(list) < 4 || len(list) > len(page) {
+		return appendVideos(nil, list)
+	}
+	return append([]Video(nil), appendVideos(page[:0], list)...)
+}
+
+func appendVideos(out []Video, list []aweme) []Video {
+	for index := range list {
+		a := &list[index]
 		if a.Room != nil {
 			if v, ok := room([]byte(a.Room.Raw), false); ok {
 				out = append(out, v)
