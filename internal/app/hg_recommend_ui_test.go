@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -9,6 +10,56 @@ import (
 
 	"douyin/internal/hg"
 )
+
+func TestHGRecommendationRestoresSnapshotReasons(t *testing.T) {
+	const reason = "旧推荐理由"
+	const closed = "本地推荐已关闭。可在设置中重新开启。"
+	for _, test := range []struct {
+		name, strength          string
+		recommendOff, showsHint bool
+		storedReason            string
+	}{
+		{"enabled", "light", false, false, reason},
+		{"master off", "light", true, true, ""},
+		{"strength off", "off", false, true, reason},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			svc := &playerStubHGService{}
+			svc.episodesFn = func(ctx context.Context, _ string) ([]hg.Episode, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			a := newHGFeedTest(t, svc)
+			a.cacheDir = t.TempDir()
+			prefs := hg.DefaultFeedPreferences()
+			prefs.Strength, prefs.RecommendOff = test.strength, test.recommendOff
+			if err := hg.WriteFeedPreferences(a.hgDir(), prefs); err != nil {
+				t.Fatal(err)
+			}
+			series := hg.Series{ID: "second", Title: "第二部"}
+			writeJSONAtomic(filepath.Join(a.cacheDir, "hg-feed-position.json"), hgFeedSnapshot{
+				SavedAt: time.Now(), Channel: hgDiscoverChannels[0],
+				Items: []hg.Series{{ID: "first"}, series}, Current: series, Index: 1, Shown: 1,
+				Seen: map[string]bool{"first": true, series.ID: true}, Cursors: map[string]bool{"": true},
+				Reasons: map[string]string{series.ID: reason},
+			})
+			a.hgEnsureFeed("")
+			feed := a.hgActiveFeed()
+			if feed.index != 1 || len(feed.items) != 2 || a.hg.player.series.ID != series.ID {
+				t.Fatal("snapshot did not restore the queue and current series")
+			}
+			if got := feed.reasons[series.ID]; got != test.storedReason {
+				t.Fatalf("restored reason = %q, want %q", got, test.storedReason)
+			}
+			a.hg.forYouOpen = true
+			tt := ui.NewTester(func(c *ui.Context) { a.hgForYouOverlay(c, a.hg, feed) }, 800, 600)
+			tt.Frame()
+			if tt.HasText(closed) != test.showsHint || tt.HasText(series.Title+" · "+reason) == test.showsHint {
+				t.Fatalf("unexpected recommendation overlay: %q", tt.Texts())
+			}
+		})
+	}
+}
 
 func TestHGRecommendationKeysWheelAndEpisodeButtons(t *testing.T) {
 	svc := &playerStubHGService{resolveFn: func(_ context.Context, ep string) (hg.Playback, error) {

@@ -119,7 +119,10 @@ func (a *app) hgStartFeed(channel string, refresh bool) {
 	if len(saved.Items) > 0 {
 		f.items, f.index, f.shown, f.offset = saved.Items, saved.Index-1, saved.Shown, saved.Offset
 		f.cursor, f.hasMore, f.cursors = saved.Cursor, saved.HasMore, saved.Cursors
-		f.seen, f.reasons = saved.Seen, saved.Reasons
+		f.seen = saved.Seen
+		if !a.hgReadFeedPreferences().RecommendOff {
+			f.reasons = saved.Reasons
+		}
 		f.retained, f.resumeSeries = len(f.items), saved.Current
 		a.hgContinueFeed(f)
 		return

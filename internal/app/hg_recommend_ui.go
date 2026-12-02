@@ -109,7 +109,7 @@ func (a *app) hgDiscoverView(c *ui.Context, h *hgApp) {
 					if len(hp.episodes) > 0 {
 						ui.Text(c, fmt.Sprintf("第 %d 集 / %d 集", hp.episodeNumber(hp.epIdx), max(len(hp.episodes), hp.series.EpisodeCount))).FontSize(12).TextColor(pal.muted).SingleLine()
 					}
-					if f.index >= 0 && a.hgUIPreferences().Strength != "off" {
+					if f.index >= 0 && !hgFeedPersonalizationOff(a.hgUIPreferences()) {
 						if reason := f.reasons[hp.series.ID]; reason != "" {
 							ui.Text(c, reason).FontSize(12).TextColor(pal.accent).SingleLine()
 						}
@@ -172,7 +172,7 @@ func (a *app) hgForYouOverlay(c *ui.Context, h *hgApp, f *hgFeedState) {
 		ui.Text(c, "从本频道已加载的剧中，按本地偏好选出有匹配依据的候选。").FontSize(12).TextColor(pal.muted)
 		signals := hgFeedSignalSnapshot{prefs: a.hgUIPreferences()}
 		ui.Scroll(c.Key("hg-for-you-rows")).Grow(1).Gap(6).Children(func() {
-			if signals.prefs.Strength == "off" {
+			if hgFeedPersonalizationOff(signals.prefs) {
 				ui.Text(c, "本地推荐已关闭。可在设置中重新开启。").FontSize(13).TextColor(pal.muted)
 				return
 			}
