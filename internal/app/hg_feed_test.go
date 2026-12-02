@@ -1,0 +1,253 @@
+package app
+
+import (
+	"context"
+	"io"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"douyin/internal/hg"
+	"github.com/beilunyang/openhongguo/sdk"
+)
+
+func newHGFeedTest(t *testing.T, svc *playerStubHGService) *app {
+	t.Helper()
+	a := &app{hg: &hgApp{svc: svc}, posted: make(chan func(), 128), settingsFile: filepath.Join(t.TempDir(), "settings.json"), dmOff: true}
+	t.Cleanup(a.hgStopPlayer)
+	return a
+}
+
+func hgFeedWait(t *testing.T, a *app, done func() bool) {
+	t.Helper()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	for !done() {
+		select {
+		case apply := <-a.posted:
+			apply()
+		case <-timer.C:
+			t.Fatal("timed out waiting for feed state")
+		}
+	}
+}
+
+func TestHGFeedPaginationRejectsLateChannelAndDeduplicates(t *testing.T) {
+	oldStarted := make(chan context.Context, 1)
+	releaseOld := make(chan struct{})
+	t.Cleanup(func() { close(releaseOld) })
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(ctx context.Context, channel, cursor string) (hg.Page[hg.Series], error) {
+			if channel == "old" {
+				oldStarted <- ctx
+				<-releaseOld
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: "late"}}}, nil
+			}
+			if cursor == "" {
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: "first"}, {ID: "first"}}, Cursor: "opaque", HasMore: true}, nil
+			}
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "first"}, {ID: "second"}}, Cursor: "opaque", HasMore: true}, nil
+		},
+		episodesFn: func(ctx context.Context, _ string) ([]hg.Episode, error) { <-ctx.Done(); return nil, ctx.Err() },
+	}}
+	a := newHGFeedTest(t, svc)
+	a.hgEnsureFeed("old")
+	var oldCtx context.Context
+	select {
+	case oldCtx = <-oldStarted:
+	case <-time.After(time.Second):
+		t.Fatal("old request did not start")
+	}
+	old := a.hgActiveFeed()
+	a.hgEnsureFeed("new")
+	f := a.hgActiveFeed()
+	if oldCtx.Err() != context.Canceled || f.page != old.page || f.generation == old.generation || len(a.hg.stack) != 1 {
+		t.Fatal("channel change must cancel the old generation and keep the page")
+	}
+	hgFeedWait(t, a, func() bool { return !f.loading && !f.hasMore && !a.hg.player.seasonsLoading })
+	if len(f.items) != 2 || f.items[0].ID != "first" || f.items[1].ID != "second" {
+		t.Fatalf("unexpected queue: %+v", f.items)
+	}
+	releaseOld <- struct{}{}
+	select {
+	case apply := <-a.posted:
+		apply()
+	case <-time.After(time.Second):
+		t.Fatal("late callback did not reach the queue")
+	}
+	if a.hgActiveFeed() != f || len(f.items) != 2 || a.hg.player.series.ID != "first" {
+		t.Fatal("late page changed the active channel")
+	}
+}
+
+func TestHGFeedDuplicatePagesHaveBoundedChase(t *testing.T) {
+	const cursors = "abcd"
+	calls := 0
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(_ context.Context, _, _ string) (hg.Page[hg.Series], error) {
+			calls++
+			return hg.Page[hg.Series]{Cursor: cursors[calls-1 : calls], HasMore: true}, nil
+		},
+	}}
+	a := newHGFeedTest(t, svc)
+	a.hgEnsureFeed("channel")
+	f := a.hgActiveFeed()
+	hgFeedWait(t, a, func() bool { return f.err.Kind != hg.ErrKindNone })
+	if f.loading || !f.err.Retryable || calls != hgFeedMaxEmpty {
+		t.Fatalf("empty page chase: %d calls, error %+v", calls, f.err)
+	}
+}
+
+func TestHGFeedForegroundSkipsContentAndStopsForGlobalFailure(t *testing.T) {
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "empty"}, {ID: "cancel"}, {ID: "no-source"}, {ID: "limited"}, {ID: "untouched"}}}, nil
+		},
+		episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+			switch id {
+			case "empty":
+				return nil, nil
+			case "cancel":
+				return nil, context.Canceled
+			}
+			return []hg.Episode{{ID: id, Index: 1}}, nil
+		},
+	}, resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
+		if id == "limited" {
+			return hg.Playback{}, sdk.ErrRateLimited
+		}
+		return hg.Playback{}, nil
+	}}
+	a := newHGFeedTest(t, svc)
+	a.hgEnsureFeed("channel")
+	f := a.hgActiveFeed()
+	hgFeedWait(t, a, func() bool { return f.index == 1 && !a.hg.player.listLoading })
+	if f.failures != 1 {
+		t.Fatalf("cancellation affected failed count: %d", f.failures)
+	}
+	a.hgStepSeries(1)
+	hgFeedWait(t, a, func() bool { return f.stopped })
+	if f.index != 3 || a.hg.player.errInfo.Kind != hg.ErrKindRateLimited || f.advance {
+		t.Fatalf("global error advanced unexpectedly: index=%d, error=%+v", f.index, a.hg.player.errInfo)
+	}
+}
+
+func TestHGFeedEOFContinuesOnceThenStartsNextSeasonAtZero(t *testing.T) {
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "season-one"}, {ID: "another"}}}, nil
+		},
+		episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+			return []hg.Episode{{ID: id + "-1", Index: 1}, {ID: id + "-2", Index: 2}}, nil
+		},
+		seasonsFn: func(context.Context, string) ([]hg.Season, error) {
+			return []hg.Season{{SeriesID: "season-one", Current: true}, {SeriesID: "season-two"}}, nil
+		},
+	}, resolveFn: hgFeedTestPlayback}
+	a, _, opened, mu := newHGPlayerTestEnv(t, svc, time.Minute)
+	a.ensureHG()
+	t.Cleanup(a.hgStopPlayer)
+	if err := a.hg.hist.RecordProgress(hg.Series{ID: "season-two"}, hg.Episode{ID: "season-two-2", Index: 2}, 20*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	a.hgEnsureFeed("channel")
+	hgFeedWait(t, a, func() bool { return a.hg.player.pl.vp != nil })
+	hp := a.hg.player
+	for expected := range 2 {
+		hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
+		a.hgTick(hp, time.Minute, time.Minute)
+		a.hgTick(hp, time.Minute, time.Minute)
+		hgFeedWait(t, a, func() bool {
+			return hp.pl.vp != nil && ((expected == 0 && hp.epIdx == 1) || (expected == 1 && hp.series.ID == "season-two"))
+		})
+	}
+	mu.Lock()
+	opens := len(*opened)
+	mu.Unlock()
+	if opens != 3 || hp.epIdx != 0 || hp.resume != 0 || len(a.hg.stack) != 1 {
+		t.Fatalf("unexpected EOF sequence: opens=%d, season=%s index=%d resume=%s", opens, hp.series.ID, hp.epIdx, hp.resume)
+	}
+	hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
+	a.hgTick(hp, time.Minute, time.Minute)
+	hgFeedWait(t, a, func() bool { return hp.epIdx == 1 && hp.pl.vp != nil })
+	hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
+	a.hgTick(hp, time.Minute, time.Minute)
+	a.hgTick(hp, time.Minute, time.Minute)
+	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "another" && a.hg.player.pl.vp != nil })
+	if len(a.hg.stack) != 1 {
+		t.Fatal("EOF created another player page")
+	}
+	prefs := hg.DefaultFeedPreferences()
+	prefs.AutoPlay = false
+	if err := hg.WriteFeedPreferences(a.hgDir(), prefs); err != nil {
+		t.Fatal(err)
+	}
+	hp = a.hg.player
+	hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
+	a.hgTick(hp, time.Minute, time.Minute)
+	if !hp.finished || !hp.paused || hp.epIdx != 0 || a.toast != "本集播放完毕" {
+		t.Fatal("disabled autoplay advanced playback")
+	}
+}
+
+func hgFeedTestPlayback(_ context.Context, id string) (hg.Playback, error) {
+	return hg.Playback{EpisodeID: id, ExpiresAt: time.Now().Add(time.Minute), Streams: []hg.Stream{{URL: "https://example.test/" + id, Codec: "h264", Height: 720}}}, nil
+}
+
+func TestHGFeedWarmTransfersOnceAndClosesOnExit(t *testing.T) {
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "first"}, {ID: "second"}, {ID: "third"}}}, nil
+		},
+		episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+			return []hg.Episode{{ID: id + "-1", Index: 1}}, nil
+		},
+	}, resolveFn: hgFeedTestPlayback}
+	a, _, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	a.ensureHG()
+	t.Cleanup(a.hgStopPlayer)
+	a.hgEnsureFeed("channel")
+	hgFeedWait(t, a, func() bool { return a.hg.player.pl.vp != nil })
+	f := a.hgActiveFeed()
+	a.hgTick(a.hg.player, 500*time.Millisecond, time.Minute)
+	hgFeedWait(t, a, func() bool { return f.warm != nil && f.warm.playback != nil })
+	a.hgStepSeries(1)
+	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "second" && a.hg.player.pl.vp != nil })
+	svc.pmu.Lock()
+	got := slices.Clone(svc.resolveCalls)
+	svc.pmu.Unlock()
+	if !slices.Equal(got, []string{"first-1", "second-1"}) || f.warm != nil {
+		t.Fatalf("warm entry not consumed once: %v", got)
+	}
+	a.hgTick(a.hg.player, 500*time.Millisecond, time.Minute)
+	hgFeedWait(t, a, func() bool { return f.warm != nil && f.warm.playback != nil })
+	f.warm.expires = time.Now().Add(-time.Second)
+	f.lastNav = time.Time{}
+	a.hgStepSeries(1)
+	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "third" && a.hg.player.pl.vp != nil })
+	svc.pmu.Lock()
+	got = slices.Clone(svc.resolveCalls)
+	svc.pmu.Unlock()
+	if !slices.Equal(got, []string{"first-1", "second-1", "third-1", "third-1"}) {
+		t.Fatalf("expired candidate did not cold-start: %v", got)
+	}
+	a.hgStopPlayer()
+	if f.warm != nil || f.ctx.Err() != context.Canceled {
+		t.Fatal("leaving the feed retained prewarm")
+	}
+}
+
+func TestHGFeedPersonalizationRespectsBlocksAndShownPrefix(t *testing.T) {
+	items := []hg.Series{{ID: "shown", Category: "动作"}, {ID: "base1"}, {ID: "base2"}, {ID: "base3"}, {ID: "base4"},
+		{ID: "blocked", Category: "动作", Tags: []string{"战争"}}, {ID: "match", Category: "动作"}}
+	signals := hgFeedSignalSnapshot{prefs: hg.FeedPreferences{Strength: "light", Liked: []string{"动作"}, Disliked: []string{"战争"}}}
+	if !signals.blocked(items[5]) {
+		t.Fatal("disliked tag should take precedence over a liked category")
+	}
+	reasons := map[string]string{"shown": "old explanation"}
+	signals.rank(items[1:], 1, reasons)
+	if items[0].ID != "shown" || items[4].ID != "match" || reasons["shown"] != "old explanation" || reasons["match"] != "你喜欢的 动作" || reasons["blocked"] != "" {
+		t.Fatalf("unexpected insertion: %+v, reasons %v", items, reasons)
+	}
+}

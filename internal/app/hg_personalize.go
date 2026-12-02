@@ -1,0 +1,253 @@
+package app
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"time"
+
+	"douyin/internal/hg"
+)
+
+const hgFeedMetadataLimit = 40
+
+type hgFeedSignalSnapshot struct {
+	prefs    hg.FeedPreferences
+	weights  map[string]int
+	metadata map[string]hg.Series
+	ids      []string
+	skips    []hg.FeedSkip
+	popular  map[string]int
+	newPicks map[string]bool
+}
+
+func (a *app) hgReadFeedPreferences() hg.FeedPreferences {
+	prefs, err := hg.ReadFeedPreferences(a.hgDir())
+	if err != nil {
+		return hg.DefaultFeedPreferences()
+	}
+	return prefs
+}
+
+func (a *app) hgFeedSignals() hgFeedSignalSnapshot {
+	h := a.hg
+	learning, _ := hg.ReadFeedLearning(a.hgDir())
+	s := hgFeedSignalSnapshot{prefs: a.hgReadFeedPreferences(), weights: map[string]int{}, metadata: map[string]hg.Series{},
+		skips: learning.Skips, popular: map[string]int{}, newPicks: map[string]bool{}}
+	for _, group := range []struct {
+		entries []hgTrackEntry
+		weight  int
+	}{
+		{hgMergedFavorites(h), 3}, {hgMergedHistory(h), 1},
+	} {
+		for _, e := range group.entries {
+			if e.SeriesID == "" || !e.UpdatedAt.After(learning.ClearedAt) || s.weights[e.SeriesID] != 0 {
+				continue
+			}
+			s.weights[e.SeriesID] = group.weight
+			if len(s.ids) < hgFeedMetadataLimit {
+				s.ids = append(s.ids, e.SeriesID)
+			}
+		}
+	}
+	for id, entry := range h.detailCache {
+		if time.Since(entry.savedAt) < hgDetailCacheTTL {
+			s.metadata[id] = entry.series
+		}
+	}
+	if h.auth.signedIn {
+		for _, entry := range h.auth.favs {
+			if len(hgFeedLabels(entry.Series)) > 0 {
+				s.metadata[entry.Series.ID] = entry.Series
+			}
+		}
+		for _, entry := range h.auth.hist {
+			if len(hgFeedLabels(entry.Series)) > 0 && len(hgFeedLabels(s.metadata[entry.Series.ID])) == 0 {
+				s.metadata[entry.Series.ID] = entry.Series
+			}
+		}
+	}
+	for _, board := range h.activeRankBoards() {
+		if board.ID == h.rankBoard && (board.Name == "热播榜" || board.Name == "热门榜") {
+			for i, item := range h.rankItems {
+				if item.SeriesID != "" {
+					s.popular[item.SeriesID] = i + 1
+				}
+			}
+			break
+		}
+	}
+	if h.newResult != nil {
+		for _, series := range h.newResult.items {
+			if !series.IsUpcoming() && (series.PublishAt.IsZero() || !series.PublishAt.After(time.Now())) {
+				s.newPicks[series.ID] = true
+			}
+		}
+	}
+	return s
+}
+
+func hgFeedLabels(series hg.Series) []string {
+	labels := make([]string, 0, len(series.Tags)+1)
+	for _, label := range append([]string{series.Category}, series.Tags...) {
+		label = strings.ToLower(strings.TrimSpace(label))
+		if label != "" && !slices.Contains(labels, label) {
+			labels = append(labels, label)
+		}
+	}
+	return labels
+}
+
+func (s hgFeedSignalSnapshot) blocked(series hg.Series) bool {
+	if slices.Contains(s.prefs.BlockedSeries, series.ID) {
+		return true
+	}
+	labels := hgFeedLabels(series)
+	for _, label := range s.prefs.Disliked {
+		if slices.Contains(labels, strings.ToLower(strings.TrimSpace(label))) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s hgFeedSignalSnapshot) enrich(ctx context.Context, svc hg.Service, candidates []hg.Series) {
+	if len(candidates) == 0 || (s.prefs.Strength == "off" && len(s.prefs.Disliked) == 0) {
+		return
+	}
+	ids := make([]string, 0, hgFeedMetadataLimit)
+	for _, candidate := range candidates {
+		if len(ids) >= hgFeedMetadataLimit/2 {
+			break
+		}
+		if candidate.ID != "" && len(s.metadata[candidate.ID].Tags) == 0 && !slices.Contains(ids, candidate.ID) {
+			ids = append(ids, candidate.ID)
+		}
+	}
+	for _, id := range s.ids {
+		if len(ids) >= hgFeedMetadataLimit {
+			break
+		}
+		if len(hgFeedLabels(s.metadata[id])) == 0 && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) > 0 {
+		ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+		if entries, err := svc.GetSeriesBatch(ctx, ids); err == nil {
+			for _, series := range entries {
+				s.metadata[series.ID] = series
+			}
+		}
+	}
+	for i, candidate := range candidates {
+		if meta, ok := s.metadata[candidate.ID]; ok {
+			candidates[i].Category = hgFirstNonEmpty(candidate.Category, meta.Category)
+			candidates[i].Tags = append(slices.Clone(candidate.Tags), meta.Tags...)
+		}
+	}
+}
+
+func (s hgFeedSignalSnapshot) rank(items []hg.Series, offset int, reasons map[string]string) {
+	for _, item := range items {
+		delete(reasons, item.ID)
+	}
+	if s.prefs.Strength == "off" {
+		return
+	}
+	weights := map[string]int{}
+	for id, weight := range s.weights {
+		for _, label := range hgFeedLabels(s.metadata[id]) {
+			weights[label] += weight
+		}
+	}
+	for _, skip := range s.skips {
+		for _, label := range skip.Labels {
+			weights[label]--
+		}
+	}
+	for _, label := range s.prefs.Liked {
+		weights[strings.ToLower(strings.TrimSpace(label))] += 20
+	}
+	switch s.prefs.Bias {
+	case "new":
+		now := time.Now()
+		date := func(series hg.Series) time.Time {
+			if series.PublishAt.After(now) {
+				return time.Time{}
+			}
+			return series.PublishAt
+		}
+		slices.SortStableFunc(items, func(left, right hg.Series) int {
+			if order := date(right).Compare(date(left)); order != 0 {
+				return order
+			}
+			if s.newPicks[left.ID] == s.newPicks[right.ID] {
+				return 0
+			}
+			if s.newPicks[left.ID] {
+				return -1
+			}
+			return 1
+		})
+	case "popular":
+		position := func(series hg.Series) int {
+			if rank := s.popular[series.ID]; rank > 0 {
+				return rank
+			}
+			return len(s.popular) + len(items) + 1
+		}
+		slices.SortStableFunc(items, func(left, right hg.Series) int { return position(left) - position(right) })
+	}
+	scores := map[string]int{}
+	for _, item := range items {
+		if s.blocked(item) || item.IsUpcoming() {
+			continue
+		}
+		for _, label := range hgFeedLabels(item) {
+			if weight := weights[label]; weight > scores[item.ID] {
+				scores[item.ID] = weight
+				reasons[item.ID] = "你喜欢的 " + label
+			}
+		}
+	}
+	interval := 5
+	switch s.prefs.Strength {
+	case "medium":
+		interval = 3
+	case "strong":
+		interval = 2
+	}
+	for i := range items {
+		if (offset+i+1)%interval != 0 {
+			continue
+		}
+		best := i
+		for j := i + 1; j < len(items); j++ {
+			if scores[items[j].ID] > scores[items[best].ID] {
+				best = j
+			}
+		}
+		pick := items[best]
+		copy(items[i+1:best+1], items[i:best])
+		items[i] = pick
+	}
+}
+
+func (a *app) hgNoteFeedSkip(series hg.Series) {
+	if a.hgReadFeedPreferences().Strength == "off" {
+		return
+	}
+	dir := a.hgDir()
+	learning, err := hg.ReadFeedLearning(dir)
+	if err != nil {
+		return
+	}
+	learning.Skips = slices.DeleteFunc(learning.Skips, func(skip hg.FeedSkip) bool { return skip.SeriesID == series.ID })
+	learning.Skips = append(learning.Skips, hg.FeedSkip{SeriesID: series.ID, Labels: hgFeedLabels(series)})
+	if len(learning.Skips) > 200 {
+		learning.Skips = learning.Skips[len(learning.Skips)-200:]
+	}
+	_ = hg.WriteFeedLearning(dir, learning)
+}
