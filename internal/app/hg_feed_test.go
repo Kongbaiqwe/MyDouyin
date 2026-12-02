@@ -103,6 +103,28 @@ func TestHGFeedDuplicatePagesHaveBoundedChase(t *testing.T) {
 	}
 }
 
+func TestHGFeedPaginationKeepsUnshownSeries(t *testing.T) {
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(_ context.Context, _, cursor string) (hg.Page[hg.Series], error) {
+			if cursor == "" {
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: "first"}, {ID: "queued"}}, Cursor: "next", HasMore: true}, nil
+			}
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "queued"}, {ID: "new"}}}, nil
+		},
+		episodesFn: func(ctx context.Context, _ string) ([]hg.Episode, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}}
+	a := newHGFeedTest(t, svc)
+	a.hgEnsureFeed("channel")
+	f := a.hgActiveFeed()
+	hgFeedWait(t, a, func() bool { return !f.loading && !f.hasMore })
+	if got := hgFeedIDs(f.items); !slices.Equal(got, []string{"first", "queued", "new"}) {
+		t.Fatalf("unexpected queue after pagination: %v", got)
+	}
+}
+
 func TestHGFeedForegroundSkipsContentAndStopsForGlobalFailure(t *testing.T) {
 	svc := &playerStubHGService{stubHGService: stubHGService{
 		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {

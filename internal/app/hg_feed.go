@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"slices"
 	"time"
@@ -124,6 +125,8 @@ func (a *app) hgFetchFeedPage() {
 	f.loading = true
 	svc, cursor := h.svc, f.cursor
 	signals := a.hgFeedSignals()
+	enrichSignals := signals
+	enrichSignals.metadata = maps.Clone(signals.metadata)
 	go func() {
 		ctx, cancel := context.WithTimeout(f.ctx, hgRequestTimeout)
 		defer cancel()
@@ -157,7 +160,7 @@ func (a *app) hgFetchFeedPage() {
 					current.metadata[id] = metadata
 				}
 			}
-			added := a.hgMergeFeedPage(f, page.Items, current)
+			added := a.hgMergeFeedPage(f, page.Items, current, f.seeded && cursor == "")
 			f.hasMore = page.HasMore && !f.cursors[page.Cursor]
 			if f.hasMore {
 				f.cursor = page.Cursor
@@ -174,11 +177,7 @@ func (a *app) hgFetchFeedPage() {
 				}
 			} else {
 				f.emptyPages = 0
-				if !f.seeded {
-					current.rank(f.items, f.offset, f.reasons)
-				} else if f.shown >= 0 {
-					current.rank(f.items[f.shown+1:], f.offset+f.shown+1, f.reasons)
-				}
+				current.rank(f.items[f.shown+1:], f.offset+f.shown+1, f.reasons)
 			}
 			a.hgContinueFeed(f)
 		})
@@ -188,7 +187,6 @@ func (a *app) hgFetchFeedPage() {
 		// Enrichment only informs candidates the viewer has not reached yet.
 		// Keep it off the first-picture path and merge its metadata afterwards.
 		enrichItems := slices.Clone(page.Items)
-		enrichSignals := a.hgFeedSignals()
 		enrichStart := time.Now()
 		enrichSignals.enrich(f.ctx, svc, enrichItems)
 		hgTracef("stage=feed-enrich channel=%s dur=%s", f.channel, hgTraceDur(enrichStart))
@@ -239,10 +237,10 @@ func (a *app) hgSeedFeed(f *hgFeedState) int {
 
 // hgMergeFeedPage keeps the visible prefix intact and replaces only the
 // unshown queue with the newest live page, preserving dedupe and skipping.
-func (a *app) hgMergeFeedPage(f *hgFeedState, items []hg.Series, signals hgFeedSignalSnapshot) int {
+func (a *app) hgMergeFeedPage(f *hgFeedState, items []hg.Series, signals hgFeedSignalSnapshot, refreshSeed bool) int {
 	pending := map[string]bool{}
-	kept := 0
-	if f.shown >= 0 {
+	kept := len(f.items)
+	if refreshSeed {
 		kept = min(f.shown+1, len(f.items))
 		for _, series := range f.items[kept:] {
 			pending[series.ID] = true
