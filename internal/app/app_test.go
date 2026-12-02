@@ -1014,6 +1014,33 @@ func TestMine(t *testing.T) {
 	}
 }
 
+func TestDouyinDefaultsToRecommendation(t *testing.T) {
+	a := &app{c: &dy.Client{}}
+	a.initDouyinPages()
+	if len(a.pages) != 1 || a.cur() != a.feed || !a.cur().plays() || a.feed.next == nil {
+		t.Fatal("Douyin should start at the recommendation video feed")
+	}
+	a.feed.done = true
+	a.orbitPicks.done = true
+	tt := newTester(a)
+	tt.Frame()
+	for _, label := range []string{"推荐", "引力场", "精选", "关注", "朋友", "直播", "短剧", "历史"} {
+		if _, visible := tt.Find(label); !visible {
+			t.Fatalf("missing Douyin navigation entry %q", label)
+		}
+	}
+	if !tt.HasText("没有结果") {
+		t.Fatalf("expected the recommendation stage: %q", tt.Texts())
+	}
+	if err := tt.Click("引力场"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.cur() != a.home || a.cur().plays() {
+		t.Fatal("the Orbit entry should still open its own page")
+	}
+}
+
 // Each root comes back as it was left: a video played from 引力场, a page
 // opened over 精选. Pressed with pages over it, a root shows itself.
 func TestRootsKeepWhatWasOpen(t *testing.T) {

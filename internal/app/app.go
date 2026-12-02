@@ -3157,6 +3157,22 @@ func (a *app) startDouyinServices() {
 	}()
 }
 
+func (a *app) initDouyinPages() {
+	c := a.c
+	a.feed = &page{title: "推荐", next: c.Feed}
+	a.picks = picksPage(c, "精选", 0)
+	a.tabPages = map[int]*page{0: a.picks}
+	a.home = &page{title: "引力场", grid: true}
+	a.orbitPicks = a.orbitPicksPage(c)
+	a.orbit = orbitState{source: orbitPicks}
+	a.loadOrbitCache()
+	a.follow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
+	a.friends = &page{title: "朋友", next: c.FriendFeed(), grid: true, restart: c.FriendFeed}
+	a.live = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
+	a.drama = picksPage(c, "短剧", 300214) // 精选's 小剧场: Douyin's own 短剧 page comes rendered, with no list to read
+	a.pages = []*page{a.feed}
+}
+
 // Run opens the window and blocks until it closes.
 func Run() error {
 	// One runs: two would share the login, and Douyin's scripts in each page
@@ -3176,19 +3192,8 @@ func Run() error {
 	if err != nil {
 		return err
 	}
-	a := &app{c: c, dir: filepath.Join(cache, "Douyin", "videos"), cacheDir: filepath.Join(cache, "Douyin"),
-		feed: &page{title: "推荐", next: c.Feed}, tabPages: map[int]*page{}}
-	a.picks = picksPage(c, "精选", 0)
-	a.tabPages[0] = a.picks
-	a.home = &page{title: "引力场", grid: true}
-	a.orbitPicks = a.orbitPicksPage(c)
-	a.orbit = orbitState{source: orbitPicks}
-	a.loadOrbitCache()
-	a.follow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
-	a.friends = &page{title: "朋友", next: c.FriendFeed(), grid: true, restart: c.FriendFeed}
-	a.live = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
-	a.drama = picksPage(c, "短剧", 300214) // 精选's 小剧场: Douyin's own 短剧 page comes rendered, with no list to read
-	a.pages = []*page{a.home}
+	a := &app{c: c, dir: filepath.Join(cache, "Douyin", "videos"), cacheDir: filepath.Join(cache, "Douyin")}
+	a.initDouyinPages()
 	a.img = newImages(a.fetchImage, a.post)
 	a.img.failed = a.imageFailed
 	a.img.cacheDir = a.coverCacheDir()

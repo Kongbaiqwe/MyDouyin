@@ -78,6 +78,17 @@ func TestMyTikTokModeIsolatesState(t *testing.T) {
 	}
 }
 
+func TestDouyinWithoutSnapshotDefaultsToRecommendation(t *testing.T) {
+	a := &app{mode: modeTikTok, c: &dy.Client{}}
+	a.initDouyinPages()
+	a.feed.done = true
+	a.pages = []*page{stub("For You", 0)}
+	a.switchMode(modeDouyin)
+	if len(a.pages) != 1 || a.cur() != a.feed || !a.cur().plays() {
+		t.Fatal("returning without a Douyin snapshot should open the recommendation video feed")
+	}
+}
+
 func TestSettingsPersistPlatformProxyAndRegion(t *testing.T) {
 
 	file := filepath.Join(t.TempDir(), "settings.json")

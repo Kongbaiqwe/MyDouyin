@@ -374,8 +374,8 @@ func (a *app) swapVideoState(toTikTok bool) {
 			a.signedIn = a.dySnap.signedIn
 			a.mine = a.dySnap.mine
 			a.mineTab = a.dySnap.mineTab
-		} else if a.home != nil {
-			a.pages = []*page{a.home}
+		} else if a.feed != nil {
+			a.pages = []*page{a.feed}
 			a.stacks = map[*page][]*page{}
 		}
 	}
