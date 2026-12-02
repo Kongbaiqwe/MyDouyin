@@ -1282,6 +1282,7 @@ func (c *Client) posts(secUID, strategy string) Pager[Video] {
 type User struct {
 	ID, Name, Signature string // ID is the sec_uid
 	Avatar              string // the picture's address
+	Remark              string
 
 	Following, Followers, Liked int    // the counts of a profile, which Self and Profile fill in
 	Works, Saves                int    // its videos and its 收藏, which the same fill in
@@ -1314,6 +1315,7 @@ func (c *Client) Following(secUID string) Pager[User] {
 			List []struct {
 				SecUID    string `json:"sec_uid"`
 				Nickname  string
+				Remark    string `json:"remark_name"`
 				Signature string
 				Avatar    addr `json:"avatar_thumb"`
 			} `json:"followings"`
@@ -1325,7 +1327,7 @@ func (c *Client) Following(secUID string) Pager[User] {
 		}
 		out := make([]User, len(r.List))
 		for i, u := range r.List {
-			out[i] = User{ID: u.SecUID, Name: u.Nickname, Signature: u.Signature, Avatar: u.Avatar.first()}
+			out[i] = User{ID: u.SecUID, Name: u.Nickname, Remark: u.Remark, Signature: u.Signature, Avatar: u.Avatar.first()}
 		}
 		offset += len(out)
 		return out, r.HasMore && len(out) > 0, nil

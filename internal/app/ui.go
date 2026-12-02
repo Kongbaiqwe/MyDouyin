@@ -2276,7 +2276,7 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 				q := strings.ToLower(strings.TrimSpace(a.shareQuery))
 				shown := 0
 				for _, u := range a.follows {
-					if q != "" && !strings.Contains(strings.ToLower(u.Name), q) {
+					if q != "" && !strings.Contains(strings.ToLower(u.Name), q) && !strings.Contains(strings.ToLower(u.Remark), q) {
 						continue
 					}
 					shown++

@@ -630,6 +630,37 @@ func testGuard(t *testing.T) {
 
 type funcRT func(*http.Request) (*http.Response, error)
 
+func TestFollowingPaginatesWithRemarks(t *testing.T) {
+	var offsets []string
+	client := &Client{signer: sign.New(ua), http: &http.Client{Transport: funcRT(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/aweme/v1/web/user/following/list/" {
+			t.Fatalf("unexpected path: %s", req.URL.Path)
+		}
+		offset := req.URL.Query().Get("offset")
+		offsets = append(offsets, offset)
+		var body string
+		switch offset {
+		case "0":
+			body = `{"has_more":true,"followings":[{"sec_uid":"a","nickname":"甲"}]}`
+		case "1":
+			body = `{"has_more":false,"followings":[{"sec_uid":"b","nickname":"乙","remark_name":"同事","follow_status":2}]}`
+		default:
+			t.Fatalf("unexpected offset: %s", offset)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}}
+	next := client.Following("self")
+	for _, want := range [][]User{{{ID: "a", Name: "甲"}}, {{ID: "b", Name: "乙", Remark: "同事"}}, nil} {
+		got, err := next()
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("page = %+v, %v, want %+v", got, err, want)
+		}
+	}
+	if !slices.Equal(offsets, []string{"0", "1"}) {
+		t.Fatalf("offsets = %v", offsets)
+	}
+}
+
 func (f funcRT) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestCheckLogin(t *testing.T) {

@@ -1212,7 +1212,7 @@ func TestSharePanel(t *testing.T) {
 	p.list[0].v = dy.Video{ID: "42", Author: "作者"}
 	ready(t, p.list[0])
 	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8),
-		follows: []dy.User{{ID: "a", Name: "甲"}, {ID: "b", Name: "乙 丙"}}})
+		follows: []dy.User{{ID: "a", Name: "甲"}, {ID: "b", Name: "乙 丙", Remark: "同事 Alice"}}})
 	answer := make(chan error)
 	var sent []string
 	a.sendShare = func(id, name string) error { sent = append(sent, id+" "+name); return <-answer }
@@ -1230,6 +1230,11 @@ func TestSharePanel(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("甲") || !tt.HasText("乙 丙") || a.paused {
 		t.Fatalf("searching 乙: %q, paused %v", tt.Texts(), a.paused)
+	}
+	a.shareQuery = "  ALICE "
+	tt.Frame()
+	if tt.HasText("甲") || !tt.HasText("乙 丙") {
+		t.Fatalf("searching by remark: %q", tt.Texts())
 	}
 	if err := tt.Click("分享给乙 丙"); err != nil {
 		t.Fatal(err)
