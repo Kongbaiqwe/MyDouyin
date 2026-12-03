@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/tiktok"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -218,7 +219,6 @@ func TestCommentLoginExpiryDiscardsShareFriends(t *testing.T) {
 			a.shareFriends = []dy.User{{ID: "cached"}}
 			a.shareOrder = a.shareFriends
 			a.shareMsg = "previous error"
-			a.shared = map[string]string{"video|cached": "done"}
 			sh := &sheet{v: dy.Video{ID: "video"}}
 			sh.draft.buf.Set("comment")
 			a.publishComment = func(dy.PublishCommentReq) (dy.Comment, error) {
@@ -232,7 +232,7 @@ func TestCommentLoginExpiryDiscardsShareFriends(t *testing.T) {
 			}
 			a.sendComment(sh)
 			drainPosted(t, a.posted)
-			if a.signedIn || a.shareSession != 1 || a.shareFriends != nil || a.shareOrder != nil || a.shareLoading || a.shareMsg != "" || a.shared != nil {
+			if a.signedIn || a.shareSession != 1 || a.shareFriends != nil || a.shareOrder != nil || a.shareLoading || a.shareMsg != "" {
 				t.Fatal("comment login expiry left share state from the old session")
 			}
 			a.signedIn = true
@@ -241,6 +241,65 @@ func TestCommentLoginExpiryDiscardsShareFriends(t *testing.T) {
 			drainPosted(t, a.posted)
 			if a.shareFriends != nil || !a.shareLoading {
 				t.Fatal("late response changed the new session's share state")
+			}
+		})
+	}
+}
+
+func TestCommentLoginExpiryFollowsRequestPlatform(t *testing.T) {
+	for _, source := range []string{"tiktok", "douyin publish", "douyin upload"} {
+		t.Run(source, func(t *testing.T) {
+			a := &app{signedIn: true, posted: make(chan func(), 2), tt: &tiktok.Client{}, ttFeed: stub("TikTok", 1)}
+			a.pages = []*page{stub("Douyin", 1)}
+			a.me = dy.User{ID: "dy"}
+			a.shareFriends = []dy.User{{ID: "friend"}}
+			a.shareOrder = a.shareFriends
+			a.shareLoading, a.shareMsg = true, "cached error"
+			key := shareKey{sender: "dy", video: "video", recipient: "friend"}
+			a.sharePending = map[shareKey]bool{key: true}
+			fromTikTok := source == "tiktok"
+			release := make(chan struct{})
+			if fromTikTok {
+				a.swapVideoState(true)
+				a.mode, a.signedIn, a.me = modeTikTok, true, dy.User{ID: "tt"}
+			} else {
+				a.ttSnap = &platformSnapshot{signedIn: true, me: dy.User{ID: "tt"}, pages: []*page{a.ttFeed}}
+			}
+			sh := &sheet{v: dy.Video{ID: "video"}}
+			sh.draft.buf.Set("comment")
+			a.publishComment = func(dy.PublishCommentReq) (dy.Comment, error) {
+				<-release
+				if fromTikTok {
+					return dy.Comment{}, tiktok.ErrNeedLogin
+				}
+				return dy.Comment{}, dy.ErrNeedLogin
+			}
+			if source == "douyin upload" {
+				a.attachCommentImageBytes(sh, samplePNG(t, 64, 64), "shot.png", false)
+				a.uploadCommentImage = func([]byte, string, string, dy.CommentImage) (dy.CommentImage, error) {
+					<-release
+					return dy.CommentImage{}, dy.ErrNeedLogin
+				}
+			}
+			a.sendComment(sh)
+			a.swapVideoState(!fromTikTok)
+			a.mode = onOff(fromTikTok, modeDouyin, modeTikTok)
+			close(release)
+			drainPosted(t, a.posted)
+			if !a.signedIn || a.loginOpen || a.ttWeb.layout || sh.draft.err == "" {
+				t.Fatal("background expiry altered the foreground login or lost the error")
+			}
+			if fromTikTok {
+				if a.ttSnap.signedIn || !a.douyinSignedIn() || a.shareSession != 0 || len(a.shareFriends) != 1 || len(a.shareOrder) != 1 || !a.shareLoading || a.shareMsg == "" || !a.sharePending[key] {
+					t.Fatal("TikTok expiry failed to isolate Douyin share state")
+				}
+			} else if a.dySnap.signedIn || a.shareSession != 1 || a.shareFriends != nil || a.shareOrder != nil || a.shareLoading || a.shareMsg != "" {
+				t.Fatal("Douyin expiry failed to clear the background Douyin session")
+			}
+			a.swapVideoState(fromTikTok)
+			a.mode = onOff(fromTikTok, modeTikTok, modeDouyin)
+			if a.signedIn {
+				t.Fatal("switching back restored an expired login")
 			}
 		})
 	}

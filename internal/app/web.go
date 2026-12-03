@@ -843,6 +843,7 @@ func (a *app) finishLogin(gen int, confirmed bool) {
 			return
 		}
 		a.resetShareFriends()
+		a.me = dy.User{}
 		a.signedIn = true
 		a.toast = "已登录"
 		a.loadAccount()

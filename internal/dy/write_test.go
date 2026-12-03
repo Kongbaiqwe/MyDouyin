@@ -30,84 +30,125 @@ func TestShareRecipientUsesAccountID(t *testing.T) {
 	const fixture = `
 const assert = require("node:assert/strict");
 class Element {
-  constructor(parent, text) { this.parent = parent; this.text = text; }
-  contains(node) { return node === this || !!node.parent && this.contains(node.parent); }
+  constructor(tag, text = "") {
+    this.tag = tag; this.textContent = text; this.children = [];
+  }
+  append(...children) {
+    for (const child of children) child.parentElement = this;
+    this.children.push(...children);
+  }
+  contains(node) { return node === this || this.children.some(child => child.contains(node)); }
+  matches(selector) { return this.tag === "li" && selector.includes("li"); }
+  querySelectorAll(selector) {
+    return this.children.flatMap(child => [
+      ...(selector === "*" || selector.split(", ").includes(child.tag) ? [child] : []),
+      ...child.querySelectorAll(selector),
+    ]);
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0]; }
+  getBoundingClientRect() { return {width: 40, top: this.top || 0}; }
 }
-const panel = new Element();
-const list = new Element(panel);
-const root = { tag: 3, stateNode: {} };
+const panel = new Element("section");
+const suggestions = new Element("aside");
+const header = new Element("h2", "分享给朋友");
+const list = new Element("div");
+panel.append(header, new Element("input"), suggestions, list);
+suggestions.scrollHeight = 1000;
+suggestions.clientHeight = 100;
+const root = {tag: 3, stateNode: {}};
 root.stateNode.current = root;
-const listFiber = { stateNode: list, return: root, memoizedProps: {} };
-const makeRow = (id, name, avatar, hasButton = true) => {
-  const row = new Element(list);
-  row.name = name;
-  row.avatar = avatar;
-  row.fiber = { stateNode: row, return: listFiber, memoizedProps: {user: {sec_uid: id}} };
+const listFiber = {stateNode: list, return: root, memoizedProps: {}};
+root.child = listFiber;
+const link = (parent, ...children) => {
+  parent.child = children[0];
+  children.forEach((child, index) => { child.return = parent; child.sibling = children[index + 1]; });
+};
+const props = id => ({user: {sec_uid: id}});
+const makeRow = (id, avatar, hasButton = true, tag = "li") => {
+  const row = new Element(tag);
+  row.fiber = {stateNode: row, memoizedProps: props(id)};
+  if (avatar) {
+    row.img = new Element("img");
+    row.img.src = "https://cdn.example/aweme-avatar/" + avatar + "~small.jpeg";
+    row.append(row.img);
+  }
   if (hasButton) {
-    row.button = new Element(row, "分享");
-    row.button.__reactFiber$test = { stateNode: row.button, return: row.fiber, memoizedProps: {} };
+    row.button = new Element("button", "分享");
+    row.button.__reactFiber$test = {stateNode: row.button, memoizedProps: {}};
+    row.button.click = () => assert.fail("clicked a different account");
+    row.append(row.button);
+    link(row.fiber, row.button.__reactFiber$test);
   }
   return row;
 };
-const leaves = (panel, text) => rows.flatMap(row => row.button?.text === text ? [row.button] : []);
-const wrong = makeRow("other", "当前昵称", "old-avatar");
-const target = makeRow("selected", "旧昵称", "new-avatar");
-const match = () => recipientButton(panel, list, "selected");
-let rows = [wrong, target];
-assert.equal(match(), target.button);
-assert.equal(recipientButton(panel, list, ""), "not listed");
-rows = [wrong];
-assert.equal(match(), "not listed");
-rows = [makeRow("selected", "甲", "new-avatar", false), makeRow("other", "乙", "svg")];
-assert.equal(match(), "not listed");
-rows = [target];
-assert.equal(match(), target.button);
-rows.push(makeRow("late", "迟挂载", "new-avatar"));
-assert.equal(match(), target.button);
-rows.push(makeRow("selected", "重复账号", "new-avatar"));
-assert.equal(match(), "ambiguous");
-rows = [target];
-listFiber.memoizedProps = {user: {sec_uid: "selected"}};
+const mount = (...rows) => {
+  list.children = [];
+  list.append(...rows);
+  link(listFiber, ...rows.map(row => row.fiber));
+};
+const wrong = makeRow("other", "old-avatar");
+const target = makeRow("selected", "new-avatar", true, "div");
+const lateAvatar = makeRow("late", "new-avatar");
+const lateAccount = makeRow("selected", "other-avatar");
+const match = () => recipientRows(list, list.querySelectorAll("button")).filter(({id}) => id === "selected");
+mount(wrong, target);
+assert.equal(match()[0].button, target.button);
+mount(makeRow("selected", "new-avatar", false), makeRow("other", ""));
+assert.equal(match().length, 0);
+const wrapper = new Element("div");
+wrapper.fiber = {stateNode: wrapper, memoizedProps: props("selected")};
+const unidentified = makeRow("", "old-avatar");
+mount(wrapper);
+wrapper.append(unidentified);
+link(wrapper.fiber, unidentified.fiber);
+assert.equal(match().length, 0, "identity outside the row");
+
+mount(target);
+const action = target.button.__reactFiber$test;
+const oldRoot = {tag: 3, stateNode: root.stateNode};
+const oldRow = {stateNode: target, return: oldRoot, memoizedProps: props("other")};
+action.return = oldRow;
+assert.equal(match()[0].button, target.button, "committed tree reuses a fiber without an alternate");
+const otherAction = {stateNode: target.button, memoizedProps: props("other"), alternate: action};
+action.alternate = otherAction;
 target.fiber.memoizedProps = {};
-assert.equal(match(), "not listed");
-const stale = target.button.__reactFiber$test;
-stale.return = {memoizedProps: {user: {sec_uid: "selected"}}, return: {tag: 3, stateNode: root.stateNode}};
-stale.alternate = {stateNode: target.button, return: wrong.fiber, memoizedProps: {}};
-assert.equal(match(), "not listed");
-const header = new Element(panel, "分享给朋友");
-header.parentElement = panel;
+link(target.fiber, otherAction);
+assert.equal(match().length, 0, "only the committed alternate supplies identity");
+const status = new Element("span", "status");
+target.append(status);
+const rowComponent = {memoizedProps: props("selected")};
+const actionWrapper = {memoizedProps: {}};
+link(target.fiber, rowComponent);
+link(rowComponent, actionWrapper, {stateNode: status});
+link(actionWrapper, action);
+assert.equal(match()[0].button, target.button, "action wrapper and status are siblings");
+
 const icon = {click() {}, dispatchEvent() {}};
-const image = (top) => ({src: "https://cdn.example/aweme-avatar/new-avatar~small.jpeg",
-  getBoundingClientRect: () => ({width: 40, top: top - list.scrollTop})});
-const late = makeRow("late", "迟挂载", "new-avatar");
-for (const button of [header, target.button, late.button]) {
-  button.children = [];
-  button.textContent = button.text;
-  button.getBoundingClientRect = () => ({width: 40});
-  button.querySelector = () => null;
-}
-const targetAction = target.button.__reactFiber$test;
-targetAction.return = target.fiber;
-target.fiber.memoizedProps = {user: {sec_uid: "selected"}};
 let scroll = 0;
-Object.defineProperty(list, "scrollTop", {get: () => scroll, set: top => {scroll = Math.min(100, top);}});
-list.scrollHeight = 200;
 list.clientHeight = 100;
-list.children = [{}];
-list.getBoundingClientRect = () => ({top: 0});
-let mountDuplicate = true;
-list.querySelectorAll = tag => tag === "img" ? (scroll === 100 && mountDuplicate ? [image(120)] : [image(20)]) : [];
-panel.querySelector = tag => tag === "input" ? {} : null;
-panel.querySelectorAll = () => scroll === 100 && mountDuplicate ? [list, late.button] : [list, target.button];
-const document = {querySelector: () => icon, querySelectorAll: tag => tag === "*" ? [header] : []};
-const getComputedStyle = node => ({overflowY: node === list ? "auto" : "visible"});
+let place, missPanel, samples;
+const setup = (height, layout) => {
+  list.scrollHeight = height;
+  samples = 0;
+  missPanel = false;
+  place = layout;
+  list.scrollTop = 0;
+};
+Object.defineProperty(list, "scrollTop", {get: () => scroll, set: top => {
+  scroll = Math.min(list.scrollHeight - list.clientHeight, top);
+  place(scroll);
+}});
+const document = {querySelector: () => icon, querySelectorAll: tag => {
+  if (tag !== "*") return [];
+  return missPanel && ++samples === 2 ? [] : [header];
+}};
+const getComputedStyle = node => ({overflowY: node === list || node === suggestions ? "auto" : "visible"});
 const window = {fetch() {}};
 class XMLHttpRequest {}
 class MouseEvent {}
 const setTimeout = callback => callback();
 let clicked = 0;
 target.button.click = () => { clicked++; window.__mdShare = {ok: true, dry: true}; };
-late.button.click = () => assert.fail("clicked a different account");
 `
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(shareRecipientJS + fixture + `
@@ -115,10 +156,35 @@ const run = async (name, secUID, avatar, dry) => {
 ` + shareJS + `
 };
 (async () => {
+  setup(100, () => mount(wrapper));
+  assert.match((await run("selected", "selected", "new-avatar", true)).reply, /无法确认.*身份/);
+  assert.equal(clicked, 0);
+  setup(200, top => top === 100 ? mount(lateAvatar) : mount(target));
   assert.match((await run("selected", "selected", "new-avatar", true)).reply, /相同头像/);
   assert.equal(clicked, 0);
-  mountDuplicate = false;
+  setup(200, top => top === 100 ? mount(lateAccount) : mount(target));
+  assert.match((await run("selected", "selected", "new-avatar", true)).reply, /相同账号/);
+  assert.equal(clicked, 0);
+
+  const longList = [target, ...Array.from({length: 49}, (_, i) => makeRow("friend-" + i, ""))];
+  let furthest = 0;
+  setup(2500, top => {
+    furthest = Math.max(furthest, top);
+    target.img.top = top === 0 ? 20 : 33;
+    mount(...longList.slice(top <= 50 ? 0 : top / 50, top / 50 + 2));
+  });
+  missPanel = true;
   assert.equal((await run("selected", "selected", "new-avatar", true)).dry, true);
+  assert.equal(furthest, 2400);
+  assert.equal(suggestions.scrollTop, undefined, "the search suggestions did not scroll");
+  assert.equal(clicked, 1);
+
+  let reachedEnd = false;
+  setup(200, top => {
+    if (top === 100) reachedEnd = true;
+    mount(reachedEnd ? wrong : target);
+  });
+  assert.match((await run("selected", "selected", "new-avatar", true)).reply, /名单已变更/);
   assert.equal(clicked, 1);
 })().catch(err => { console.error(err); process.exitCode = 1; });
 `)

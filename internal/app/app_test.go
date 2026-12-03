@@ -1379,6 +1379,7 @@ func TestSharePanel(t *testing.T) {
 	p.list[0].v = dy.Video{ID: "42", Author: "作者"}
 	ready(t, p.list[0])
 	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8), signedIn: true,
+		me:      dy.User{ID: "sender"},
 		follows: []dy.User{{ID: "b", Name: "乙 丙", Remark: "同事 Alice"}, {ID: "z", Name: "只关注没聊过"}}})
 	file := filepath.Join(testutil.PersistentTempDir(t), "dy-share-history.json")
 	a.shareHistory = loadShareHistory(file)
@@ -1445,7 +1446,7 @@ func TestSharePanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer <- errors.New("对方没回复，只能发一条")
-	waitFor(t, a, tt, func() bool { return a.shared["42|a"] == "" })
+	waitFor(t, a, tt, func() bool { return !a.sharePending[shareKey{sender: "sender", video: "42", recipient: "a"}] })
 	tt.Frame()
 	if !tt.HasText("没分享给甲：对方没回复，只能发一条") || len(sent) != 2 || sent[0] != "42 乙 丙" || sent[1] != "42 甲" {
 		t.Fatalf("after a refusal: %q, sent %q", tt.Texts(), sent)

@@ -26,6 +26,24 @@ func (a *app) isTikTok() bool {
 	return a.mode == modeTikTok
 }
 
+func (a *app) douyinSignedIn() bool {
+	if a.isTikTok() {
+		return a.dySnap != nil && a.dySnap.signedIn
+	}
+	return a.signedIn
+}
+
+func (a *app) expireTikTokLogin() {
+	if !a.isTikTok() {
+		if a.ttSnap != nil {
+			a.ttSnap.signedIn = false
+		}
+		return
+	}
+	a.signedIn = false
+	a.openTikTokLogin()
+}
+
 func (a *app) ensureTikTokClient() *tiktok.Client {
 	if a.tt != nil {
 		return a.tt

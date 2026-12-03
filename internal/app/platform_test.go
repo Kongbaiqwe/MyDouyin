@@ -20,6 +20,39 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestShareFriendsCompleteInBackground(t *testing.T) {
+	for _, signedIn := range []bool{true, false} {
+		t.Run(fmt.Sprintf("douyin_signed_in_%t", signedIn), func(t *testing.T) {
+			a := &app{signedIn: true, posted: make(chan func(), 2), tt: &tiktok.Client{}, ttFeed: stub("TikTok", 1)}
+			a.pages = []*page{stub("Douyin", 1)}
+			release := make(chan struct{})
+			a.friendsToShare = func() ([]dy.User, error) {
+				<-release
+				return []dy.User{{ID: "friend"}}, nil
+			}
+			a.loadShareFriends()
+			a.swapVideoState(true)
+			a.mode = modeTikTok
+			a.signedIn = !signedIn
+			a.dySnap.signedIn = signedIn
+			close(release)
+			drainPosted(t, a.posted)
+			a.swapVideoState(false)
+			a.mode = modeDouyin
+			if a.shareLoading || a.signedIn != signedIn || (len(a.shareFriends) == 1) != signedIn {
+				t.Fatalf("background friends response: signedIn=%v loading=%v friends=%v", a.signedIn, a.shareLoading, a.shareFriends)
+			}
+			a.signedIn = true
+			a.friendsToShare = func() ([]dy.User, error) { return []dy.User{{ID: "new"}}, nil }
+			a.loadShareFriends()
+			drainPosted(t, a.posted)
+			if a.shareLoading || len(a.shareFriends) != 1 || a.shareFriends[0].ID != "new" {
+				t.Fatal("opening the Douyin panel again could not refresh the friends list")
+			}
+		})
+	}
+}
+
 // MyTikTok is the brand menu's third mode: its state is swapped in on entry
 // and Douyin's put back on leaving, MyHongguo included.
 func TestMyTikTokModeIsolatesState(t *testing.T) {

@@ -601,45 +601,65 @@ func shareAvatarKey(src string) string {
 }
 
 const shareRecipientJS = `
-const avatarPositions = (list, avatar) => {
-  if (!avatar) return [];
-  const top = list.getBoundingClientRect().top;
-  return [...list.querySelectorAll('img')].flatMap(img => {
-    const key = (String(img.currentSrc || img.src).match(new RegExp("` + shareAvatarPattern + `")) || [])[1];
-    const rect = img.getBoundingClientRect();
-    return key === avatar && rect.width > 0 ? [Math.round(rect.top - top + list.scrollTop)] : [];
-  });
-};
-const currentFiber = (node) => {
+const currentPath = (node) => {
   const key = Object.keys(node).find(key => key.startsWith('__reactFiber$'));
   const fiber = node[key];
-  for (const candidate of [fiber, fiber?.alternate]) {
-    if (!candidate) continue;
-    let root = candidate;
-    while (root.return) root = root.return;
-    if (root.stateNode?.current === root) return candidate;
+  const hosts = new Set();
+  for (const start of [fiber, fiber?.alternate]) {
+    for (let ancestor = start; ancestor; ancestor = ancestor.return) {
+      if (ancestor.stateNode instanceof Element) hosts.add(ancestor.stateNode);
+    }
+  }
+  let root = fiber;
+  while (root?.return) root = root.return;
+  const path = [];
+  const visit = (fiber) => {
+    const host = fiber.stateNode;
+    if (host instanceof Element && !hosts.has(host) && !host.contains(node)) return false;
+    path.push(fiber);
+    if (host === node) return true;
+    for (let child = fiber.child; child; child = child.sibling) {
+      if (visit(child)) return true;
+    }
+    path.pop();
+    return false;
+  };
+  const current = root?.stateNode?.current;
+  return current && visit(current) ? path : [];
+};
+const recipientRow = (button, list, buttons) => {
+  for (let branch = button, row = button.parentElement; row && row !== list; branch = row, row = row.parentElement) {
+    if (buttons.some(other => other !== button && row.contains(other))) break;
+    if (row.matches('li, [role="row"], [role="listitem"]') ||
+        [...row.querySelectorAll('img, [role="img"]')].some(img => !branch.contains(img))) return row;
   }
 };
-const recipientID = (button, boundary) => {
-  const action = currentFiber(button);
-  for (let fiber = action; fiber; fiber = fiber.return) {
-    const node = fiber.stateNode;
-    if (node instanceof Element && (node === boundary || !boundary.contains(node))) break;
-    if (fiber.tag === 3) break;
-    const props = fiber.memoizedProps;
-    if (!props) continue;
-    const ids = new Set([props, props.user, props.friend, props.item].flatMap(user =>
-      [user?.sec_uid, user?.secUid]).filter(id => typeof id === 'string' && id.length));
-    if (ids.size) return ids.size === 1 ? ids.values().next().value : '';
-    if (fiber.sibling && fiber !== action) break;
-  }
-  return '';
+const recipientID = (button, row) => {
+  const path = currentPath(button);
+  const start = path.findIndex(fiber => fiber.stateNode === row);
+  if (start === -1) return '';
+  const ids = new Set(path.slice(start).flatMap(({memoizedProps: props}) =>
+    [props, props?.user, props?.friend, props?.item].flatMap(user =>
+      [user?.sec_uid, user?.secUid]).filter(id => typeof id === 'string' && id.length)));
+  return ids.size === 1 ? ids.values().next().value : '';
 };
-const recipientButton = (panel, boundary, secUID) => {
-  const buttons = leaves(panel, "分享").filter(button =>
-    boundary.contains(button) && secUID && recipientID(button, boundary) === secUID);
-  if (buttons.length > 1) return "ambiguous";
-  return buttons[0] || "not listed";
+const recipientRows = (list, buttons) => {
+  const actions = buttons.filter(button => list.contains(button));
+  return actions.flatMap(button => {
+    const row = recipientRow(button, list, actions);
+    return row ? [{button, row, id: recipientID(button, row)}] : [];
+  });
+};
+const avatarConflict = (list, avatar, rows, images) => {
+  if (!avatar) return false;
+  for (const img of list.querySelectorAll('img')) {
+    const key = (String(img.currentSrc || img.src).match(new RegExp("` + shareAvatarPattern + `")) || [])[1];
+    if (key !== avatar || img.getBoundingClientRect().width <= 0) continue;
+    if (!images.has(img)) images.set(img, new Set());
+    const id = rows.find(({row}) => row.contains(img))?.id;
+    if (id) images.get(img).add(id);
+  }
+  return new Set([...images].flatMap(([img, ids]) => ids.size ? [...ids] : [img])).size > 1;
 };
 `
 
@@ -647,7 +667,7 @@ const recipientButton = (panel, boundary, secUID) => {
 // button does, finds the friend's row, scrolling the list on for rows it has
 // not drawn yet, clicks its 分享 and reads what the message's sending (imapi
 // /v1/message/send, protobuf) answered: status is field 3, its message
-// field 4. The action's React ancestry supplies the recipient's sec_uid.
+// field 4. The row's committed React path supplies the recipient's sec_uid.
 const shareJS = `
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const decode = (b) => {
@@ -665,13 +685,17 @@ const norm = (s) => s.replace(/\s+/g, "").replace(/｜/g, "|");
 const leaves = (root, text) => [...root.querySelectorAll("*")].filter(e => e.children.length === 0 && norm(e.textContent) === norm(text) && e.getBoundingClientRect().width > 0);
 const panelOf = () => { let p = leaves(document, "分享给朋友")[0]; while (p && !p.querySelector("input")) p = p.parentElement; return p; };
 ` + shareRecipientJS + `
-const listOf = (panel) => [...panel.querySelectorAll("*")].find(e =>
-  /auto|scroll/.test(getComputedStyle(e).overflowY) && (e.scrollHeight > e.clientHeight || leaves(e, "分享").length));
-const scrollOn = (list) => {
-  if (!list) return false;
-  const top = list.scrollTop;
-  list.scrollTop += Math.max(1, Math.floor(list.clientHeight / 2));
-  return list.scrollTop !== top;
+const listOf = (panel, buttons) => {
+  const lists = new Set(buttons.map(button => {
+    let nearest;
+    for (let node = button.parentElement; node && node !== panel; node = node.parentElement) {
+      if (!/auto|scroll/.test(getComputedStyle(node).overflowY)) continue;
+      nearest ??= node;
+      if (node.scrollHeight > node.clientHeight) return node;
+    }
+    return nearest || panel;
+  }));
+  return lists.size === 1 ? lists.values().next().value : undefined;
 };
 // The message leaves by fetch or XMLHttpRequest, which the page's own
 // scripts wrapped as it loaded: these wrap theirs, to see it, or stop it.
@@ -705,33 +729,48 @@ if (!icon) return { reply: "视频页没载入分享按钮" };
 document.querySelectorAll("video").forEach(v => { v.muted = true; v.pause(); });
 const hover = (e) => { for (const t of ["pointerover", "pointerenter", "mouseover", "mouseenter", "mousemove"]) e.dispatchEvent(new MouseEvent(t, { bubbles: t !== "mouseenter" && t !== "pointerenter", cancelable: true, view: window })); };
 hover(icon);
-let activePanel, activeList, targetTop, stuck = 0, scanned = false;
-const positions = new Set();
-for (let i = 0; i < 40; i++) {
-  await sleep(500);
+let activePanel, activeList, targetTop, targetRow, height, top, scanned = false;
+let missed = 0, stable = 0, delay = 200;
+const images = new Map();
+const deadline = Date.now() + 35000;
+for (let attempt = 0; Date.now() < deadline; attempt++) {
+  await sleep(delay);
   const panel = panelOf();
-  if (!panel) {
-    if (activePanel) return { reply: "分享面板已关闭" };
-    i === 3 ? icon.click() : hover(icon);
+  const buttons = panel ? leaves(panel, "分享") : [];
+  const list = panel && listOf(panel, buttons);
+  if (!list) {
+    stable = 0;
+    if (++missed >= (activePanel ? 8 : 40)) break;
+    if (!panel && !activePanel) attempt === 3 ? icon.click() : hover(icon);
     continue;
   }
-  const list = listOf(panel) || panel;
+  missed = 0;
   if (panel !== activePanel || list !== activeList) {
     activePanel = panel;
     activeList = list;
-    positions.clear();
-    targetTop = undefined;
-    stuck = 0;
+    images.clear();
+    targetTop = targetRow = height = top = undefined;
+    stable = 0;
     if (list.scrollTop) { list.scrollTop = 0; continue; }
   }
-  const matchingAvatars = avatarPositions(list, avatar);
-  for (const position of matchingAvatars) positions.add(position);
-  if (matchingAvatars.length > 1 || positions.size > 1) return { reply: "分享面板里有多个相同头像，无法确认收件人" };
-  const btn = recipientButton(panel, list, secUID);
-  if (btn === "ambiguous") return { reply: "分享面板里有多个相同账号，无法确认收件人" };
-  if (btn instanceof Element && targetTop === undefined) targetTop = list.scrollTop;
-  if (scrollOn(list)) stuck = 0;
-  else if (++stuck > 3) { scanned = true; break; }
+  const rows = recipientRows(list, buttons);
+  const matches = rows.filter(({id}) => id && id === secUID);
+  if (matches.length > 1 || (matches.length && targetRow && targetRow !== matches[0].row)) {
+    return { reply: "分享面板里有多个相同账号，无法确认收件人" };
+  }
+  if (matches.length && !targetRow) {
+    targetRow = matches[0].row;
+    targetTop = list.scrollTop;
+  }
+  if (avatarConflict(list, avatar, rows, images)) return { reply: "分享面板里有多个相同头像，无法确认收件人" };
+  const end = Math.max(0, list.scrollHeight - list.clientHeight);
+  const atEnd = list.scrollTop >= end - 1;
+  stable = atEnd && height === list.scrollHeight && top === list.scrollTop ? stable + 1 : 0;
+  if (stable >= 4) { scanned = true; break; }
+  height = list.scrollHeight;
+  top = list.scrollTop;
+  delay = atEnd ? 500 : 150;
+  if (!atEnd) list.scrollTop = Math.min(end, top + Math.max(1, Math.floor(list.clientHeight / 2)));
 }
 if (!activePanel) return { reply: "分享面板没打开" };
 if (!scanned) return { reply: "未能检查完整分享名单" };
@@ -740,13 +779,17 @@ if (activeList.scrollTop !== targetTop) {
   activeList.scrollTop = targetTop;
   await sleep(500);
 }
-if (panelOf() !== activePanel || (listOf(activePanel) || activePanel) !== activeList) return { reply: "分享名单已变更" };
-const finalAvatars = avatarPositions(activeList, avatar);
-for (const position of finalAvatars) positions.add(position);
-if (finalAvatars.length > 1 || positions.size > 1) return { reply: "分享面板里有多个相同头像，无法确认收件人" };
-const btn = recipientButton(activePanel, activeList, secUID);
-if (!(btn instanceof Element)) return { reply: "分享名单已变更，无法确认收件人" };
-btn.click();
+const finalButtons = leaves(activePanel, "分享");
+if (panelOf() !== activePanel || listOf(activePanel, finalButtons) !== activeList) return { reply: "分享名单已变更" };
+const finalRows = recipientRows(activeList, finalButtons);
+const finalMatches = finalRows.filter(({id}) => id && id === secUID);
+if (avatarConflict(activeList, avatar, finalRows, images)) return { reply: "分享面板里有多个相同头像，无法确认收件人" };
+if (finalMatches.length !== 1) return { reply: "分享名单已变更，无法确认收件人" };
+const {button, row} = finalMatches[0];
+if (recipientRow(button, activeList, finalButtons) !== row || recipientID(button, row) !== secUID) {
+  return { reply: "分享名单已变更，无法确认收件人" };
+}
+button.click();
 for (let i = 0; i < 200 && window.__mdShare === undefined; i++) await sleep(100);
 return window.__mdShare || { reply: "等了 20 秒没见到发送" };
 `

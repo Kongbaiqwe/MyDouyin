@@ -2469,22 +2469,29 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 							friends[i].Remark = remarks[friends[i].ID]
 						}
 					}
-					a.shareOrder = a.shareHistory.rank(friends, time.Now())
+					a.shareOrder = a.shareHistory.rank(a.me.ID, friends, time.Now())
 				}
 				for _, u := range a.shareOrder {
 					if q != "" && !strings.Contains(strings.ToLower(u.Name), q) && !strings.Contains(strings.ToLower(u.Remark), q) {
 						continue
 					}
 					shown++
-					state := a.shared[s.v.ID+"|"+u.ID]
+					key := shareKey{sender: a.me.ID, video: s.v.ID, recipient: u.ID}
 					ui.Row(c.Key("to:" + u.ID)).Height(56).PaddingX(16).Gap(12).AlignItems(ui.Center).Children(func() {
 						a.avatar(c, vid, u.Avatar, u.Name, 40)
 						ui.Text(c, u.Name).FontSize(14).TextColor(vid.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-						label := map[string]string{"": "分享", "sending": "发送中…", "done": "已分享"}[state]
+						label, disabled := "分享", key.sender == ""
+						if key.sender == "" {
+							label = "账号载入中…"
+						} else if a.sharePending[key] {
+							label, disabled = "发送中…", true
+						} else if a.shareHistory.sent[key] {
+							label, disabled = "已分享", true
+						}
 						b := ui.ButtonBase(c.Key("send")).Height(32).Width(72).Radius(8).Center().FocusRing(false).Label("分享给" + u.Name)
 						bg := vid.accent
 						switch {
-						case state != "":
+						case disabled:
 							bg = vid.press
 						case b.Hovered():
 							bg = ui.Hex("#ff4d6d")
@@ -2492,7 +2499,7 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 						b.Background(bg).Children(func() {
 							ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(white)
 						})
-						if state != "" {
+						if disabled {
 							b.Disabled(true)
 						} else if b.Clicked() {
 							a.shareTo(s.v, u)

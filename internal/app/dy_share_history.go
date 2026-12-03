@@ -15,13 +15,20 @@ import (
 )
 
 type shareEvent struct {
-	ID string    `json:"id"`
-	At time.Time `json:"at"`
+	ID     string    `json:"id"`
+	At     time.Time `json:"at"`
+	Sender string    `json:"sender,omitempty"`
+	Video  string    `json:"video,omitempty"`
+}
+
+type shareKey struct {
+	sender, video, recipient string
 }
 
 type shareHistory struct {
 	file   string
 	events []shareEvent
+	sent   map[shareKey]bool
 }
 
 func loadShareHistory(file string) shareHistory {
@@ -31,6 +38,9 @@ func loadShareHistory(file string) shareHistory {
 		var events []shareEvent
 		if err = json.Unmarshal(data, &events); err == nil {
 			history.events = events
+			for _, event := range events {
+				history.confirm(shareKey{sender: event.Sender, video: event.Video, recipient: event.ID})
+			}
 		}
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -39,11 +49,22 @@ func loadShareHistory(file string) shareHistory {
 	return history
 }
 
-func (h *shareHistory) record(id string, at time.Time) error {
-	if id == "" {
+func (h *shareHistory) confirm(key shareKey) {
+	if key.sender == "" || key.video == "" || key.recipient == "" {
+		return
+	}
+	if h.sent == nil {
+		h.sent = make(map[shareKey]bool)
+	}
+	h.sent[key] = true
+}
+
+func (h *shareHistory) record(key shareKey, at time.Time) error {
+	if key.sender == "" || key.recipient == "" {
 		return nil
 	}
-	h.events = append(h.events, shareEvent{ID: id, At: at.UTC()})
+	h.confirm(key)
+	h.events = append(h.events, shareEvent{ID: key.recipient, At: at.UTC(), Sender: key.sender, Video: key.video})
 	if h.file == "" {
 		return nil
 	}
@@ -62,13 +83,16 @@ func (h *shareHistory) record(id string, at time.Time) error {
 	return os.Rename(temp, h.file)
 }
 
-func (h *shareHistory) rank(users []dy.User, now time.Time) []dy.User {
+func (h *shareHistory) rank(sender string, users []dy.User, now time.Time) []dy.User {
+	if sender == "" {
+		return users
+	}
 	const halfLife = 14 * 24 * time.Hour
 	const lookback = 90 * 24 * time.Hour
 	scores := make(map[string]float64)
 	for _, event := range h.events {
 		age := max(0, now.Sub(event.At))
-		if event.ID != "" && age <= lookback {
+		if event.Sender == sender && event.ID != "" && age <= lookback {
 			scores[event.ID] += math.Exp2(-float64(age) / float64(halfLife))
 		}
 	}

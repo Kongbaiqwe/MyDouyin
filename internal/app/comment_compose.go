@@ -679,9 +679,7 @@ func (a *app) sendComment(sh *sheet) {
 			if err != nil {
 				switch {
 				case errors.Is(err, tiktok.ErrNeedLogin):
-					a.signedIn = false
-					a.resetShareFriends()
-					a.openTikTokLogin()
+					a.expireTikTokLogin()
 					sh.draft.err = err.Error()
 				case errors.Is(err, tiktok.ErrVerify):
 					sh.draft.err = "TikTok 需要完成验证，验证后请再点发送"

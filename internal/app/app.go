@@ -405,8 +405,7 @@ type app struct {
 	posted chan func() // what post runs, in a test without a window
 
 	// The rail's share panel: open, its search, whom Douyin's panel offers
-	// (loaded as it opens, or why not), and how sending a video to an
-	// account went, by video and account ID: "sending", "done".
+	// (loaded as it opens, or why not), and the sender's share confirmations.
 	shareOpen    bool
 	shareQuery   string
 	shareBox     ui.Handle
@@ -416,7 +415,7 @@ type app struct {
 	shareLoading bool
 	shareSession uint64
 	shareMsg     string
-	shared       map[string]string
+	sharePending map[shareKey]bool
 	// friendsToShare and sendShare are dy's ShareFriends and ShareTo; a test
 	// puts its own.
 	friendsToShare func() ([]dy.User, error)
@@ -711,8 +710,7 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 				a.toast = onOff(want, "关注", "取消关注") + "没成功：" + err.Error()
 				switch {
 				case errors.Is(err, tiktok.ErrNeedLogin):
-					a.signedIn = false
-					a.openTikTokLogin()
+					a.expireTikTokLogin()
 				case errors.Is(err, dy.ErrNeedLogin):
 					a.recheckLogin(onOff(want, "关注", "取消关注"))
 				}
@@ -774,8 +772,7 @@ func (a *app) write(s *slot, busy, on *bool, n *int, send func(string, bool) err
 				a.toast = onOff(want, "", "取消") + what + "没成功：" + err.Error()
 				switch {
 				case errors.Is(err, tiktok.ErrNeedLogin):
-					a.signedIn = false
-					a.openTikTokLogin()
+					a.expireTikTokLogin()
 				case errors.Is(err, tiktok.ErrVerify):
 					a.verifyTikTok(id, nil)
 				case errors.Is(err, dy.ErrNeedLogin):
@@ -834,8 +831,7 @@ func (a *app) toggleCommentLike(sh *sheet, id string, reply bool) {
 			a.toast = onOff(want, "", "取消") + "赞评论没成功：" + err.Error()
 			switch {
 			case errors.Is(err, tiktok.ErrNeedLogin):
-				a.signedIn = false
-				a.openTikTokLogin()
+				a.expireTikTokLogin()
 			case errors.Is(err, tiktok.ErrVerify):
 				a.verifyTikTok(video, nil)
 			case errors.Is(err, dy.ErrNeedLogin):
@@ -846,38 +842,50 @@ func (a *app) toggleCommentLike(sh *sheet, id string, reply bool) {
 }
 
 func (a *app) recheckLogin(what string) {
+	session := a.shareSession
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		st := a.web.checkSignedIn(ctx)
 		cancel()
 		a.post(func() {
-			a.applyLoginRecheck(what, st)
+			if session == a.shareSession {
+				a.applyLoginRecheck(what, st)
+			}
 		})
 	}()
 }
 
 func (a *app) applyLoginRecheck(what string, st loginCheck) {
 	if st != loginCheckInvalid {
-		a.toast = what + "没成功：抖音没接受，登录还在，请稍后再试"
+		if a.mode == modeDouyin {
+			a.toast = what + "没成功：抖音没接受，登录还在，请稍后再试"
+		}
+		return
+	}
+	a.resetShareFriends()
+	if a.isTikTok() {
+		if a.dySnap != nil {
+			a.dySnap.signedIn = false
+		}
 		return
 	}
 	a.signedIn = false
-	a.resetShareFriends()
-	a.openLogin()
+	if a.mode == modeDouyin {
+		a.openLogin()
+	}
 }
 
 func (a *app) resetShareFriends() {
 	a.shareSession++
 	a.shareFriends, a.shareOrder = nil, nil
 	a.shareLoading, a.shareMsg = false, ""
-	a.shared = nil
 }
 
 // loadShareFriends asks again whom Douyin's share panel offers, as the
 // panel opens: they change as the user messages people (#53).
 func (a *app) loadShareFriends() {
 	fetch := a.friendsToShare
-	if !a.signedIn || fetch == nil || a.shareLoading {
+	if a.isTikTok() || !a.signedIn || fetch == nil || a.shareLoading {
 		return
 	}
 	session := a.shareSession
@@ -885,10 +893,13 @@ func (a *app) loadShareFriends() {
 	go func() {
 		us, err := fetch()
 		a.post(func() {
-			if session != a.shareSession || !a.signedIn {
+			if session != a.shareSession {
 				return
 			}
 			a.shareLoading = false
+			if !a.douyinSignedIn() {
+				return
+			}
 			if err != nil {
 				a.shareMsg = "朋友列表没载入：" + err.Error()
 				return
@@ -902,29 +913,28 @@ func (a *app) loadShareFriends() {
 // shareTo sends v to u in a direct message, the panel's button showing how
 // it goes; one that fails can be tried again, and says why.
 func (a *app) shareTo(v dy.Video, u dy.User) {
-	if a.sendShare == nil {
+	key := shareKey{sender: a.me.ID, video: v.ID, recipient: u.ID}
+	send := a.sendShare
+	if a.isTikTok() || !a.signedIn || key.sender == "" || send == nil || a.sharePending[key] || a.shareHistory.sent[key] {
 		return
 	}
-	if a.shared == nil {
-		a.shared = map[string]string{}
+	if a.sharePending == nil {
+		a.sharePending = make(map[shareKey]bool)
 	}
-	key := v.ID + "|" + u.ID
 	session := a.shareSession
-	a.shared[key] = "sending"
+	a.sharePending[key] = true
 	go func() {
-		err := a.sendShare(v, u)
+		err := send(v, u)
 		sentAt := time.Now()
 		a.post(func() {
-			if session != a.shareSession {
-				return
-			}
+			delete(a.sharePending, key)
 			if err != nil {
-				delete(a.shared, key)
-				a.toast = "没分享给" + u.Name + "：" + err.Error()
+				if session == a.shareSession && a.mode == modeDouyin {
+					a.toast = "没分享给" + u.Name + "：" + err.Error()
+				}
 				return
 			}
-			a.shared[key] = "done"
-			if err := a.shareHistory.record(u.ID, sentAt); err != nil {
+			if err := a.shareHistory.record(key, sentAt); err != nil {
 				log.Printf("douyin: save share history: %v", err)
 			}
 			a.shareOrder = nil
@@ -2407,6 +2417,7 @@ func (a *app) play(p *page, i int) {
 // loadAccount fetches the account logged in and all it follows, for the dock and 关注.
 // shortcut: loads every account followed at once; page it on scroll if lists of thousands matter.
 func (a *app) loadAccount() {
+	session := a.shareSession
 	go func() {
 		me, err := a.c.Self()
 		var us []dy.User
@@ -2416,6 +2427,9 @@ func (a *app) loadAccount() {
 			us, err = allUsers(a.c.Following(me.ID))
 		}
 		a.post(func() {
+			if session != a.shareSession || !a.douyinSignedIn() {
+				return
+			}
 			a.setFollows(false, us, err)
 			if a.isTikTok() {
 				if a.dySnap == nil {
