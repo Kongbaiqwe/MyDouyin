@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/testutil"
 )
 
 type stubWeb struct {
@@ -262,8 +263,9 @@ func TestRegionParametersPreservedInWebCall(t *testing.T) {
 }
 
 func TestSavedSessionSurvivesIncompleteWebView(t *testing.T) {
+	dir := testutil.PersistentTempDir(t)
 	for _, key := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME"} {
-		t.Setenv(key, t.TempDir())
+		t.Setenv(key, dir)
 	}
 	client, err := New()
 	if err != nil {

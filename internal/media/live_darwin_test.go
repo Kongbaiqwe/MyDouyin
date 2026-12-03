@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/ebitengine/purego/objc"
+
+	"douyin/internal/testutil"
 )
 
 // A live stream gives pictures as they come, about as often as its frame
@@ -73,7 +75,7 @@ func TestLiveBuffersLongAndLargeVideos(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	for name, src := range map[string][]string{
 		"long": {"testsrc=size=64x64:rate=1", "-t", "360"},
 		"4k":   {"testsrc=size=3840x2160:rate=1", "-t", "2"},

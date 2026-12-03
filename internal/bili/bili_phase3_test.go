@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"douyin/internal/testutil"
 	"encoding/binary"
 	"encoding/json"
 	"net/http"
@@ -320,7 +321,7 @@ func TestLiveBiliPhase3Smoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 
-	c := New(Config{ProfileDir: t.TempDir(), Direct: true})
+	c := New(Config{ProfileDir: testutil.PersistentTempDir(t), Direct: true})
 
 	// 1. Live lobby + playInfo (HLS-TS) + live WS danmaku connection!
 	rooms, _, err := c.LiveRecommend(ctx, 1)

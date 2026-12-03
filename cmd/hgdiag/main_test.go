@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"douyin/internal/hg"
+	"douyin/internal/testutil"
 )
 
 func TestDumpDefaultConfig(t *testing.T) {
@@ -40,7 +41,7 @@ func TestSignAndVerifyConfigCLI(t *testing.T) {
 	pubB64 := base64.StdEncoding.EncodeToString(pub)
 	privB64 := base64.StdEncoding.EncodeToString(priv)
 
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	keyFile := filepath.Join(dir, "ephemeral.key")
 	if err := os.WriteFile(keyFile, []byte(privB64+"\n"), 0o600); err != nil {
 		t.Fatalf("write key: %v", err)
@@ -201,26 +202,30 @@ func TestSignAndVerifyConfigCLI(t *testing.T) {
 }
 
 func TestPrepareTempProfileDoesNotMutateSource(t *testing.T) {
-	srcDir := t.TempDir()
+	srcDir := testutil.PersistentTempDir(t)
 	srcFile := filepath.Join(srcDir, "hongguo-device.json")
 	orig := []byte(`{"device_id_str":"123456","install_id_str":"654321"}`)
 	if err := os.WriteFile(srcFile, orig, 0o600); err != nil {
 		t.Fatalf("write source profile: %v", err)
 	}
 
-	tmpDir, copyFile, err := prepareTempProfile(srcFile)
-	if err != nil {
-		t.Fatalf("prepareTempProfile: %v", err)
-	}
-	if copyFile == srcFile {
-		t.Fatalf("temp copy path equals source path")
-	}
-	if err := os.WriteFile(copyFile, []byte(`{"mutated":true}`), 0o600); err != nil {
-		t.Fatalf("mutate temp copy: %v", err)
-	}
-	if err := os.RemoveAll(tmpDir); err != nil {
-		t.Fatalf("cleanup temp dir: %v", err)
-	}
+	func() {
+		tmpDir, copyFile, err := prepareTempProfile(srcFile)
+		if err != nil {
+			t.Fatalf("prepareTempProfile: %v", err)
+		}
+		defer func() {
+			if err := testutil.RemovePersistentDir(tmpDir, t.Name(), t.Logf); err != nil {
+				t.Error(err)
+			}
+		}()
+		if copyFile == srcFile {
+			t.Fatalf("temp copy path equals source path")
+		}
+		if err := os.WriteFile(copyFile, []byte(`{"mutated":true}`), 0o600); err != nil {
+			t.Fatalf("mutate temp copy: %v", err)
+		}
+	}()
 
 	got, err := os.ReadFile(srcFile)
 	if err != nil {

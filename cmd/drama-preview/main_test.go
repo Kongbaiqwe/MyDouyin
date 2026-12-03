@@ -5,6 +5,7 @@ package main
 import (
 	"douyin/internal/drama"
 	"douyin/internal/media"
+	"douyin/internal/testutil"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -23,7 +24,7 @@ func TestSecondEpisodeResume(t *testing.T) {
 	s := httptest.NewServer(http.FileServerFS(clips))
 	defer s.Close()
 	ep := catalog{s.URL}.Series().Episodes[1]
-	path := filepath.Join(t.TempDir(), "progress.json")
+	path := filepath.Join(testutil.PersistentTempDir(t), "progress.json")
 	p, e := media.OpenVideo(t.Context(), ep.URL, nil)
 	if e != nil {
 		t.Fatal(e)

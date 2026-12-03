@@ -2,6 +2,7 @@ package yt
 
 import (
 	"context"
+	"douyin/internal/testutil"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -153,7 +154,7 @@ func TestSavedOAuthSessionSurvivesRefreshFailure(t *testing.T) {
 				_, _ = w.Write([]byte(test.body))
 			}))
 			defer srv.Close()
-			cfg := Config{ProfileDir: t.TempDir(), HTTPClient: srv.Client(), BaseURL: srv.URL}
+			cfg := Config{ProfileDir: testutil.PersistentTempDir(t), HTTPClient: srv.Client(), BaseURL: srv.URL}
 			client := New(cfg)
 			client.session.OAuth = &oauthToken{AccessToken: "access", RefreshToken: "refresh", ExpiresAt: time.Unix(1, 0)}
 			if err := client.saveSession(); err != nil {
@@ -209,7 +210,7 @@ func TestOAuthDeviceLoginRefreshAndTVTileParsing(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	now := time.Unix(1700000000, 0)
 	c := New(Config{ProfileDir: dir, HTTPClient: srv.Client(), BaseURL: srv.URL})
 	c.nowFn = func() time.Time { return now }

@@ -1,8 +1,11 @@
 package tiktok
 
 import (
+	"fmt"
 	"os"
 	"testing"
+
+	"douyin/internal/testutil"
 )
 
 // TestMain points the config directory, where TikTok/cookies.json is kept, at
@@ -17,6 +20,13 @@ func TestMain(m *testing.M) {
 		os.Setenv(k, dir)
 	}
 	code := m.Run()
-	os.RemoveAll(dir)
+	if err := testutil.RemovePersistentDir(dir, "TestMain", func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, format+"\n", args...)
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		if code == 0 {
+			code = 1
+		}
+	}
 	os.Exit(code)
 }

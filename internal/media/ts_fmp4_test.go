@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 // buildSyntheticHEVCSPS constructs a minimal valid HEVC SPS NALU (Main profile,
@@ -336,7 +338,7 @@ func generateFFmpegHEVCHLS(t *testing.T, dir string) string {
 }
 
 func TestRemuxFFmpegHEVCToFMP4AndFFprobe(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	generateFFmpegHEVCHLS(t, dir)
 
 	seg0, err := os.ReadFile(filepath.Join(dir, "seg_000.ts"))
@@ -425,7 +427,7 @@ func TestProxyRemuxHEVCHLSAndAVFoundationWaitReady(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("AVFoundation test only runs on darwin")
 	}
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	generateFFmpegHEVCHLS(t, dir)
 
 	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
@@ -481,7 +483,7 @@ func TestTSHEVCColourFromVUIReachesInit(t *testing.T) {
 	if err != nil {
 		t.Skip("ffmpeg not found in PATH")
 	}
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	for _, tc := range []struct {
 		name string
 		args []string

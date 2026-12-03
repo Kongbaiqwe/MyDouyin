@@ -2,6 +2,7 @@ package bili
 
 import (
 	"context"
+	"douyin/internal/testutil"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -97,7 +98,7 @@ func TestBuvidSingleflightPersistenceAndNavGuest(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	c := New(Config{ProfileDir: dir, BaseURL: srv.URL, HTTPClient: srv.Client()})
 
 	var wg sync.WaitGroup
@@ -345,7 +346,7 @@ func TestLiveBiliSmoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	c := New(Config{ProfileDir: t.TempDir(), Direct: true})
+	c := New(Config{ProfileDir: testutil.PersistentTempDir(t), Direct: true})
 
 	rcmd, err := c.Recommend(ctx, 1)
 	if err != nil || len(rcmd) == 0 {

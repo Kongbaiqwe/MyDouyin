@@ -97,7 +97,7 @@ func TestQRLoginSessionPersistAndLogout(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	c := New(Config{
 		ProfileDir:  dir,
 		HTTPClient:  srv.Client(),
@@ -228,7 +228,7 @@ func TestCookieRefreshRSAOAEP(t *testing.T) {
 	defer srv.Close()
 
 	c := New(Config{
-		ProfileDir:  t.TempDir(),
+		ProfileDir:  testutil.PersistentTempDir(t),
 		HTTPClient:  srv.Client(),
 		BaseURL:     srv.URL,
 		PassportURL: srv.URL,

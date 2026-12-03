@@ -14,7 +14,7 @@ import (
 )
 
 func TestPublishCommentTextReplyAndImage(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	usePersistentTestConfig(t)
 	w := &fakeWeb{
 		replies: []string{
 			reply(`{"status_code":0,"comment":{"cid":"c99","text":"真不错[赞]","create_time":1700000000,"user":{"nickname":"我"},"image_list":[{"medium_url":{"url_list":["m1"]},"origin_url":{"url_list":["o1"]}}]}}`),

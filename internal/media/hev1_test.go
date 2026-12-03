@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 func TestHEV1PatchWriterAndAVFoundation(t *testing.T) {
@@ -37,7 +39,7 @@ func TestHEV1PatchWriterAndAVFoundation(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	mp4Path := filepath.Join(dir, "hev1.mp4")
 	cmd := exec.Command("ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=2",
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",

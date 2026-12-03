@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 func TestEBMLPrimitives(t *testing.T) {
@@ -420,7 +422,7 @@ func verifyRemuxedMKVWithFFprobe(t *testing.T, dir, proxyM3U8, wantCodec, wantAu
 }
 
 func TestMKVRemuxHEVCAndH264WithAVFoundationAndSeek(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 
 	cases := []struct {
 		name      string
@@ -506,7 +508,7 @@ func TestMKVRemoteRangeCuesAndSegments(t *testing.T) {
 	if err != nil {
 		t.Skip("ffmpeg not found in PATH")
 	}
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	outPath := filepath.Join(dir, "large.mkv")
 	// Generate a >300 KiB HEVC+AAC MKV so Cues at EOF and later Clusters lie
 	// strictly beyond vodHeadCacheSize (256 KiB), exercising HTTP Range fetching.
@@ -757,7 +759,7 @@ func TestMKVDolbyAudioConfigMatchesFFmpeg(t *testing.T) {
 	if err != nil {
 		t.Skip("ffmpeg not found in PATH")
 	}
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	for _, tc := range []struct{ codec, box, channels string }{
 		{"ac3", "dac3", "2"},
 		{"eac3", "dec3", "6"},
@@ -796,7 +798,7 @@ func TestMKVSegmentsTimelineIsContinuous(t *testing.T) {
 	if err != nil {
 		t.Skip("ffmpeg not found in PATH")
 	}
-	mkv := filepath.Join(t.TempDir(), "open-gop.mkv")
+	mkv := filepath.Join(testutil.PersistentTempDir(t), "open-gop.mkv")
 	if out, err := exec.Command(ffmpegPath, "-y",
 		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=14",
 		"-c:v", "libx265", "-preset", "ultrafast",
