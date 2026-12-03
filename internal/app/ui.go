@@ -3620,7 +3620,7 @@ func (a *app) chatView(c *ui.Context, d *dms, ch *dy.Chat) {
 						ui.Text(c, s.Comment).FontSize(13.5).TextColor(ink).MaxLines(4)
 						ui.Box(c).Height(1).Background(when).Margin(2, 0)
 						ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-							a.shareCover(c, b, onOff(s.Cover != "", s.Cover, w.Cover), 56, 56, 18)
+							a.shareCover(c, b, s.Cover, w.Cover, 56, 56, 18)
 							ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 								ui.Text(c, onOff(s.Album || w.IsAlbum(), "来自图文", "来自视频")).FontSize(11).TextColor(when)
 								if t := strings.TrimSpace(w.Desc); t != "" {
@@ -3636,7 +3636,7 @@ func (a *app) chatView(c *ui.Context, d *dms, ch *dy.Chat) {
 					w := d.works[s.ID]
 					b := ui.ButtonBase(c.Key("share")).Size(120, 160).Radius(10).Clip().FocusRing(false).Label(m.Text)
 					b.Children(func() {
-						a.shareCover(c, b, onOff(s.Cover != "", s.Cover, w.Cover), 120, 160, 30)
+						a.shareCover(c, b, s.Cover, w.Cover, 120, 160, 30)
 						if s.Album || w.IsAlbum() {
 							ui.Icon(c, iconImages).Size(16, 16).TextColor(white).Absolute().Top(7).Right(7)
 						}
@@ -3659,8 +3659,11 @@ func (a *app) chatView(c *ui.Context, d *dms, ch *dy.Chat) {
 
 // shareCover is a shared work's cover, w by h, with a play mark in the
 // middle that grows a little while b, the card, is under the pointer.
-func (a *app) shareCover(c *ui.Context, b ui.Element, url string, w, h, mark float32) {
+func (a *app) shareCover(c *ui.Context, b ui.Element, url, fallback string, w, h, mark float32) {
 	ui.Box(c).Size(w, h).Radius(8).Clip().Background(ui.RGBA(0, 0, 0, 0.35)).Children(func() {
+		if url == "" || a.img.failedAt(url) {
+			url = fallback
+		}
 		if bmp := a.img.getSized(url, coverEdge); bmp != nil {
 			ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
 		}

@@ -283,7 +283,7 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	if left := photoDwell(ph) - s.clock.elapsed(now); left > 0 {
 		return left
 	}
-	if left := a.clipLeft(s, i, ph, now); left > 0 {
+	if left := a.clipLeft(s, i, now); left > 0 {
 		return left
 	}
 	p := a.cur()
@@ -303,14 +303,12 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	return photoDwell(next)
 }
 
-// clipLeft is how much longer picture i of s, ph, shown for shown, waits
-// for its clip: the clip's length from its first picture, up to
-// maxLiveDwell, not from the picture's, as a clip slow to open was cut off
-// (a 3 s one that took 2 s showed 1.5 s, #69); while it opens, till
-// maxLiveDwell, then the picture goes on still; a replay, to its end.
-func (a *app) clipLeft(s *slot, i int, ph dy.Photo, now time.Time) time.Duration {
+// clipLeft polls for completion once the slide's dwell has elapsed. An
+// automatic clip can hold the slideshow for up to maxLiveDwell after its
+// first frame; a replay that has started holds it through the end.
+func (a *app) clipLeft(s *slot, i int, now time.Time) time.Duration {
 	c := a.clip
-	if c == nil || c.s != s || c.idx != i || c.done || c.failed {
+	if c == nil || c.s != s || c.idx != i || c.done || c.failed || clipEnded(c.pl.vp) {
 		return 0
 	}
 	const poll = 100 * time.Millisecond
@@ -323,7 +321,7 @@ func (a *app) clipLeft(s *slot, i int, ph dy.Photo, now time.Time) time.Duration
 	case c.from < 0:
 		return onOff(shown < maxLiveDwell, poll, 0)
 	}
-	return c.from + min(ph.LiveDuration, maxLiveDwell) - shown
+	return min(poll, c.from+maxLiveDwell-shown)
 }
 
 // photoDwell is how long ph shows at least: albumDwell, or a 实况
@@ -350,44 +348,13 @@ type liveClip struct {
 	from time.Duration
 	done bool
 	// replay is a play the 实况 badge asked for: it plays through once
-	// whether the slideshow plays or not, timed from started, its first
-	// picture, and the slideshow waits for it.
+	// whether the slideshow plays or not, and the slideshow waits for it.
 	replayAt time.Time
-	started  time.Time
 }
 
-// clipEndMargin is how early a clip that played through gives way to its
-// picture: Media Foundation's loop shows the clip's start again within
-// it (a 1.578 s clip went from 1.569 s to 0.056 s, MSI, 2026-12-03).
-const clipEndMargin = 100 * time.Millisecond
-
-// clipDone reports whether c, the clip of picture ph, has played through
-// once, by the slideshow's clock, which pauses with it. The picture then
-// shows still, as a Live Photo does: the clip is Douyin's only 720p one
-// and framed apart from the picture, so a loop showed a softer picture
-// jumping back to its start, cut off wherever the dwell ended it (#59).
-func (a *app) clipDone(c *liveClip, ph dy.Photo) bool {
-	if c.done {
-		return true
-	}
-	now := a.clockNow()
-	shown := c.s.clock.elapsed(now)
-	if c.from < 0 {
-		if videoPictureReady(c.pl.vp) && c.pl.vp.Playing() {
-			c.from, c.started = shown, now
-		}
-		return false
-	}
-	played := shown - c.from
-	duration := ph.LiveDuration
-	if !c.replayAt.IsZero() {
-		played = now.Sub(c.started)
-		if duration <= 0 {
-			duration = maxLiveDwell
-		}
-	}
-	c.done = duration > 0 && played >= duration-clipEndMargin
-	return c.done
+func clipEnded(vp videoPlayer) bool {
+	p, ok := vp.(interface{ Ended() bool })
+	return ok && p.Ended()
 }
 
 // replayClip plays the clip of the 实况 picture shown again from its start,
@@ -404,16 +371,15 @@ func (a *app) replayClip() {
 	a.clip.replayAt = a.clockNow()
 }
 
-// openLiveClip opens a 实况 clip as a video plays, looping. Its sound
-// stays off (play(false)): Douyin's clips carry a silent track, and the
-// post's music, played on under it, is its sound.
+// openLiveClip opens a 实况 clip for one playback. The post's music, when
+// present, supplies the sound under it.
 func (a *app) openLiveClip(ctx context.Context, url string, opts media.StreamOptions) (players, error) {
 	native := a.win != nil && media.NativeAvailable
 	stream, err := openVOD(ctx, url, opts, native)
 	if err != nil {
 		return players{}, err
 	}
-	return vodPlayers(ctx, stream, native, 0)
+	return vodPlayers(ctx, stream, native, false, 0)
 }
 
 // clipWanted is the 实况 picture whose clip plays: the current item's
@@ -448,16 +414,21 @@ func (a *app) syncClip() {
 	case c == nil:
 		a.openClip(s, i, ph.LiveVideoURL)
 	case c.pl.vp == nil: // opening, or failed
+	case c.done:
+	case clipEnded(c.pl.vp):
+		c.done = true
+		c.pl.pause()
 	case c.pl.vp.Err() != nil:
 		a.clipFailed(c, c.pl.vp.Err())
-	case a.clipDone(c, ph):
-		if c.pl.vp.Playing() {
-			c.pl.pause()
+	default:
+		playing := c.pl.vp.Playing()
+		if c.from < 0 && playing && videoPictureReady(c.pl.vp) {
+			c.from = s.clock.elapsed(a.clockNow())
 		}
-	case (a.albumPlaying(s) || !c.replayAt.IsZero()) != c.pl.vp.Playing():
-		if a.albumPlaying(s) || !c.replayAt.IsZero() {
+		switch wantPlay := a.albumPlaying(s) || !c.replayAt.IsZero(); {
+		case wantPlay && !playing:
 			c.pl.play(s.v.Album.MusicURL == "")
-		} else {
+		case !wantPlay && playing:
 			c.pl.pause()
 		}
 	}
@@ -538,6 +509,9 @@ func (a *app) albumPicture(c *ui.Context, s *slot, surface *nativeSurface, radiu
 	a.refreshPhotos(s)
 	clip := a.clipPlayer(s)
 	if clip != nil {
+		if clip.Playing() {
+			c.After(50 * time.Millisecond)
+		}
 		surface.video(c, clip, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
 		if videoPictureReady(clip) {
 			return

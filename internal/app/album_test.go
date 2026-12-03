@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -539,17 +540,25 @@ func TestAlbumKeysSayWhy(t *testing.T) {
 
 // redFrames is what a 实况 clip shows in these tests: red. Its player
 // closes it, a moment after the player is closed.
-type redFrames struct{ closed atomic.Bool }
+type redFrames struct {
+	closed        atomic.Bool
+	frame         int
+	frameDuration time.Duration
+}
 
-func (*redFrames) Next() (ui.VideoFrame, error) {
+func (f *redFrames) Next() (ui.VideoFrame, error) {
+	if f.frame == 4 {
+		return ui.VideoFrame{}, io.EOF
+	}
+	f.frame++
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	for i := 0; i < len(img.Pix); i += 4 {
 		img.Pix[i], img.Pix[i+3] = 255, 255
 	}
-	return ui.VideoFrame{Image: img}, nil
+	return ui.VideoFrame{Image: img, Duration: f.frameDuration}, nil
 }
-func (*redFrames) Rewind() error  { return nil }
-func (f *redFrames) Close() error { f.closed.Store(true); return nil }
+func (f *redFrames) Rewind() error { f.frame = 0; return nil }
+func (f *redFrames) Close() error  { f.closed.Store(true); return nil }
 
 // fakeClip is a 实况 clip opened: its player, which shows red, and whether
 // it was let go.
@@ -569,6 +578,7 @@ type clipOpener struct {
 	opened []*fakeClip
 	tries  []string
 	fail   map[string]bool
+	length map[string]time.Duration
 	gate   chan struct{}
 	deaf   bool
 }
@@ -591,7 +601,11 @@ func (o *clipOpener) open(ctx context.Context, url string, _ media.StreamOptions
 	if o.fail[url] {
 		return players{}, fmt.Errorf("media: %s: 403", url)
 	}
-	dec := &redFrames{}
+	length := o.length[url]
+	if length == 0 {
+		length = 2 * time.Second
+	}
+	dec := &redFrames{frameDuration: length / 4}
 	vp, err := ui.NewVideoPlayer(dec)
 	if err != nil {
 		return players{}, err
@@ -648,8 +662,8 @@ func showsClip(tt *ui.Tester, x, y int) bool {
 // before the next. A still picture opens no clip, and leaving the 实况 one
 // lets its clip go.
 func TestLivePhotoPlaysClip(t *testing.T) {
-	o := &clipOpener{}
 	v := liveAlbum("p", 4, "https://x.test/m.mp3", map[int]time.Duration{1: 5 * time.Second, 2: 30 * time.Second})
+	o := &clipOpener{length: map[string]time.Duration{v.Album.Photos[1].LiveVideoURL: 5 * time.Second, v.Album.Photos[2].LiveVideoURL: 30 * time.Second}}
 	a, tt, fm := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, v)
 	s := a.cur().list[0]
 	run(a, tt, 200*time.Millisecond)
@@ -669,7 +683,7 @@ func TestLivePhotoPlaysClip(t *testing.T) {
 	if s.clock.idx != 1 {
 		t.Fatalf("cut off at %v: picture %d", albumDwell, s.clock.idx)
 	}
-	run(a, tt, 5*time.Second-albumDwell)
+	run(a, tt, 5*time.Second-albumDwell+200*time.Millisecond)
 	waitFor(t, a, tt, func() bool { _, open := o.clips(); return len(open) == 1 })
 	all, open = o.clips()
 	if s.clock.idx != 2 || len(all) != 2 || !all[0].shut() || open[0] != all[1] {
@@ -694,7 +708,7 @@ func TestLivePhotoClipPlaysOnce(t *testing.T) {
 	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 2, "https://x.test/m.mp3", map[int]time.Duration{0: 2 * time.Second}))
 	s := a.cur().list[0]
 	waitFor(t, a, tt, func() bool { return showsClip(tt, 400, 300) })
-	run(a, tt, 2*time.Second-clipEndMargin-200*time.Millisecond)
+	run(a, tt, 1800*time.Millisecond)
 	if !showsClip(tt, 400, 300) {
 		t.Fatal("the clip gave way before playing through")
 	}
@@ -710,15 +724,16 @@ func TestLivePhotoClipPlaysOnce(t *testing.T) {
 // that took 2 s to open showed for 1.5 s (#69). One that never opens gives
 // way at maxLiveDwell.
 func TestLivePhotoWaitsForSlowClip(t *testing.T) {
-	o := &clipOpener{gate: make(chan struct{})}
-	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 3, "", map[int]time.Duration{0: 3 * time.Second, 1: 3 * time.Second}))
+	v := liveAlbum("p", 3, "", map[int]time.Duration{0: 3 * time.Second, 1: 3 * time.Second})
+	o := &clipOpener{gate: make(chan struct{}), length: map[string]time.Duration{v.Album.Photos[0].LiveVideoURL: 3 * time.Second}}
+	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, v)
 	s := a.cur().list[0]
 	run(a, tt, 2*time.Second) // opening
 	close(o.gate)
 	waitFor(t, a, tt, func() bool { return showsClip(tt, 400, 300) })
-	run(a, tt, 3*time.Second-clipEndMargin-200*time.Millisecond)
+	run(a, tt, 2700*time.Millisecond)
 	if s.clock.idx != 0 || !showsClip(tt, 400, 300) {
-		t.Fatalf("cut off %v into the clip: picture %d", 3*time.Second-clipEndMargin-200*time.Millisecond, s.clock.idx)
+		t.Fatalf("cut off 2.7 s into the clip: picture %d", s.clock.idx)
 	}
 	o.gate, o.deaf = make(chan struct{}), true // picture 2's clip never opens
 	defer close(o.gate)
@@ -745,7 +760,7 @@ func TestLivePhotoReplay(t *testing.T) {
 	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 2, "", map[int]time.Duration{0: 2 * time.Second}))
 	s := a.cur().list[0]
 	waitFor(t, a, tt, func() bool { return showsClip(tt, 400, 300) })
-	run(a, tt, 2*time.Second)
+	run(a, tt, 2100*time.Millisecond)
 	if showsClip(tt, 400, 300) || !tt.HasText("实况 · 再播一遍") {
 		t.Fatalf("played through: clip shown %v, texts %q", showsClip(tt, 400, 300), tt.Texts())
 	}
@@ -759,7 +774,7 @@ func TestLivePhotoReplay(t *testing.T) {
 	if len(all) != 2 || len(open) != 1 || open[0] != all[1] || !open[0].Playing() || s.clock.running() {
 		t.Fatalf("replay paused: %d clips, %d open, slideshow running %v", len(all), len(open), s.clock.running())
 	}
-	run(a, tt, 2*time.Second)
+	run(a, tt, 2100*time.Millisecond)
 	if showsClip(tt, 400, 300) || open[0].Playing() || s.clock.idx != 0 || s.clock.running() {
 		t.Fatalf("after the replay: clip shown %v, picture %d, slideshow running %v", showsClip(tt, 400, 300), s.clock.idx, s.clock.running())
 	}

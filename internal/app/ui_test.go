@@ -1,15 +1,93 @@
 package app
 
 import (
+	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
+	"image/png"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/dy"
 )
+
+func TestChatShareCoverFallsBackToWork(t *testing.T) {
+	const expired, cover = "https://p.test/expired.jpg", "https://p.test/work.png"
+	ink := color.RGBA{G: 255, B: 255, A: 255}
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	draw.Draw(img, img.Bounds(), image.NewUniform(ink), image.Point{}, draw.Src)
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, img); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"work", "comment"} {
+		t.Run(kind, func(t *testing.T) {
+			client, asked := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/aweme/v1/web/aweme/detail/" {
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprintf(w, `{"status_code":0,"aweme_detail":{"aweme_id":"123","video":{"play_addr":{"url_list":["https://p.test/aweme/v1/play/?id=123"]},"cover":{"url_list":[%q]}}}}`, cover)
+			})
+			share := dy.Share{ID: "123", Cover: expired}
+			if kind == "comment" {
+				share.Comment = "shared comment"
+			}
+			d := &dms{open: -1, chats: []dy.Chat{{ID: "chat", Peer: dy.User{Name: "cover-peer"}, Msgs: []dy.Message{{Share: share, Text: "cover-card"}}}}}
+			a := withRoots(&app{pages: []*page{stub("推荐", 1)}, c: client, dms: d, posted: make(chan func(), 8)})
+			requests := make(chan string, 8)
+			a.img = newImages(func(url string) ([]byte, error) {
+				requests <- url
+				if url == cover {
+					return encoded.Bytes(), nil
+				}
+				return nil, fmt.Errorf("cover request failed: %s", url)
+			}, a.post)
+			tt := newTester(a)
+			if err := tt.Click("cover-peer"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			drain(t, a, func() bool { return a.img.failedAt(expired) && d.works[share.ID].Cover == cover })
+			tt.Frame()
+			timeout := time.NewTimer(time.Second)
+			defer timeout.Stop()
+			for a.img.m[cover] != nil && a.img.m[cover].loading {
+				select {
+				case fn := <-a.posted:
+					fn()
+				case <-timeout.C:
+					t.Fatal("detail cover load timed out")
+				}
+			}
+			tt.Frame()
+			tt.Advance(500 * time.Millisecond)
+			rendered := tt.Image()
+			pixels := 0
+			for y := 0; y < rendered.Bounds().Dy(); y++ {
+				for x := 0; x < rendered.Bounds().Dx(); x++ {
+					if rendered.RGBAAt(x, y) == ink {
+						pixels++
+					}
+				}
+			}
+			covers := map[string]int{}
+			for len(requests) > 0 {
+				covers[<-requests]++
+			}
+			details := len(asked())
+			t.Logf("detail_requests=%d expired_cover_requests=%d fallback_cover_requests=%d cover_pixels=%d", details, covers[expired], covers[cover], pixels)
+			if details != 1 || covers[expired] != 1 || covers[cover] != 1 || pixels == 0 {
+				t.Fatal("share card did not render the detail cover after the share cover failed")
+			}
+		})
+	}
+}
 
 func TestCommentEmojiDrawsInRuneOrderAfterLoading(t *testing.T) {
 	red, green := color.RGBA{R: 255, A: 255}, color.RGBA{G: 255, A: 255}

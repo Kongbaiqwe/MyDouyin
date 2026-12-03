@@ -2974,7 +2974,7 @@ func (a *app) build(ctx context.Context, v dy.Video, quality string, resume time
 			return players{}, err
 		}
 	}
-	return vodPlayers(ctx, stream, native, resume)
+	return vodPlayers(ctx, stream, native, true, resume)
 }
 
 // openVOD opens an on-demand video's stream: for AVPlayerLayer where native,
@@ -2986,9 +2986,9 @@ func openVOD(ctx context.Context, url string, opts media.StreamOptions, native b
 	return media.OpenVideoWithOptions(ctx, url, opts)
 }
 
-// vodPlayers is what plays stream, an on-demand video, looping: paused at
+// vodPlayers is what plays stream, an on-demand video: paused at
 // resume, or nothing once ctx is done, the stream closed.
-func vodPlayers(ctx context.Context, stream *media.Live, native bool, resume time.Duration) (players, error) {
+func vodPlayers(ctx context.Context, stream *media.Live, native, loop bool, resume time.Duration) (players, error) {
 	pl := players{live: stream}
 	stop := context.AfterFunc(ctx, func() { stream.Close() })
 	if resume > 0 {
@@ -2998,7 +2998,7 @@ func vodPlayers(ctx context.Context, stream *media.Live, native bool, resume tim
 	if native {
 		newPlayer = newNativePlayer
 	}
-	vp, err := newPlayer(stream, true)
+	vp, err := newPlayer(stream, loop)
 	stop() // a close it did not stop has begun: ctx is done
 	if err == nil {
 		pl.vp = vp

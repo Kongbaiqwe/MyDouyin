@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -172,6 +173,7 @@ type Chat struct {
 // "对方回复或关注你之前，只能发送一条文字消息". Text is what the inbox's list
 // shows of it, a share's too.
 type Message struct {
+	ID        uint64
 	Mine, Tip bool
 	Text      string
 	Share     Share // what it shares, its ID "" for none
@@ -243,6 +245,15 @@ func (c *Client) Chats() ([]Chat, error) {
 		cursor = next
 	}
 	for i := range chats {
+		seen := make(map[uint64]bool, len(chats[i].Msgs))
+		chats[i].Msgs = slices.DeleteFunc(chats[i].Msgs, func(m Message) bool {
+			if m.ID == 0 {
+				return false
+			}
+			duplicate := seen[m.ID]
+			seen[m.ID] = true
+			return duplicate
+		})
 		sort.SliceStable(chats[i].Msgs, func(a, b int) bool { return chats[i].Msgs[a].Time.Before(chats[i].Msgs[b].Time) })
 	}
 	sort.SliceStable(chats, func(a, b int) bool { return last(chats[a]).After(last(chats[b])) })
@@ -258,7 +269,7 @@ func last(ch Chat) time.Time {
 
 // chat decodes a conversation of the inbox: its info (1), whose
 // participants (6.1) hold uids (1) and sec_uids (5), and its messages (2):
-// the sender's uid (7), the content (8), the time in ms (10) and the type
+// the server message ID (3), sender's uid (7), content (8), time in ms (10) and type
 // (6): 1 Douyin's tips, 7 text, 8 a shared video, 77 a shared 图文 post,
 // 105 a shared comment with its video, others shares and cards.
 func chat(b []byte, mySecUID string) (Chat, error) {
@@ -322,6 +333,8 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		var content []byte
 		for _, x := range ms {
 			switch x.n {
+			case 3:
+				m.ID = x.v
 			case 6:
 				kind = x.v
 			case 7:

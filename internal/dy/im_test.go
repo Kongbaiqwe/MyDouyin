@@ -25,24 +25,27 @@ func TestChatsPagination(t *testing.T) {
 				t.Fatal(err)
 			}
 			var cursor pb
-			var message string
-			var at uint64
+			msg := func(id, at uint64, text string) pb {
+				return pb(nil).uint(3, id).uint(6, 7).uint(7, 1).str(8, text).uint(10, at)
+			}
+			boundary := msg(22, 2000, `{"text":"新"}`)
+			person := pb(nil).uint(1, 1).str(5, "me")
+			info := pb(nil).str(1, "self").bytes(6, pb(nil).bytes(1, person))
+			conv := pb(nil).bytes(1, info)
 			switch calls {
 			case 0:
-				message, at = `{"text":"新"}`, 2000
+				conv = conv.bytes(2, boundary).bytes(2, msg(23, 2000, `{"text":"新"}`))
 			case 1:
 				cursor = pb(nil).uint(1, 42)
-				message, at = `{"text":"旧"}`, 1000
+				unidentified := msg(0, 1500, `{"text":"无 ID"}`)
+				conv = conv.bytes(2, msg(21, 1000, `{"text":"旧"}`)).bytes(2, unidentified).bytes(2, unidentified).bytes(2, boundary)
 			default:
 				t.Fatal("unexpected extra page")
 			}
 			if !bytes.Contains(raw, pb(nil).bytes(8, pb(nil).bytes(cmd, cursor))) {
 				t.Fatalf("page %d used the wrong request body", calls+1)
 			}
-			person := pb(nil).uint(1, 1).str(5, "me")
-			info := pb(nil).str(1, "self").bytes(6, pb(nil).bytes(1, person))
-			msg := pb(nil).uint(6, 7).uint(7, 1).str(8, message).uint(10, at)
-			page := pb(nil).bytes(1, pb(nil).bytes(1, info).bytes(2, msg))
+			page := pb(nil).bytes(1, conv)
 			if calls == 0 {
 				page = page.uint(2, 1).uint(3, 42)
 			}
@@ -61,8 +64,15 @@ func TestChatsPagination(t *testing.T) {
 	if chat.Peer.Name != "自己" || chat.Peer.Avatar != "https://p/me.jpg" {
 		t.Fatalf("self profile: %+v", chat.Peer)
 	}
-	if len(chat.Msgs) != 2 || chat.Msgs[0].Text != "旧" || chat.Msgs[1].Text != "新" {
-		t.Fatalf("merged messages: %+v", chat.Msgs)
+	want := []string{"旧", "无 ID", "无 ID", "新", "新"}
+	t.Logf("pages=%d merged_messages=%d", calls, len(chat.Msgs))
+	if len(chat.Msgs) != len(want) {
+		t.Fatalf("merged messages: %+v, want %v", chat.Msgs, want)
+	}
+	for i, text := range want {
+		if chat.Msgs[i].Text != text {
+			t.Fatalf("message %d: %q, want %q", i, chat.Msgs[i].Text, text)
+		}
 	}
 }
 

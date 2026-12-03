@@ -80,6 +80,12 @@ func (p *streamPlayer) Play() {
 }
 func (p *streamPlayer) Pause()        { p.paused = true }
 func (p *streamPlayer) Playing() bool { return !p.paused && !p.closed && p.Err() == nil }
+func (p *streamPlayer) Ended() bool {
+	if p.engine != nil {
+		return p.engine.Ended()
+	}
+	return errors.Is(p.err, io.EOF)
+}
 func (p *streamPlayer) Err() error {
 	if p.err != nil {
 		return p.err
