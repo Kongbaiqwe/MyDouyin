@@ -35,6 +35,14 @@ func (a *app) hgResumeRecommendation() {
 	if hp == nil || h.top() != hp.feed.page || h.player != nil {
 		return
 	}
+	if h.feedScopeDirty {
+		f := hp.feed
+		hgResetFeed(f, hgFeedScopeChannel(a.hgFeedScope))
+		h.player, h.parkedFeed = &hgPlayer{feed: f, quality: hp.quality, drawerInit: true}, nil
+		h.feedScopeDirty = false
+		a.hgFetchFeedPage()
+		return
+	}
 	f := *hp.feed // new identity; callbacks for the canceled generation stay stale
 	f.generation++
 	f.ctx, f.cancel = context.WithCancel(context.Background())

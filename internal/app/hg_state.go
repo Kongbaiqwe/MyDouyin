@@ -202,10 +202,6 @@ type hgApp struct {
 	discPages   map[string]*hgSeriesList
 
 	// 刷剧 (hg_shuffle.go)
-	feed     []hg.Series
-	feedIdx  int
-	feedSeen map[string]bool
-	feedNav  time.Time  // the last move to another drama
 	feedFrom hgRootKind // where Back from 刷剧 goes
 
 	// Rank
@@ -274,10 +270,11 @@ type hgApp struct {
 	detailCache map[string]*hgDetailCacheEntry
 
 	// Active episode player controller (PR-5).
-	player     *hgPlayer
-	parkedFeed *hgPlayer
-	forYouOpen bool
-	uiPrefs    *hg.FeedPreferences
+	player         *hgPlayer
+	parkedFeed     *hgPlayer
+	feedScopeDirty bool
+	forYouOpen     bool
+	uiPrefs        *hg.FeedPreferences
 
 	// Signed-in Hongguo account and its cloud data (hg_sync.go).
 	auth hgAuth
@@ -289,7 +286,6 @@ func newHGApp(cfg hg.Config) *hgApp {
 		root:           hgRootDiscover,
 		discChannel:    hgDiscoverChannels[0],
 		discPages:      map[string]*hgSeriesList{},
-		feedSeen:       map[string]bool{},
 		rankSeen:       map[string]bool{},
 		filterSelected: map[string]string{},
 		filterResult:   newHGSeriesList(),
@@ -460,13 +456,11 @@ func (a *app) hgSelectRootWithLoad(r hgRootKind, load bool) {
 	if h.player != nil {
 		a.hgStopPlayer()
 	}
-	h.parkedFeed, h.forYouOpen = nil, false
+	h.parkedFeed, h.forYouOpen, h.feedScopeDirty = nil, false, false
 	h.sugSeq++
 	h.findFocus = false
 	if r == hgRootFeed {
-		if h.root == hgRootFeed {
-			h.feedIdx = len(h.feed) // 刷剧 again: another drama
-		} else {
+		if h.root != hgRootFeed {
 			h.feedFrom = h.root
 		}
 	}

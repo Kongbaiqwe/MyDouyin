@@ -38,18 +38,110 @@ func hgFeedWait(t *testing.T, a *app, done func() bool) {
 	}
 }
 
-func TestHGFeedScopeOverridesChannelAndPersists(t *testing.T) {
+func TestHGFeedScopeDefaultsButExplicitChannelWins(t *testing.T) {
 	a := newHGFeedTest(t, &playerStubHGService{})
 	a.hgFeedScope = "漫剧"
 	a.hgStartFeed("真人剧", false)
+	if feed := a.hgActiveFeed(); feed == nil || feed.channel != "真人剧" {
+		t.Fatalf("explicit channel was replaced by scope: %+v", feed)
+	}
+	a.hgStartFeed("", false)
 	if feed := a.hgActiveFeed(); feed == nil || feed.channel != "漫剧" {
-		t.Fatalf("feed scope not applied: %+v", feed)
+		t.Fatalf("empty channel did not use scope: %+v", feed)
 	}
 	a.saveSettings()
 	loaded := &app{}
 	loaded.loadSettings(a.settingsFile)
 	if loaded.hgFeedScope != "漫剧" {
 		t.Fatalf("restored scope = %q", loaded.hgFeedScope)
+	}
+}
+
+func TestHGFeedAllScopeRebuildsIgnoringOldChannelSnapshot(t *testing.T) {
+	svc := &playerStubHGService{
+		stubHGService: stubHGService{
+			discoverFn: func(_ context.Context, channel, _ string) (hg.Page[hg.Series], error) {
+				if channel != "推荐" {
+					return hg.Page[hg.Series]{}, nil
+				}
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: "all-new", Title: "全部新剧"}}}, nil
+			},
+			episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+				return []hg.Episode{{ID: id + "-1", Index: 1}}, nil
+			},
+		},
+		resolveFn: hgFeedTestPlayback,
+	}
+	a := newHGFeedTest(t, svc)
+	a.cacheDir = testutil.PersistentTempDir(t)
+	old := hg.Series{ID: "manju-old", Title: "旧漫剧"}
+	writeJSONAtomic(filepath.Join(a.cacheDir, "hg-feed-position.json"), hgFeedSnapshot{
+		SavedAt: time.Now(), Channel: "漫剧", Items: []hg.Series{old}, Current: old, Index: 0, Shown: 0,
+		Seen: map[string]bool{old.ID: true}, Cursors: map[string]bool{"": true}, Reasons: map[string]string{},
+	})
+
+	a.hgFeedScope = "漫剧"
+	a.hgStartFeed("", false)
+	oldFeed := a.hgActiveFeed()
+	if oldFeed == nil || oldFeed.channel != "漫剧" || a.hg.player.series.ID != old.ID {
+		t.Fatal("the 漫剧 snapshot did not restore before switching to 全部")
+	}
+	a.hgSetFeedScope("")
+	hgFeedWait(t, a, func() bool {
+		active := a.hgActiveFeed()
+		return active != nil && active != oldFeed && active.channel == "推荐" &&
+			a.hg.player != nil && a.hg.player.series.ID == "all-new"
+	})
+	active := a.hgActiveFeed()
+	if oldFeed.ctx.Err() != context.Canceled || active == oldFeed || slices.Contains(hgFeedIDs(active.items), "manju-old") {
+		t.Fatal("switching to 全部 kept the old channel snapshot and queue")
+	}
+}
+
+func TestHGFeedScopeChangeWhileDetailRebuildsOnReturn(t *testing.T) {
+	svc := &playerStubHGService{
+		stubHGService: stubHGService{
+			discoverFn: func(_ context.Context, channel, _ string) (hg.Page[hg.Series], error) {
+				switch channel {
+				case "漫剧":
+					return hg.Page[hg.Series]{Items: []hg.Series{{ID: "manju-1"}, {ID: "manju-2"}}}, nil
+				case "推荐":
+					return hg.Page[hg.Series]{Items: []hg.Series{{ID: "all-new"}}}, nil
+				default:
+					return hg.Page[hg.Series]{}, nil
+				}
+			},
+			episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+				return []hg.Episode{{ID: id + "-1", Index: 1}}, nil
+			},
+		},
+		resolveFn: hgFeedTestPlayback,
+	}
+	a, _, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	a.hgFeedScope = "漫剧"
+	a.hgStartFeed("漫剧", true)
+	hgFeedWait(t, a, func() bool {
+		return a.hg.player != nil && a.hg.player.series.ID == "manju-1" && a.hg.player.pl.vp != nil
+	})
+	oldFeed := a.hgActiveFeed()
+	oldCtx := oldFeed.ctx
+	a.hgOpenDetail(hg.Series{ID: "detail"})
+	if a.hg.parkedFeed == nil || a.hgActiveFeed() != nil {
+		t.Fatal("detail did not park the recommendation feed")
+	}
+
+	a.hgSetFeedScope("")
+	if !a.hg.feedScopeDirty {
+		t.Fatal("scope change behind the detail page was not recorded")
+	}
+	a.hgPop()
+	a.hgResumeRecommendation()
+	hgFeedWait(t, a, func() bool {
+		return a.hgActiveFeed() == oldFeed && oldFeed.channel == "推荐" &&
+			a.hg.player != nil && a.hg.player.series.ID == "all-new"
+	})
+	if oldCtx.Err() != context.Canceled || slices.Contains(hgFeedIDs(oldFeed.items), "manju-1") {
+		t.Fatal("returning from detail restored the old channel and queue")
 	}
 }
 

@@ -517,7 +517,7 @@ func TestRelationsDialog(t *testing.T) {
 	a.tt, a.mode, a.ttFeed = c, modeTikTok, feed
 	a.mine = map[string]*page{"作品": {title: "作品", grid: true, done: true}, "喜欢": {title: "喜欢"}, "收藏": {title: "收藏"}}
 	var opened string
-	a.openAuthorFn = func(_ *page, name, id string) { opened = name + "|" + id }
+	a.openAuthorFn = func(_ *page, name, id, _ string) { opened = name + "|" + id }
 	var sent []string
 	a.setFollowed = func(uid, sec string, on bool) (int, error) {
 		sent = append(sent, fmt.Sprintf("%s:%v", sec, on))

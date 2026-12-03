@@ -50,6 +50,22 @@ func TestPlayerKeys(t *testing.T) {
 	}
 }
 
+func TestAuthorShortcutCarriesTikTokHandle(t *testing.T) {
+	var gotName, gotID, gotHandle string
+	a := withRoots(&app{
+		pages: []*page{stub("推荐", 1)},
+		openAuthorFn: func(_ *page, name, id, handle string) {
+			gotName, gotID, gotHandle = name, id, handle
+		},
+	})
+	s := &slot{v: dy.Video{Author: "Carol", AuthorID: "MS4w_carol", AuthorHandle: "carol_tt"}}
+	keyActions[actAuthor].run(a, s)
+	if gotName != s.v.Author || gotID != s.v.AuthorID || gotHandle != s.v.AuthorHandle {
+		t.Fatalf("F opened author %q/%q/%q, want %q/%q/%q",
+			gotName, gotID, gotHandle, s.v.Author, s.v.AuthorID, s.v.AuthorHandle)
+	}
+}
+
 // newPlayingShortVideo is 推荐 playing a short video at 1.5x.
 func newPlayingShortVideo(t *testing.T) (*app, *ui.Tester, *slot) {
 	t.Helper()

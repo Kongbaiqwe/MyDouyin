@@ -13,11 +13,8 @@ import (
 func TestHGFeedSwipesDramas(t *testing.T) {
 	svc := &stubHGService{
 		discoverFn: func(_ context.Context, channel, _ string) (hg.Page[hg.Series], error) {
-			if channel != "推荐" {
-				return hg.Page[hg.Series]{}, nil
-			}
 			return hg.Page[hg.Series]{Items: []hg.Series{
-				{ID: "s1", Title: "逆袭龙王"}, {ID: "s2", Title: "太奶奶驾到"}, {ID: "s3", Title: "闪婚总裁"},
+				{ID: channel + "-1", Title: channel + "一"}, {ID: channel + "-2", Title: channel + "二"},
 			}}, nil
 		},
 		episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
@@ -26,6 +23,7 @@ func TestHGFeedSwipesDramas(t *testing.T) {
 	}
 	a, tt := newHGTestApp(t, svc)
 	a.switchMode(modeHongguo)
+	a.hgFeedScope = "漫剧"
 	a.hgSelectRoot(hgRootRank)
 	tt.Frame()
 	if err := tt.Click("刷剧"); err != nil {
@@ -33,33 +31,39 @@ func TestHGFeedSwipesDramas(t *testing.T) {
 	}
 	tt.Frame()
 	playing := func() string {
-		if hp := a.hg.player; hp != nil && hp.shuffle && hp.feed == nil && a.hgPlaying() && len(hp.episodes) > 0 {
+		if hp := a.hg.player; hp != nil && hp.feed != nil && hp.feed.channel == "漫剧" && a.hgPlaying() && len(hp.episodes) > 0 {
 			return hp.series.ID
 		}
 		return ""
 	}
 	waitUntil(t, a, tt, "a drama playing in 刷剧", func() bool { return playing() != "" })
 	first := playing()
-	if !tt.HasText("滚动或 ↑↓ 换一部") {
+	if !tt.HasText("滚轮 / ↑ ↓ 切剧") {
 		t.Fatalf("刷剧 does not say how to move on: %q", tt.Texts())
+	}
+	if hp := a.hg.player; hp.drawerOpen || !hp.drawerInit {
+		t.Fatalf("wide 刷剧 player started with drawer open=%v initialized=%v", hp.drawerOpen, hp.drawerInit)
 	}
 	a.hgStepEpisode(1)
 	if playing() != first || a.hg.player.epIdx != 1 {
 		t.Fatal("next episode should stay in the current drama")
 	}
 
-	tt.Key(0, ui.KeyDown)
-	tt.Frame()
+	a.theater = true
+	a.hg.player.drawerOpen = false
+	a.hgActiveFeed().lastNav = time.Time{}
+	a.hgNavigatePlayer(1)
 	waitUntil(t, a, tt, "another drama after ↓", func() bool { return playing() != "" && playing() != first })
-	if a.hg.player.epIdx != 0 {
-		t.Fatalf("↓ started at episode index %d; want 0", a.hg.player.epIdx)
+	if !a.theater || a.hg.player.epIdx != 0 || a.hg.player.drawerOpen || !a.hg.player.drawerInit {
+		t.Fatalf("changing drama lost full screen or reopened the drawer: theater=%v index=%d drawer=%v/%v",
+			a.theater, a.hg.player.epIdx, a.hg.player.drawerOpen, a.hg.player.drawerInit)
 	}
 
-	a.hg.feedNav = a.hg.feedNav.Add(-time.Second)
-	tt.Key(0, ui.KeyUp)
-	tt.Frame()
+	a.hgActiveFeed().lastNav = time.Time{}
+	a.hgNavigatePlayer(-1)
 	waitUntil(t, a, tt, "the drama before after ↑", func() bool { return playing() == first })
 
+	a.theater = false
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if a.hg.root != hgRootRank || a.hg.top() != nil || a.hg.player != nil {

@@ -472,7 +472,7 @@ func TestTikTokFollowPageShowsAccountsFollowed(t *testing.T) {
 	a.mode, a.ttFollow = modeTikTok, f
 	a.follows = []dy.User{{ID: "dy-sec", Name: "抖音的关注"}}
 	a.ttFollows = []dy.User{{ID: "MS4w_bob", Name: "Bob", Handle: "bob"}, {ID: "MS4w_carol", Name: "Carol", Handle: "carol"}}
-	a.openAuthorFn = func(_ *page, name, id string) { opened = name + "|" + id }
+	a.openAuthorFn = func(_ *page, name, id, _ string) { opened = name + "|" + id }
 	tt := newTester(a)
 	if dir := os.Getenv("DY_TT_FOLLOW_SHOT"); dir != "" {
 		shoot(t, tt, filepath.Join(dir, "tt-follows.png"))

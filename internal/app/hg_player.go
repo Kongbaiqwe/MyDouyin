@@ -103,7 +103,6 @@ type hgPlayer struct {
 	feed            *hgFeedState
 	viewing         bool
 	skipUnavailable bool
-	shuffle         bool
 	feedWatch       time.Duration
 	feedResultGen   int
 	feedPendingGen  int
@@ -2008,7 +2007,7 @@ func (a *app) hgStageCounter(c *ui.Context, hp *hgPlayer, showHUD bool, right fl
 			ui.Text(c, fmt.Sprintf("%d / %d%s", index, total, more)).FontSize(12).TextColor(vid.text).PassThrough()
 		}
 		if !hp.viewing {
-			ui.Text(c, onOff(hp.shuffle, "滚动或 ↑↓ 换一部", "滚轮 / ↑↓ 切换")).FontSize(11).TextColor(vid.muted).PassThrough()
+			ui.Text(c, "滚轮 / ↑↓ 切换").FontSize(11).TextColor(vid.muted).PassThrough()
 		}
 		if f := hp.feed; showHUD && f != nil {
 			switch {

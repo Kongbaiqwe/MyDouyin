@@ -42,7 +42,7 @@ func TestFollowFromVideoRailAndProfileHeaderSyncsState(t *testing.T) {
 			}
 			return 0, nil
 		},
-		openAuthorFn: func(_ *page, name, id string) {
+		openAuthorFn: func(_ *page, name, id, handle string) {
 			u := dy.User{ID: id, UID: "uid-author", Name: name, Followers: 100}
 			a.open(&page{title: "@" + name, authorID: id, user: &u, grid: true, done: true})
 		},

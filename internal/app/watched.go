@@ -24,6 +24,11 @@ const (
 	watchWait    = time.Minute     // or once the first has waited this long
 )
 
+type historyWait struct {
+	page *page
+	gen  int
+}
+
 // markWatched queues v to tell Douyin it was watched, while logged in, and
 // puts it on the cross-mode timeline either way.
 func (a *app) markWatched(v dy.Video) {
@@ -53,9 +58,39 @@ func (a *app) markWatched(v dy.Video) {
 func (a *app) freshHistory() {
 	h := a.mine["观看历史"]
 	a.empty(h)
-	if len(a.watched) > 0 || a.telling != nil {
-		h.fetching, a.historyWait = true, h.gen
+	if a.waitForWatched(h) {
 		a.sendWatchedNow()
+	}
+}
+
+func (a *app) waitForWatched(p *page) bool {
+	if p == nil || (len(a.watched) == 0 && a.telling == nil) {
+		return false
+	}
+	p.fetching = true
+	a.historyWaits = append(a.historyWaits, historyWait{page: p, gen: p.gen})
+	return true
+}
+
+func (a *app) finishHistoryWaits() {
+	waits := a.historyWaits
+	a.historyWaits = nil
+	var current *page
+	if len(a.pages) > 0 {
+		current = a.cur()
+	}
+	fill := false
+	for _, wait := range waits {
+		if wait.page == nil || wait.page.gen != wait.gen {
+			continue
+		}
+		wait.page.fetching = false
+		if wait.page == current || (current != nil && a.isHome(current) && a.orbit.source == orbitHistory) {
+			fill = true
+		}
+	}
+	if fill {
+		a.fill()
 	}
 }
 
@@ -194,17 +229,14 @@ func (a *app) sendWatchedNow() {
 		}
 		a.post(func() {
 			a.telling = nil
-			switch {
-			case a.historyWait != 0 && len(a.watched) > 0: // 观看历史 waits for these too
-				a.sendWatchedNow()
-			case a.historyWait != 0:
-				if h := a.mine["观看历史"]; h != nil && h.gen == a.historyWait {
-					h.fetching = false
-					if c := a.cur(); c == h || a.isHome(c) && a.orbit.source == orbitHistory {
-						a.fill()
-					}
+			if len(a.historyWaits) > 0 {
+				if len(a.watched) > 0 {
+					a.sendWatchedNow()
+					return
 				}
-				a.historyWait = 0
+				a.finishHistoryWaits()
+			}
+			switch {
 			case a.watchFlush || len(a.watched) >= watchBatch:
 				a.sendWatchedNow()
 			case len(a.watched) > 0 && a.watchTimer == nil:

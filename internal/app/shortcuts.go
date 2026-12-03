@@ -109,7 +109,7 @@ var keyActions = [actCount]keyAction{
 			a.collect(s)
 		}
 	}},
-	actAuthor: {"author", scopeDouyin, "进入作者主页", key1(ui.KeyF), func(a *app, s *slot) { a.openAuthor(a.cur(), s.v.Author, s.v.AuthorID) }},
+	actAuthor: {"author", scopeDouyin, "进入作者主页", key1(ui.KeyF), func(a *app, s *slot) { a.openAuthorHandle(a.cur(), s.v.Author, s.v.AuthorID, s.v.AuthorHandle) }},
 	actFollow: {"follow", scopeDouyin, "关注/取消关注", key1(ui.KeyG), func(a *app, s *slot) {
 		a.toggleFollow(s.v.AuthorID, s.v.AuthorUID, s.v.Author, s.v.AuthorFollow)
 	}},

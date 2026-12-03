@@ -62,7 +62,7 @@ func TestCommentAuthorAvatarAndNameOpenProfile(t *testing.T) {
 	var a *app
 	a = withRoots(&app{
 		pages: []*page{stub("推荐", 1)},
-		openAuthorFn: func(_ *page, name, id string) {
+		openAuthorFn: func(_ *page, name, id, handle string) {
 			a.open(&page{title: "@" + name, authorID: id, grid: true, done: true})
 		},
 	})
@@ -128,7 +128,7 @@ func TestCommentAuthorAvatarAndNameOpenProfile(t *testing.T) {
 func TestDouyinLinksOpenInApp(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	var authors []string
-	a.openAuthorFn = func(_ *page, _ string, id string) { authors = append(authors, id) }
+	a.openAuthorFn = func(_ *page, _ string, id, _ string) { authors = append(authors, id) }
 	if !a.openDouyinLink("https://www.douyin.com/user/MS4wLjABAAAAx-y_z.1?from_tab_name=main") || len(authors) != 1 || authors[0] != "MS4wLjABAAAAx-y_z.1" {
 		t.Fatalf("user link opened %v", authors)
 	}

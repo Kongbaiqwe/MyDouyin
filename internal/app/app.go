@@ -437,7 +437,7 @@ type app struct {
 	uploadCommentImage func(data []byte, fileName, userID string, measured dy.CommentImage) (dy.CommentImage, error)
 	// replies pages through a comment's replies; a test puts its own.
 	replies       func(videoID, commentID string) dy.Pager[dy.Comment]
-	openAuthorFn  func(p *page, name, id string) // test override for openAuthor
+	openAuthorFn  func(p *page, name, id, handle string) // test override for openAuthor
 	fetchLiveRoom func(ctx context.Context, webRID string) (dy.Video, error)
 	openLive      func(ctx context.Context, url string, native bool) (players, error)
 	// keepAwake keeps the computer, and with display the display, from
@@ -452,13 +452,13 @@ type app struct {
 	moreOpen bool // the rail's 更多 menu
 
 	// sendWatched tells Douyin a video was watched; a test puts its own (watched.go).
-	sendWatched func(id, authorUID string, awemeType int) error
-	watched     []dy.Video // watched, not yet told
-	telling     []dy.Video // the batch being told, nil when none
-	watchFlush  bool
-	watchTimer  *time.Timer
-	historyWait int // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
-	historyFind string
+	sendWatched  func(id, authorUID string, awemeType int) error
+	watched      []dy.Video // watched, not yet told
+	telling      []dy.Video // the batch being told, nil when none
+	watchFlush   bool
+	watchTimer   *time.Timer
+	historyWaits []historyWait
+	historyFind  string
 
 	settingsOpen bool // the settings dialog (settings.go)
 	upd          updates
@@ -635,6 +635,7 @@ func (a *app) findInHistory(query string) {
 			}
 		})
 	})
+	a.waitForWatched(q)
 	a.open(q)
 }
 
@@ -1942,6 +1943,11 @@ func (a *app) escape() {
 			if f := a.hgActiveFeed(); f != nil && h.top() == f.page {
 				if h.player.drawerOpen {
 					h.player.drawerOpen = false
+					return
+				}
+				if h.root == hgRootFeed {
+					a.hgPop()
+					return
 				}
 				return // this player is the recommendation root, not a child page
 			}
@@ -3271,7 +3277,7 @@ func (a *app) openAuthorHandle(p *page, name, id, handle string) {
 		return
 	}
 	if a.openAuthorFn != nil {
-		a.openAuthorFn(p, name, id)
+		a.openAuthorFn(p, name, id, handle)
 		return
 	}
 	if a.isTikTok() && a.tt != nil {

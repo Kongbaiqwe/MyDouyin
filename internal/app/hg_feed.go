@@ -76,16 +76,66 @@ func (a *app) hgEnsureFeed(channel string) {
 	a.hgStartFeed(channel, false)
 }
 
-func (a *app) hgStartFeed(channel string, refresh bool) {
-	if a.hgFeedScope != "" {
-		channel = a.hgFeedScope
+func hgFeedScopeChannel(scope string) string {
+	if scope != "" {
+		return scope
 	}
+	return hgDiscoverChannels[0]
+}
+
+func (a *app) hgSetFeedScope(scope string) {
+	a.hgFeedScope = scope
+	h := a.ensureHG()
+	if h.parkedFeed != nil {
+		h.feedScopeDirty = true
+		return
+	}
+	if f := a.hgActiveFeed(); f != nil && h.player != nil && !h.player.viewing {
+		a.hgStartFeed(hgFeedScopeChannel(scope), true)
+	}
+}
+
+func hgResetFeed(f *hgFeedState, channel string) {
+	if f == nil {
+		return
+	}
+	if f.refresh != nil {
+		f.refresh.cancel()
+		f.refresh = nil
+	}
+	if f.cancel != nil {
+		f.cancel()
+	}
+	f.clearWarm()
+	f.channel = channel
+	f.generation++
+	f.ctx, f.cancel = context.WithCancel(context.Background())
+	f.items = nil
+	f.seen = make(map[string]bool)
+	f.cursors = map[string]bool{"": true}
+	f.index, f.shown, f.offset = -1, -1, 0
+	f.cursor = ""
+	f.hasMore, f.loading, f.advance, f.stopped = true, false, true, false
+	f.err = hg.ErrorInfo{}
+	f.failures, f.emptyPages = 0, 0
+	f.lastNav = time.Time{}
+	f.manualGeneration = 0
+	f.reasons = make(map[string]string)
+	f.traceStart = time.Now()
+	f.traceShown = false
+	f.seeded = false
+	f.retained = 0
+	f.resumeSeries = hg.Series{}
+	if f.page != nil {
+		f.page.title = channel
+	}
+}
+
+func (a *app) hgStartFeed(channel string, refresh bool) {
+	channel = hgFeedScopeChannel(hgFirstNonEmpty(channel, a.hgFeedScope))
 	var saved hgFeedSnapshot
 	if !refresh {
 		saved = a.hgLoadFeedSnapshot(channel)
-	}
-	if channel == "" {
-		channel = hgFirstNonEmpty(saved.Channel, hgDiscoverChannels[0])
 	}
 	h := a.ensureHG()
 	old := a.hgActiveFeed()
@@ -473,10 +523,6 @@ func (a *app) hgStepSeries(delta int) {
 }
 
 func (a *app) hgNavigatePlayer(delta int) {
-	if hp := a.hg.player; hp != nil && hp.shuffle {
-		a.hgFeedStep(delta)
-		return
-	}
 	if a.hgActiveFeed() == nil {
 		a.hgStepEpisode(delta)
 		return

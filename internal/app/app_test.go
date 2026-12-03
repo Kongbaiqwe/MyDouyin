@@ -2198,6 +2198,71 @@ func TestFindInHistory(t *testing.T) {
 	}
 }
 
+func TestFindInHistoryWaitsForWatchedAndRefreshes(t *testing.T) {
+	var reported atomic.Bool
+	var searchCalls atomic.Int32
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	from := func() dy.Pager[dy.Video] {
+		served := false
+		return func() ([]dy.Video, error) {
+			searchCalls.Add(1)
+			if served {
+				return nil, nil
+			}
+			served = true
+			if reported.Load() {
+				return []dy.Video{{ID: "fresh", Desc: "刚看过"}}, nil
+			}
+			return []dy.Video{{ID: "old", Desc: "旧记录"}}, nil
+		}
+	}
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, me: dy.User{ID: "me"}, signedIn: true, posted: make(chan func(), 64)})
+	a.sendWatched = func(id, uid string, _ int) error {
+		started <- struct{}{}
+		<-release
+		reported.Store(true)
+		return nil
+	}
+	h := &page{title: "观看历史", grid: true, next: from(), restart: from}
+	a.mine = map[string]*page{"观看历史": h}
+	a.markWatched(dy.Video{ID: "fresh-watch", AuthorUID: "u"})
+	a.showMine("观看历史")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the watched report did not start")
+	}
+	a.findInHistory("刚看过")
+	q := a.cur()
+	if q == h || !q.fetching || q.done || len(q.list) != 0 || searchCalls.Load() != 0 {
+		t.Fatalf("history search did not wait for the watched report: page=%p fetching=%v done=%v items=%d calls=%d",
+			q, q.fetching, q.done, len(q.list), searchCalls.Load())
+	}
+
+	close(release)
+	tt := newTester(a)
+	deadline := time.After(2 * time.Second)
+	for tt.Frame(); q.fetching || len(q.list) == 0; tt.Frame() {
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-deadline:
+			t.Fatalf("history search stayed empty after the watched report: fetching=%v done=%v", q.fetching, q.done)
+		}
+	}
+	if len(q.list) != 1 || q.list[0].v.ID != "fresh" || searchCalls.Load() == 0 {
+		t.Fatalf("history search refreshed to %v after %d searches", q.list, searchCalls.Load())
+	}
+}
+
 // What waits to be told when the app quits is told after the next launch,
 // once the account it was watched on is back; not to another account.
 func TestWatchedKeptOverQuit(t *testing.T) {

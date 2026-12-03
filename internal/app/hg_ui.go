@@ -71,7 +71,7 @@ func (a *app) hgView(c *ui.Context) {
 					case hgRootTrack:
 						a.hgTrackView(c, h)
 					case hgRootFeed:
-						a.hgFeedView(c, h)
+						a.hgDiscoverView(c, h)
 					}
 				})
 			})

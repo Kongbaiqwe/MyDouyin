@@ -62,10 +62,7 @@ func (a *app) hgPreferenceSettings(c *ui.Context, group func(string, func()), ro
 				if label == labels[0] {
 					label = ""
 				}
-				a.hgFeedScope = label
-				if feed := a.hgActiveFeed(); feed != nil && !a.hg.player.viewing {
-					a.hgStartFeed(label, false)
-				}
+				a.hgSetFeedScope(label)
 				a.saveSettings()
 			}
 		})

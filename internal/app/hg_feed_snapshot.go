@@ -31,7 +31,7 @@ func (a *app) hgLoadFeedSnapshot(channel string) hgFeedSnapshot {
 	}
 	var saved hgFeedSnapshot
 	if json.Unmarshal(raw, &saved) != nil || saved.SavedAt.IsZero() || time.Since(saved.SavedAt) > fastCacheTTL ||
-		saved.Channel == "" || (channel != "" && saved.Channel != channel) ||
+		saved.Channel == "" || saved.Channel != channel ||
 		saved.Index < 0 || saved.Index > saved.Shown || saved.Shown >= len(saved.Items) || saved.Offset < 0 ||
 		saved.Current.ID == "" || saved.Seen == nil || saved.Cursors == nil || saved.Reasons == nil {
 		return hgFeedSnapshot{}
