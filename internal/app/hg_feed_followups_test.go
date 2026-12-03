@@ -224,6 +224,231 @@ func TestHGFeedFollowupRefreshReusesStagedCursor(t *testing.T) {
 	}
 }
 
+func TestHGFeedRound3RetryAdmitsStagedTerminalPage(t *testing.T) {
+	var requests atomic.Int32
+	a := newHGFeedTest(t, &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+			requests.Add(1)
+			return hg.Page[hg.Series]{}, errors.New("unexpected discover request")
+		},
+		episodesFn: hgFeedHoldEpisodes,
+	}})
+	prefs := a.hgUIPreferences()
+	prefs.Disliked = []string{"动作"}
+	if !a.hgUIWritePreferences(prefs) {
+		t.Fatal(a.toast)
+	}
+	page := &hgPage{kind: hgPagePlayer}
+	f := &hgFeedState{page: page}
+	hgResetFeed(f, "推荐")
+	f.index, f.shown, f.advance, f.loading = 0, 0, false, true
+	f.cursor = "p1"
+	f.cursors[f.cursor] = true
+	for index := range 29 {
+		id := strconv.Itoa(index)
+		f.items = append(f.items, hg.Series{ID: id})
+		f.seen[id] = true
+	}
+	a.hg.stack = []*hgPage{page}
+	a.hg.player = &hgPlayer{feed: f, series: f.items[0]}
+	for index := 1; index <= 2; index++ {
+		a.hgApplyFeedPage(f, nil, nil, f.cursor, hg.Page[hg.Series]{
+			Items: []hg.Series{{ID: f.cursor, Category: "动作"}}, Cursor: fmt.Sprintf("p%d", index+1), HasMore: true,
+		}, 0, nil)
+	}
+	f.loading = false
+	f.prefetch = []hgFeedPagePrefetch{
+		{cursor: "p3", page: hg.Page[hg.Series]{Items: []hg.Series{{ID: "p3", Category: "动作"}}, Cursor: "p4", HasMore: true}},
+		{cursor: "p4", page: hg.Page[hg.Series]{Items: []hg.Series{{ID: "terminal"}}}},
+	}
+	a.hgApplyPrefetchedPage(f)
+	if f.emptyPages != 3 || f.err.Kind == hg.ErrKindNone || len(f.prefetch) != 1 {
+		t.Fatalf("expected three empty pages and a staged terminal page: empty=%d error=%d staged=%d", f.emptyPages, f.err.Kind, len(f.prefetch))
+	}
+	a.hgRetryRecommendation()
+	time.Sleep(400 * time.Millisecond)
+	t.Logf("error=%d staged=%d queued=%d requests=%d", f.err.Kind, len(f.prefetch), len(f.items), requests.Load())
+	if f.err.Kind != hg.ErrKindNone || len(f.prefetch) != 0 || f.hasMore || !f.seen["terminal"] || len(f.items) != 30 || requests.Load() != 0 {
+		t.Fatal("retry did not admit the staged terminal page")
+	}
+}
+
+func TestHGFeedRound3PageErrorDoesNotBlockPreferenceSkip(t *testing.T) {
+	fail := make(chan struct{})
+	var requests atomic.Int32
+	a := newHGFeedTest(t, &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(ctx context.Context, _, _ string) (hg.Page[hg.Series], error) {
+			if requests.Add(1) == 1 {
+				select {
+				case <-fail:
+					return hg.Page[hg.Series]{}, errors.New("offline")
+				case <-ctx.Done():
+				}
+			}
+			<-ctx.Done()
+			return hg.Page[hg.Series]{}, ctx.Err()
+		},
+		episodesFn: hgFeedHoldEpisodes,
+	}})
+	a.hg.discoverList("channel").items = []hg.Series{{ID: "A"}, {ID: "B", Category: "动作"}, {ID: "C"}}
+	a.hgEnsureFeed("channel")
+	f := a.hgActiveFeed()
+	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "A" && f.loading })
+	prefs := a.hgUIPreferences()
+	prefs.Disliked = []string{"动作"}
+	if !a.hgUIWritePreferences(prefs) {
+		t.Fatal(a.toast)
+	}
+	close(fail)
+	var failure func()
+	select {
+	case failure = <-a.posted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("discover failure callback was not posted")
+	}
+	a.hgStepSeries(1)
+	if !f.advance || !slices.Equal(hgFeedIDs(f.items), []string{"A", "C"}) {
+		t.Fatalf("preference skip did not leave A, C with an advance pending: %v advance=%v", hgFeedIDs(f.items), f.advance)
+	}
+	failure()
+	(<-a.posted)()
+	t.Logf("series=%s advance=%v error=%d queued=%v", a.hg.player.series.ID, f.advance, f.err.Kind, hgFeedIDs(f.items))
+	if a.hg.player.series.ID != "C" || f.advance || f.err.Kind != hg.ErrKindNone {
+		t.Fatal("discover failure blocked the advance to C")
+	}
+}
+
+func TestHGFeedRound3RefreshTransfersInFlightSuccessor(t *testing.T) {
+	t.Run("staged_page_playable", func(t *testing.T) { hgFeedRound3RefreshSuccessor(t, false) })
+	t.Run("staged_page_filtered", func(t *testing.T) { hgFeedRound3RefreshSuccessor(t, true) })
+}
+
+func hgFeedRound3RefreshSuccessor(t *testing.T, filterFirst bool) {
+	t.Helper()
+	first := make([]hg.Series, 29)
+	for index := range first {
+		first[index].ID = strconv.Itoa(index)
+	}
+	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var p1, p2, canceled atomic.Int32
+	a := newHGFeedTest(t, &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(ctx context.Context, _, cursor string) (hg.Page[hg.Series], error) {
+			switch cursor {
+			case "":
+				return hg.Page[hg.Series]{Items: first, Cursor: "p1", HasMore: true}, nil
+			case "p1":
+				id := fmt.Sprintf("p1-request-%d", p1.Add(1))
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: id, Category: "动作"}}, Cursor: "p2", HasMore: true}, nil
+			case "p2":
+				id := fmt.Sprintf("p2-request-%d", p2.Add(1))
+				if id == "p2-request-1" {
+					defer close(finished)
+					close(started)
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+					if ctx.Err() != nil {
+						canceled.Add(1)
+						return hg.Page[hg.Series]{}, ctx.Err()
+					}
+				}
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: id}}}, nil
+			}
+			return hg.Page[hg.Series]{}, fmt.Errorf("unexpected cursor %q", cursor)
+		},
+		episodesFn: hgFeedHoldEpisodes,
+	}})
+	if filterFirst {
+		prefs := a.hgUIPreferences()
+		prefs.Disliked = []string{"动作"}
+		if !a.hgUIWritePreferences(prefs) {
+			t.Fatal(a.toast)
+		}
+	}
+	a.hgEnsureFeed("推荐")
+	f := a.hgActiveFeed()
+	hgFeedWait(t, a, func() bool { return len(f.prefetch) == 1 && f.loading })
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("successor did not start")
+	}
+	a.hgRefreshRecommendation()
+	close(release)
+	if !filterFirst {
+		if id := a.hg.player.series.ID; id != "p1-request-1" {
+			t.Fatalf("refresh did not show the staged page: %q", id)
+		}
+		a.hgStepSeries(1)
+	}
+	hgFeedWait(t, a, func() bool { return a.hgActiveFeed() != f && a.hg.player.series.ID != "p1-request-1" })
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("original successor did not finish")
+	}
+	t.Logf("series=%s p1_requests=%d p2_requests=%d p2_canceled=%d", a.hg.player.series.ID, p1.Load(), p2.Load(), canceled.Load())
+	if a.hg.player.series.ID != "p2-request-1" || p1.Load() != 1 || p2.Load() != 1 || canceled.Load() != 0 {
+		t.Fatal("refresh did not reuse the in-flight successor")
+	}
+}
+
+func TestHGFeedRound3ReturningSeriesUsesKnownDislikedLabels(t *testing.T) {
+	for _, scenario := range []struct {
+		name, want string
+		remove     bool
+	}{
+		{name: "preference_kept", want: "Y"},
+		{name: "preference_removed", want: "X", remove: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			release := make(chan struct{})
+			a := newHGFeedTest(t, &playerStubHGService{stubHGService: stubHGService{
+				discoverFn: func(ctx context.Context, _, cursor string) (hg.Page[hg.Series], error) {
+					if cursor == "" {
+						return hg.Page[hg.Series]{Items: []hg.Series{{ID: "A"}, {ID: "X"}}, Cursor: "next", HasMore: true}, nil
+					}
+					select {
+					case <-release:
+						return hg.Page[hg.Series]{Items: []hg.Series{{ID: "X"}, {ID: "Y"}}}, nil
+					case <-ctx.Done():
+						return hg.Page[hg.Series]{}, ctx.Err()
+					}
+				},
+				episodesFn: hgFeedHoldEpisodes,
+				batchFn: func(context.Context, []string) ([]hg.Series, error) {
+					return []hg.Series{{ID: "X", Tags: []string{"动作"}}}, nil
+				},
+			}})
+			prefs := a.hgUIPreferences()
+			prefs.Disliked = []string{"动作"}
+			if !a.hgUIWritePreferences(prefs) {
+				t.Fatal(a.toast)
+			}
+			a.hgEnsureFeed("channel")
+			f := a.hgActiveFeed()
+			hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "A" && !f.seen["X"] })
+			if scenario.remove {
+				prefs.Disliked = nil
+				if !a.hgUIWritePreferences(prefs) {
+					t.Fatal(a.toast)
+				}
+			}
+			a.hgStepSeries(1)
+			if !f.advance {
+				t.Fatal("expected to wait at the end of the queue")
+			}
+			close(release)
+			hgFeedWait(t, a, func() bool { return a.hg.player.series.ID != "A" })
+			t.Logf("series=%s X_admitted=%v queued=%v", a.hg.player.series.ID, f.seen["X"], hgFeedIDs(f.items))
+			if a.hg.player.series.ID != scenario.want || f.seen["X"] != scenario.remove {
+				t.Fatalf("expected to advance to %s with X admitted=%v", scenario.want, scenario.remove)
+			}
+		})
+	}
+}
+
 func TestHGFeedFollowupFortySwipes(t *testing.T) {
 	for _, replay := range []struct {
 		name          string

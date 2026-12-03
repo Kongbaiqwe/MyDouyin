@@ -46,7 +46,7 @@ func (a *app) hgResumeRecommendation() {
 	}
 	f := *hp.feed // new identity; callbacks for the canceled generation stay stale
 	f.generation++
-	f.ctx, f.cancel = context.WithCancel(context.Background())
+	f.ctx, f.cancelContext = context.WithCancel(context.Background())
 	hp.feed = &f
 	h.player, h.parkedFeed = hp, nil
 	a.hgContinueFeed(&f)
