@@ -418,16 +418,24 @@ func (a *app) hgApplyFeedEnrichment(f *hgFeedState, items []hg.Series, signals h
 
 func (a *app) hgContinueFeed(f *hgFeedState) {
 	if f.advance && !f.stopped && f.err.Kind == hg.ErrKindNone && a.hg.top() == f.page {
-		if f.index+1 < len(f.items) {
+		hp := a.hg.player
+		for next := f.index + 1; next < len(f.items); next++ {
+			if hp.viewing && slices.ContainsFunc(hp.seasons, func(season hg.Season) bool {
+				return season.SeriesID == f.items[next].ID
+			}) {
+				continue
+			}
 			f.advance = false
-			a.hgShowFeedSeries(f, f.index+1, 1)
+			a.hgShowFeedSeries(f, next, 1)
 			return
 		}
-		if !f.hasMore {
-			f.advance = false
-			f.manualGeneration = 0
-			a.toast = "频道已无更多短剧"
+		if f.hasMore {
+			a.hgFetchFeedPage()
+			return
 		}
+		f.advance = false
+		f.manualGeneration = 0
+		a.toast = "频道已无更多短剧"
 	}
 	if !f.stopped && f.err.Kind == hg.ErrKindNone && len(f.items)-f.index-1 < hgFeedLowWater &&
 		(f.retained == 0 || f.index+1 >= f.retained && f.advance) {
@@ -471,10 +479,53 @@ func (a *app) hgNavigatePlayer(delta int) {
 		return
 	}
 	hp := a.hg.player
+	if hp.viewing {
+		a.hgStepEpisode(delta)
+		return
+	}
 	if hp.drawerOpen || hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.dmSettingsOpen {
 		return
 	}
 	a.hgStepSeries(delta)
+}
+
+func (a *app) hgEnterViewing(hp *hgPlayer) {
+	f := hp.feed
+	if f == nil || hp.viewing || a.hg.player != hp || a.hg.top() != f.page || len(hp.episodes) == 0 {
+		return
+	}
+	if f.refresh != nil {
+		f.refresh.cancel()
+		f.refresh = nil
+	}
+	f.advance = false
+	a.hg.forYouOpen = false
+	hp.viewing = true
+	hp.drawerOpen = false
+	hp.qualityOpen, hp.speedOpen, hp.volumeOpen, hp.dmSettingsOpen = false, false, false, false
+	hp.hud = hgStageHUD{}
+	if !a.hgViewingHintSeen {
+		a.hgViewingHintSeen = true
+		a.toast = "滚轮/方向键切换剧集，点左上角退出可换剧"
+	}
+}
+
+func (a *app) hgExitViewing() bool {
+	if !a.hgPlaying() || a.hg.player == nil || !a.hg.player.viewing {
+		return false
+	}
+	hp := a.hg.player
+	hp.viewing, hp.seasonAdvance = false, false
+	hp.drawerOpen = false
+	hp.qualityOpen, hp.speedOpen, hp.volumeOpen, hp.dmSettingsOpen = false, false, false, false
+	hp.feed.advance = false
+	hp.feed.lastNav = time.Time{}
+	hp.hud = hgStageHUD{}
+	if a.theater || a.fullScreen() {
+		a.setFullScreen(false)
+	}
+	a.hgSaveFeedSnapshot(hp.feed)
+	return true
 }
 
 func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int) {
@@ -529,6 +580,7 @@ func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int) {
 	f.clearWarm()
 	a.hgReleaseActivePlayer()
 	hp := a.hgInitPlayer(f.page, series, nil, 0, quality, f)
+	hp.viewing = outgoing.viewing
 	if !restoring {
 		a.hgSaveFeedSnapshot(f)
 	}
@@ -655,7 +707,7 @@ func (a *app) hgConsumeForeground(hp *hgPlayer, result hgForegroundResult) {
 		info = hg.ErrorInfo{Kind: hg.ErrKindContentUnavailable, Message: "本剧暂无可播放内容", Retryable: true}
 	}
 	f.failures++
-	if info.Kind != hg.ErrKindContentUnavailable || f.failures >= hgFeedMaxFailures {
+	if hp.viewing || info.Kind != hg.ErrKindContentUnavailable || f.failures >= hgFeedMaxFailures {
 		f.stopped = true
 		f.advance = false
 		f.manualGeneration = 0
@@ -682,10 +734,9 @@ func (a *app) hgRetryFeed() {
 			return
 		}
 	}
-	if hp := a.hg.player; hp.finished && hp.seasonsErr != nil {
+	if hp := a.hg.player; hp.seasonAdvance && hp.seasonsErr != nil {
 		f.stopped = false
 		hp.errInfo = hg.ErrorInfo{}
-		hp.feedEOF = true
 		a.hgFetchPlayerSeasons(hp)
 		return
 	}
@@ -695,11 +746,7 @@ func (a *app) hgRetryFeed() {
 
 func (a *app) hgFinishFeedSeason(hp *hgPlayer) {
 	f := hp.feed
-	if f == nil || a.hgActiveFeed() != f || a.hg.player != hp || a.hg.top() != f.page || !hp.finished || !hp.feedEOF || hp.seasonsLoading {
-		return
-	}
-	hp.feedEOF = false
-	if !a.hgReadFeedPreferences().AutoPlay {
+	if f == nil || a.hgActiveFeed() != f || a.hg.player != hp || a.hg.top() != f.page || !hp.viewing || !hp.seasonAdvance || hp.seasonsLoading {
 		return
 	}
 	if hp.seasonsErr != nil {
@@ -708,14 +755,13 @@ func (a *app) hgFinishFeedSeason(hp *hgPlayer) {
 		hp.errInfo = hgFeedError(hp.seasonsErr)
 		return
 	}
+	hp.seasonAdvance = false
 	for i, season := range hp.seasons {
-		if season.SeriesID == hp.series.ID && i+1 < len(hp.seasons) {
-			next := hp.seasons[i+1]
-			if next.IsUpcoming() {
-				a.toast = "下一季暂未上线"
-				return
-			}
-			if next.SeriesID != "" && next.SeriesID != hp.series.ID {
+		if season.SeriesID == hp.series.ID {
+			for _, next := range hp.seasons[i+1:] {
+				if next.SeriesID == "" || next.SeriesID == hp.series.ID || next.IsUpcoming() {
+					continue
+				}
 				f.seen[next.SeriesID] = true
 				for index := f.shown + 1; index < len(f.items); index++ {
 					if f.items[index].ID == next.SeriesID {

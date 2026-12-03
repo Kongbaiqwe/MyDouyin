@@ -22,6 +22,12 @@ func (a *app) hgView(c *ui.Context) {
 	_, winH := c.Size()
 	ui.Box(c.Key("hg-root")).Fill().Children(func() {
 		a.mainVideo.background(c, pal.bg)
+		if a.hgPlaying() && h.player != nil && h.player.viewing {
+			ui.Row(c.Key("hg-viewing-row")).Fill().AlignItems(ui.Stretch).Children(func() {
+				a.hgPlayerView(c, h, h.top())
+			})
+			return
+		}
 		if a.theater && a.hgPlaying() {
 			ui.Row(c.Key("hg-theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 				if f := a.hgActiveFeed(); f != nil && h.top() == f.page {

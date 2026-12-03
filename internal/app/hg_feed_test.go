@@ -279,15 +279,22 @@ func TestHGFeedForegroundSkipsContentAndStopsForGlobalFailure(t *testing.T) {
 }
 
 func TestHGFeedEOFContinuesOnceThenStartsNextSeasonAtZero(t *testing.T) {
+	for _, name := range []string{"automatic", "manual"} {
+		t.Run(name, func(t *testing.T) { testHGViewingSeasonChain(t, name == "manual") })
+	}
+}
+
+func testHGViewingSeasonChain(t *testing.T, manual bool) {
+	t.Helper()
 	svc := &playerStubHGService{stubHGService: stubHGService{
 		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
-			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "season-one"}, {ID: "another"}}}, nil
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "season-one"}, {ID: "earlier-season"}, {ID: "another"}}}, nil
 		},
 		episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
 			return []hg.Episode{{ID: id + "-1", Index: 1}, {ID: id + "-2", Index: 2}}, nil
 		},
 		seasonsFn: func(context.Context, string) ([]hg.Season, error) {
-			return []hg.Season{{SeriesID: "season-one", Current: true}, {SeriesID: "season-two"}}, nil
+			return []hg.Season{{SeriesID: "earlier-season"}, {SeriesID: "season-one", Current: true}, {SeriesID: "season-two"}, {SeriesID: "upcoming", ReleaseStatus: hg.ReleaseUpcoming}}, nil
 		},
 	}, resolveFn: hgFeedTestPlayback}
 	a, _, opened, mu := newHGPlayerTestEnv(t, svc, time.Minute)
@@ -296,15 +303,33 @@ func TestHGFeedEOFContinuesOnceThenStartsNextSeasonAtZero(t *testing.T) {
 	if err := a.hg.hist.RecordProgress(hg.Series{ID: "season-two"}, hg.Episode{ID: "season-two-2", Index: 2}, 20*time.Second); err != nil {
 		t.Fatal(err)
 	}
+	nextEpisode := 0
+	if manual {
+		if err := a.hg.hist.RecordProgress(hg.Series{ID: "another"}, hg.Episode{ID: "another-2", Index: 2}, 15*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		nextEpisode = 1
+	}
 	a.hgEnsureFeed("channel")
 	hgFeedWait(t, a, func() bool { return a.hg.player.pl.vp != nil })
 	hp := a.hg.player
-	for expected := range 2 {
+	if manual {
+		a.hgEnterViewing(hp)
+	}
+	advance := func() {
+		if manual {
+			hp.lastNav = time.Time{}
+			a.hgNavigatePlayer(1)
+			return
+		}
 		hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
 		a.hgTick(hp, time.Minute, time.Minute)
 		a.hgTick(hp, time.Minute, time.Minute)
+	}
+	for expected := range 2 {
+		advance()
 		hgFeedWait(t, a, func() bool {
-			return hp.pl.vp != nil && ((expected == 0 && hp.epIdx == 1) || (expected == 1 && hp.series.ID == "season-two"))
+			return hp.viewing && hp.pl.vp != nil && ((expected == 0 && hp.epIdx == 1) || (expected == 1 && hp.series.ID == "season-two"))
 		})
 	}
 	mu.Lock()
@@ -313,15 +338,12 @@ func TestHGFeedEOFContinuesOnceThenStartsNextSeasonAtZero(t *testing.T) {
 	if opens != 3 || hp.epIdx != 0 || hp.resume != 0 || len(a.hg.stack) != 1 {
 		t.Fatalf("unexpected EOF sequence: opens=%d, season=%s index=%d resume=%s", opens, hp.series.ID, hp.epIdx, hp.resume)
 	}
-	hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
-	a.hgTick(hp, time.Minute, time.Minute)
+	advance()
 	hgFeedWait(t, a, func() bool { return hp.epIdx == 1 && hp.pl.vp != nil })
-	hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
-	a.hgTick(hp, time.Minute, time.Minute)
-	a.hgTick(hp, time.Minute, time.Minute)
+	advance()
 	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "another" && a.hg.player.pl.vp != nil })
-	if len(a.hg.stack) != 1 {
-		t.Fatal("EOF created another player page")
+	if len(a.hg.stack) != 1 || !a.hg.player.viewing || a.hg.player.epIdx != nextEpisode {
+		t.Fatal("season chain did not continue into the next recommendation in viewing mode")
 	}
 	prefs := hg.DefaultFeedPreferences()
 	prefs.AutoPlay = false
@@ -329,9 +351,10 @@ func TestHGFeedEOFContinuesOnceThenStartsNextSeasonAtZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	hp = a.hg.player
+	a.hgTick(hp, hp.at(), time.Minute)
 	hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
 	a.hgTick(hp, time.Minute, time.Minute)
-	if !hp.finished || !hp.paused || hp.epIdx != 0 || a.toast != "本集播放完毕" {
+	if !hp.finished || !hp.paused || hp.epIdx != nextEpisode || a.toast != "本集播放完毕" {
 		t.Fatal("disabled autoplay advanced playback")
 	}
 }

@@ -43,6 +43,7 @@ type settings struct {
 	Theme          string   `json:"theme,omitempty"` // "", "light", or "dark"
 	Mode           string   `json:"mode,omitempty"`
 	HGDirect       *bool    `json:"hgDirect,omitempty"`
+	HGViewHintSeen bool     `json:"hgViewingHintSeen,omitempty"`
 	HGSignerURL    string   `json:"hgSignerURL,omitempty"`
 	HGSignerToken  string   `json:"hgSignerToken,omitempty"`
 	HGDataDir      string   `json:"hgDataDir,omitempty"`    // 红果's own cache folder; "" is the system defaults
@@ -102,6 +103,7 @@ func (s settings) equal(other settings) bool {
 		s.Theme == other.Theme &&
 		s.Mode == other.Mode &&
 		d1 == d2 &&
+		s.HGViewHintSeen == other.HGViewHintSeen &&
 		s.HGSignerURL == other.HGSignerURL &&
 		s.HGSignerToken == other.HGSignerToken &&
 		s.HGDataDir == other.HGDataDir &&
@@ -163,6 +165,7 @@ func (a *app) loadSettings(file string) {
 	a.orbit.theme = s.Theme
 	a.mode = parseStoredAppMode(raw.Mode)
 	a.hgDirect = hgDirect
+	a.hgViewingHintSeen = s.HGViewHintSeen
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
 	a.hgSignerToken = strings.TrimSpace(s.HGSignerToken)
 	a.setHGConfiguredDataDir(s.HGDataDir)
@@ -284,6 +287,7 @@ func (a *app) currentWithFlags(flags *settingsFlags) settings {
 		Theme:          a.orbit.theme,
 		Mode:           a.mode.String(),
 		HGDirect:       &flags.hgDirect,
+		HGViewHintSeen: a.hgViewingHintSeen,
 		HGSignerURL:    strings.TrimSpace(a.hgSignerURL),
 		HGSignerToken:  strings.TrimSpace(a.hgSignerToken),
 		HGDataDir:      a.hgConfiguredDataDir(),

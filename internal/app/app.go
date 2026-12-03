@@ -497,6 +497,7 @@ type app struct {
 	translateCues                 func([]tiktok.SubtitleCue, string) ([]tiktok.SubtitleCue, error)
 	translateText                 func(string, string) (string, error)
 	hgDirect                      bool
+	hgViewingHintSeen             bool
 	hgSignerURL                   string
 	hgSignerToken                 string
 	hgLikedDraft, hgDislikedDraft string
@@ -1861,6 +1862,9 @@ func (a *app) escape() {
 	}
 	if a.mode == modeHongguo {
 		if a.hgCloseAuthDialogs() {
+			return
+		}
+		if a.hgExitViewing() {
 			return
 		}
 		if a.theater || a.fullScreen() {

@@ -125,6 +125,9 @@ func (a *app) view(c *ui.Context) {
 	if a.hgPlaying() && !modalOpen && !textFocused && !a.brandMenuOpen {
 		onArrow(c, ui.KeyDown, true, func() { a.hgNavigatePlayer(1) })
 		onArrow(c, ui.KeyUp, true, func() { a.hgNavigatePlayer(-1) })
+		if hp := a.hg.player; hp != nil && hp.feed != nil && !hp.viewing {
+			c.OnShortcut(0, ui.KeyEnter, func() { a.hgEnterViewing(hp) })
+		}
 	}
 	if a.biliPlaying() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.biliStepPart(1) })

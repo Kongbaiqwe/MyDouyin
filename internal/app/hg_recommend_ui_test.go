@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"io"
 	"path/filepath"
 	"testing"
 	"time"
@@ -106,5 +107,142 @@ func TestHGRecommendationKeysWheelAndEpisodeButtons(t *testing.T) {
 	ready("103", 0)
 	if len(a.hg.stack) != 1 {
 		t.Fatalf("episode/series navigation grew the stack to %d", len(a.hg.stack))
+	}
+}
+
+func TestHGViewingInterfaceInputAndExit(t *testing.T) {
+	const hint = "滚轮/方向键切换剧集，点左上角退出可换剧"
+	const exit = "退出观看，返回推荐"
+	svc := &playerStubHGService{resolveFn: hgFeedTestPlayback}
+	svc.discoverFn = func(context.Context, string, string) (hg.Page[hg.Series], error) {
+		return hg.Page[hg.Series]{Items: []hg.Series{{ID: "first"}, {ID: "drama", Title: "测试短剧"}, {ID: "third"}}}, nil
+	}
+	svc.episodesFn = func(_ context.Context, id string) ([]hg.Episode, error) {
+		return []hg.Episode{{ID: id + "-1", Index: 1}, {ID: id + "-2", Index: 2}, {ID: id + "-3", Index: 3}}, nil
+	}
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	a.cacheDir = t.TempDir()
+	a.switchMode(modeHongguo)
+	t.Cleanup(a.hgClose)
+	tt.Frame()
+	ready := func(id string, ep int, viewing bool) {
+		t.Helper()
+		waitUntil(t, a, tt, id, func() bool {
+			hp := a.hg.player
+			return hp != nil && hp.series.ID == id && hp.epIdx == ep && hp.pl.vp != nil && hp.viewing == viewing
+		})
+	}
+	ready("first", 0, false)
+	tt.Key(0, ui.KeyDown)
+	ready("drama", 0, false)
+	hp := a.hg.player
+	feed := hp.feed
+	tt.Key(0, ui.KeyEnter)
+	ready("drama", 0, true)
+	if !a.hgViewingHintSeen || !tt.HasText(hint) {
+		t.Fatalf("missing first-time hint: %q", tt.Texts())
+	}
+	var restarted app
+	restarted.loadSettings(a.settingsFile)
+	if !restarted.hgViewingHintSeen {
+		t.Fatal("viewing hint was not persisted")
+	}
+	slides := a.slides
+	tt.Key(0, ui.KeyUp)
+	tt.Wheel(420, 380, 0, -40)
+	if a.hg.player != hp || hp.epIdx != 0 || feed.index != 1 || a.slides != slides {
+		t.Fatal("up from episode one moved the feed or episode")
+	}
+	tt.Key(0, ui.KeyDown)
+	ready("drama", 1, true)
+	hp.lastNav = time.Time{}
+	tt.Wheel(420, 380, 0, -40)
+	ready("drama", 0, true)
+	hp.lastNav = time.Time{}
+	tt.Wheel(420, 380, 0, 40)
+	ready("drama", 1, true)
+	if a.hg.player != hp || feed.index != 1 {
+		t.Fatal("episode navigation replaced the recommendation slot")
+	}
+
+	tt.Move(420, 380)
+	tt.Frame()
+	if _, ok := tt.Find(exit); !ok {
+		t.Fatal("hover did not reveal exit")
+	}
+	tt.Advance(hgHUDIdle + time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find(exit); ok {
+		t.Fatal("exit stayed visible after HUD timeout")
+	}
+	tt.Move(425, 380)
+	tt.Frame()
+	if err := tt.Click(exit); err != nil {
+		t.Fatal(err)
+	}
+	ready("drama", 1, false)
+	assertPosition := func() {
+		t.Helper()
+		saved := a.hgLoadFeedSnapshot(feed.channel)
+		if a.hg.player != hp || a.hgActiveFeed() != feed || feed.index != 1 || saved.Index != 1 || saved.Current.ID != "drama" {
+			t.Fatalf("exit lost recommendation position: index=%d saved=%d/%s", feed.index, saved.Index, saved.Current.ID)
+		}
+	}
+	assertPosition()
+	tt.Advance(10 * time.Second)
+	tt.Key(0, ui.KeyEnter)
+	ready("drama", 1, true)
+	if tt.HasText(hint) {
+		t.Fatal("viewing hint was shown again")
+	}
+	tt.Key(0, ui.KeyEscape)
+	ready("drama", 1, false)
+	assertPosition()
+
+	a.hg.forYouOpen = true
+	hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
+	tt.Frame()
+	ready("drama", 2, true)
+	if a.hg.forYouOpen {
+		t.Fatal("automatic entry left the recommendation overlay blocking viewing shortcuts")
+	}
+}
+
+func TestHGViewingCompletesWhenSeekingToEnd(t *testing.T) {
+	for _, method := range []string{"fast forward", "drag while paused"} {
+		t.Run(method, func(t *testing.T) {
+			svc := &playerStubHGService{resolveFn: hgFeedTestPlayback}
+			svc.discoverFn = func(context.Context, string, string) (hg.Page[hg.Series], error) {
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: "drama"}}}, nil
+			}
+			svc.episodesFn = func(context.Context, string) ([]hg.Episode, error) {
+				return []hg.Episode{{ID: "first", Index: 1}, {ID: "second", Index: 2}}, nil
+			}
+			a, tt, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+			a.switchMode(modeHongguo)
+			t.Cleanup(a.hgClose)
+			tt.Frame()
+			waitUntil(t, a, tt, "first episode", func() bool { return a.hg.player != nil && a.hg.player.pl.vp != nil })
+			hp := a.hg.player
+			if method == "fast forward" {
+				hp.pl.vp.(*fakeHGVideoPlayer).setPos(58 * time.Second)
+				tt.Key(0, ui.KeyRight)
+			} else {
+				a.hgTogglePlay()
+				tt.Move(420, 380)
+				tt.Frame()
+				bar, ok := tt.Find("进度")
+				if !ok {
+					t.Fatal("missing progress bar")
+				}
+				y := bar.Y + bar.H/2
+				tt.Press(bar.X+bar.W/2, y)
+				tt.Move(bar.X+bar.W+1, y)
+				tt.Release(bar.X+bar.W+1, y)
+			}
+			waitUntil(t, a, tt, "second episode in viewing mode", func() bool {
+				return a.hg.player == hp && hp.viewing && hp.epIdx == 1 && hp.pl.vp != nil && !hp.paused
+			})
+		})
 	}
 }
