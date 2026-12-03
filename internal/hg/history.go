@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -17,6 +18,8 @@ type WatchEntry struct {
 	SeriesID     string                   `json:"series_id"`
 	Title        string                   `json:"title"`
 	CoverURL     string                   `json:"cover_url,omitempty"`
+	Category     string                   `json:"category,omitempty"`
+	Tags         []string                 `json:"tags,omitempty"`
 	EpisodeCount int                      `json:"episode_count,omitempty"`
 	EpisodeID    string                   `json:"episode_id,omitempty"`
 	EpisodeIndex int                      `json:"episode_index,omitempty"`
@@ -395,6 +398,12 @@ func (s *HistoryStore) pruneLocked() {
 }
 
 func mergeSeriesMeta(entry *WatchEntry, series Series) {
+	if series.Category != "" {
+		entry.Category = series.Category
+	}
+	if len(series.Tags) > 0 && !slices.Equal(entry.Tags, series.Tags) {
+		entry.Tags = slices.Clone(series.Tags)
+	}
 	if series.Title != "" {
 		entry.Title = series.Title
 	}
@@ -412,6 +421,7 @@ func hasWatchHistory(entry WatchEntry) bool {
 
 func cloneWatchEntry(entry WatchEntry) WatchEntry {
 	cp := entry
+	cp.Tags = slices.Clone(entry.Tags)
 	if len(entry.Positions) > 0 {
 		cp.Positions = make(map[string]time.Duration, len(entry.Positions))
 		for k, v := range entry.Positions {

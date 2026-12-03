@@ -39,22 +39,6 @@ func (a *app) hgFeedSignals() hgFeedSignalSnapshot {
 	if h == nil {
 		return s
 	}
-	for _, group := range []struct {
-		entries []hgTrackEntry
-		weight  int
-	}{
-		{hgMergedFavorites(h), 3}, {hgMergedHistory(h), 1},
-	} {
-		for _, e := range group.entries {
-			if e.SeriesID == "" || !e.UpdatedAt.After(learning.ClearedAt) || s.weights[e.SeriesID] != 0 {
-				continue
-			}
-			s.weights[e.SeriesID] = group.weight
-			if len(s.ids) < hgFeedMetadataLimit {
-				s.ids = append(s.ids, e.SeriesID)
-			}
-		}
-	}
 	for id, entry := range h.detailCache {
 		if time.Since(entry.savedAt) < hgDetailCacheTTL {
 			s.metadata[id] = entry.series
@@ -69,6 +53,36 @@ func (a *app) hgFeedSignals() hgFeedSignalSnapshot {
 		for _, entry := range h.auth.hist {
 			if len(hgFeedLabels(entry.Series)) > 0 && len(hgFeedLabels(s.metadata[entry.Series.ID])) == 0 {
 				s.metadata[entry.Series.ID] = entry.Series
+			}
+		}
+	}
+	for _, group := range []struct {
+		entries []hgTrackEntry
+		weight  int
+	}{
+		{hgMergedFavorites(h), 3}, {hgMergedHistory(h), 1},
+	} {
+		for _, e := range group.entries {
+			if e.SeriesID == "" || !e.UpdatedAt.After(learning.ClearedAt) {
+				continue
+			}
+			if series := e.series(); len(hgFeedLabels(series)) > 0 && len(hgFeedLabels(s.metadata[e.SeriesID])) == 0 {
+				s.metadata[e.SeriesID] = series
+			}
+			if s.weights[e.SeriesID] != 0 {
+				continue
+			}
+			s.weights[e.SeriesID] = group.weight
+			if len(s.ids) < hgFeedMetadataLimit {
+				s.ids = append(s.ids, e.SeriesID)
+			}
+		}
+	}
+	for _, skip := range s.skips {
+		if s.weights[skip.SeriesID] != 0 && len(skip.Labels) > 0 && len(hgFeedLabels(s.metadata[skip.SeriesID])) == 0 {
+			s.metadata[skip.SeriesID] = hg.Series{ID: skip.SeriesID, Category: skip.Category, Tags: skip.Tags}
+			if len(hgFeedLabels(s.metadata[skip.SeriesID])) == 0 {
+				s.metadata[skip.SeriesID] = hg.Series{ID: skip.SeriesID, Tags: skip.Labels}
 			}
 		}
 	}
@@ -222,6 +236,11 @@ func (s hgFeedSignalSnapshot) enrich(ctx context.Context, svc hg.Service, candid
 		defer cancel()
 		if entries, err := svc.GetSeriesBatch(ctx, ids); err == nil {
 			for _, series := range entries {
+				previous := s.metadata[series.ID]
+				series.Category = hgFirstNonEmpty(series.Category, previous.Category)
+				if len(series.Tags) == 0 {
+					series.Tags = previous.Tags
+				}
 				s.metadata[series.ID] = series
 			}
 		}
@@ -331,8 +350,15 @@ func (a *app) hgNoteFeedSkip(series hg.Series) {
 	if err != nil {
 		return
 	}
+	labels := hgFeedLabels(series)
+	if len(labels) == 0 {
+		if known, ok := a.hgFeedSignals().metadata[series.ID]; ok {
+			series = known
+			labels = hgFeedLabels(series)
+		}
+	}
 	learning.Skips = slices.DeleteFunc(learning.Skips, func(skip hg.FeedSkip) bool { return skip.SeriesID == series.ID })
-	learning.Skips = append(learning.Skips, hg.FeedSkip{SeriesID: series.ID, Labels: hgFeedLabels(series)})
+	learning.Skips = append(learning.Skips, hg.FeedSkip{SeriesID: series.ID, Category: series.Category, Tags: series.Tags, Labels: labels})
 	if len(learning.Skips) > 200 {
 		learning.Skips = learning.Skips[len(learning.Skips)-200:]
 	}

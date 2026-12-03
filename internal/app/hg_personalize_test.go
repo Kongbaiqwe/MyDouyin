@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"douyin/internal/hg"
 )
@@ -51,6 +53,44 @@ func TestHGLearnedGenresUseFeedLearning(t *testing.T) {
 	}
 	if got := signals.learnedGenres(); !slices.Equal(got, want) {
 		t.Fatalf("learned genres = %+v, want %+v", got, want)
+	}
+}
+
+func TestHGLearnedGenresPersistAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hongguo-history.json")
+	store, err := hg.NewHistoryStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watched := hg.Series{ID: "watched", Category: "Mystery", Tags: []string{" Mystery ", "Drama"}}
+	for _, series := range []hg.Series{watched, {ID: watched.ID}, {ID: "untagged"}} {
+		if err := store.RecordProgress(series, hg.Episode{ID: "ep-1"}, time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.ToggleFavorite(hg.Series{ID: "favorite", Category: "Comedy"}); err != nil {
+		t.Fatal(err)
+	}
+	writer := &app{settingsFile: filepath.Join(dir, "settings.json")}
+	writer.hgNoteFeedSkip(hg.Series{ID: "skipped", Tags: []string{" Mystery ", "MYSTERY"}})
+	reader := &app{settingsFile: writer.settingsFile, hg: &hgApp{}}
+	reader.hg.hist, err = hg.NewHistoryStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signals := reader.hgFeedSignals()
+	want := []hg.LearnedGenre{
+		{Name: "comedy", Count: 1, Weight: 1},
+		{Name: "drama", Count: 1, Weight: 1.0 / 3},
+		{Name: "mystery", Count: 1, Weight: 0},
+	}
+	if got := signals.learnedGenres(); !slices.Equal(got, want) {
+		t.Fatalf("learned genres after restart = %+v, want %+v", got, want)
+	}
+	if len(signals.skips) != 1 || !slices.Equal(signals.skips[0].Labels, []string{"mystery"}) ||
+		!slices.Equal(signals.skips[0].Tags, []string{" Mystery ", "MYSTERY"}) {
+		t.Fatalf("saved skips = %+v", signals.skips)
 	}
 }
 

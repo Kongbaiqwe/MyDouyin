@@ -226,7 +226,7 @@ func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
 			}
 			current := a.hgFeedSignals()
 			for id, metadata := range signals.metadata {
-				if len(current.metadata[id].Tags) == 0 {
+				if len(current.metadata[id].Tags) == 0 && (len(metadata.Tags) > 0 || len(hgFeedLabels(current.metadata[id])) == 0) {
 					current.metadata[id] = metadata
 				}
 			}

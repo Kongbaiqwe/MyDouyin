@@ -334,7 +334,7 @@ func (e *hgTrackEntry) fill(s hg.Series) {
 }
 
 func (e hgTrackEntry) series() hg.Series {
-	return hg.Series{ID: e.SeriesID, Title: e.Title, CoverURL: e.CoverURL, EpisodeCount: e.EpisodeCount}
+	return hg.Series{ID: e.SeriesID, Title: e.Title, CoverURL: e.CoverURL, EpisodeCount: e.EpisodeCount, Category: e.Category, Tags: e.Tags}
 }
 
 func hgSortTrack(out []hgTrackEntry) {

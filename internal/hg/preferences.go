@@ -31,6 +31,8 @@ type FeedLearning struct {
 
 type FeedSkip struct {
 	SeriesID string   `json:"series_id"`
+	Category string   `json:"category,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
 	Labels   []string `json:"labels,omitempty"`
 }
 
