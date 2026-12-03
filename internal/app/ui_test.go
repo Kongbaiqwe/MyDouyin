@@ -85,6 +85,40 @@ func TestChatShareCoverFallsBackToWork(t *testing.T) {
 			if details != 1 || covers[expired] != 1 || covers[cover] != 1 || pixels == 0 {
 				t.Fatal("share card did not render the detail cover after the share cover failed")
 			}
+
+			for len(a.img.m) <= keepPictures {
+				a.img.m[fmt.Sprintf("overflow-%d", len(a.img.m))] = &picture{used: -1}
+			}
+			tt.Frame()
+			tt.Frame()
+			timeout = time.NewTimer(300 * time.Millisecond)
+			for len(requests) == 0 {
+				select {
+				case <-timeout.C:
+					timeout.Stop()
+					goto counted
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+		counted:
+			rendered = tt.Image()
+			pixels = 0
+			for y := 0; y < rendered.Bounds().Dy(); y++ {
+				for x := 0; x < rendered.Bounds().Dx(); x++ {
+					if rendered.RGBAAt(x, y) == ink {
+						pixels++
+					}
+				}
+			}
+			covers = map[string]int{}
+			for len(requests) > 0 {
+				covers[<-requests]++
+			}
+			t.Logf("after sweep: expired_cover_requests=%d fallback_cover_requests=%d cover_pixels=%d cached=%d",
+				covers[expired], covers[cover], pixels, len(a.img.m))
+			if covers[expired] != 0 || covers[cover] != 0 || pixels == 0 {
+				t.Fatal("a visible failed cover was evicted and requested again")
+			}
 		})
 	}
 }

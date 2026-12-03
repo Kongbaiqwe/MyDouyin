@@ -114,13 +114,18 @@ func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
 	return p.bmp
 }
 
-// failedAt reports whether the picture asked for by key failed to load.
+// failedAt reports whether the picture asked for by key failed to load,
+// and marks it used this frame so a visible failed cover is not swept.
 func (im *images) failedAt(key string) bool {
 	if im == nil {
 		return false
 	}
 	p := im.m[key]
-	return p != nil && p.failed
+	if p == nil || !p.failed {
+		return false
+	}
+	p.used = im.frame
+	return true
 }
 
 func (im *images) load(url string, p *picture, maxEdge int) {

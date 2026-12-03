@@ -719,6 +719,53 @@ func TestLivePhotoClipPlaysOnce(t *testing.T) {
 	}
 }
 
+// While the desktop asks for less motion, MyGo holds a silent 实况 clip at its
+// first picture instead of letting it reach Ended. The clip still gives way to
+// the picture after its metadata length, for a single picture and a replay.
+func TestLivePhotoReduceMotionClipCompletes(t *testing.T) {
+	const length = 2 * time.Second
+	open := func(t *testing.T) (*app, *ui.Tester, *slot, *clipOpener) {
+		t.Helper()
+		o := &clipOpener{}
+		a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open },
+			liveAlbum("p", 1, "", map[int]time.Duration{0: length}))
+		tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+		s := a.cur().list[0]
+		waitFor(t, a, tt, func() bool { return a.clip != nil && a.clip.pl.vp != nil })
+		return a, tt, s, o
+	}
+	done := func(t *testing.T, a *app, tt *ui.Tester, s *slot) {
+		t.Helper()
+		run(a, tt, length+time.Second)
+		if a.clip == nil || !a.clip.done || a.clipPlayer(s) != nil || showsClip(tt, 400, 300) {
+			t.Fatalf("clip did not finish: %+v, player %v, shown %v", a.clip, a.clipPlayer(s), showsClip(tt, 400, 300))
+		}
+	}
+
+	t.Run("single picture", func(t *testing.T) {
+		a, tt, s, o := open(t)
+		done(t, a, tt, s)
+		_, left := o.clips()
+		if len(left) != 1 || left[0].Playing() {
+			t.Fatalf("clip after its metadata length: %d open, playing %v", len(left), len(left) == 1 && left[0].Playing())
+		}
+	})
+
+	t.Run("replay while paused", func(t *testing.T) {
+		a, tt, s, o := open(t)
+		done(t, a, tt, s)
+		a.toggle()
+		a.replayClip()
+		waitFor(t, a, tt, func() bool { return a.clip != nil && a.clip.pl.vp != nil && !a.clip.replayAt.IsZero() })
+		done(t, a, tt, s)
+		all, left := o.clips()
+		if len(all) != 2 || len(left) != 1 || left[0].Playing() || s.clock.running() {
+			t.Fatalf("replay: %d clips, %d open, playing %v, slideshow %v",
+				len(all), len(left), len(left) == 1 && left[0].Playing(), s.clock.running())
+		}
+	})
+}
+
 // A clip slow to open still plays through before the next picture, its
 // length counted from its first picture, not from the picture's: a 3 s clip
 // that took 2 s to open showed for 1.5 s (#69). One that never opens gives

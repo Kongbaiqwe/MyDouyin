@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -245,19 +244,69 @@ func (c *Client) Chats() ([]Chat, error) {
 		cursor = next
 	}
 	for i := range chats {
-		seen := make(map[uint64]bool, len(chats[i].Msgs))
-		chats[i].Msgs = slices.DeleteFunc(chats[i].Msgs, func(m Message) bool {
+		seen := make(map[uint64]int, len(chats[i].Msgs))
+		msgs := chats[i].Msgs[:0]
+		for _, m := range chats[i].Msgs {
 			if m.ID == 0 {
-				return false
+				msgs = append(msgs, m)
+				continue
 			}
-			duplicate := seen[m.ID]
-			seen[m.ID] = true
-			return duplicate
-		})
+			if at, ok := seen[m.ID]; ok {
+				mergeMessage(&msgs[at], m)
+				continue
+			}
+			seen[m.ID] = len(msgs)
+			msgs = append(msgs, m)
+		}
+		chats[i].Msgs = msgs
 		sort.SliceStable(chats[i].Msgs, func(a, b int) bool { return chats[i].Msgs[a].Time.Before(chats[i].Msgs[b].Time) })
 	}
 	sort.SliceStable(chats, func(a, b int) bool { return last(chats[a]).After(last(chats[b])) })
 	return chats, c.names(chats, me)
+}
+
+// mergeMessage fills a duplicate message's missing details from src.
+func mergeMessage(dst *Message, src Message) {
+	if dst.Text == "" || shareFields(dst.Share) < shareFields(src.Share) {
+		dst.Text = src.Text
+	}
+	dst.Mine = dst.Mine || src.Mine
+	dst.Tip = dst.Tip || src.Tip
+	if dst.Time.IsZero() {
+		dst.Time = src.Time
+	}
+	dst.Share = mergeShare(dst.Share, src.Share)
+}
+
+func shareFields(s Share) int {
+	n := 0
+	for _, set := range []bool{s.ID != "", s.Album, s.Title != "", s.Cover != "", s.Comment != "", s.Commenter != ""} {
+		if set {
+			n++
+		}
+	}
+	return n
+}
+
+// mergeShare fills dst's empty fields from src.
+func mergeShare(dst, src Share) Share {
+	if dst.ID == "" {
+		dst.ID = src.ID
+	}
+	dst.Album = dst.Album || src.Album
+	if dst.Title == "" {
+		dst.Title = src.Title
+	}
+	if dst.Cover == "" {
+		dst.Cover = src.Cover
+	}
+	if dst.Comment == "" {
+		dst.Comment = src.Comment
+	}
+	if dst.Commenter == "" {
+		dst.Commenter = src.Commenter
+	}
+	return dst
 }
 
 func last(ch Chat) time.Time {

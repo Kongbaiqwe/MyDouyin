@@ -28,17 +28,22 @@ func TestChatsPagination(t *testing.T) {
 			msg := func(id, at uint64, text string) pb {
 				return pb(nil).uint(3, id).uint(6, 7).uint(7, 1).str(8, text).uint(10, at)
 			}
+			share := func(id, at uint64, content string) pb {
+				return pb(nil).uint(3, id).uint(6, 8).uint(7, 1).str(8, content).uint(10, at)
+			}
 			boundary := msg(22, 2000, `{"text":"新"}`)
+			partial := share(24, 2000, `{"aweType":800,"content_title":""}`)
+			full := share(24, 2000, `{"aweType":800,"itemId":"123456","content_title":"full","cover_url":{"url_list":["https://p/full.jpg"]}}`)
 			person := pb(nil).uint(1, 1).str(5, "me")
 			info := pb(nil).str(1, "self").bytes(6, pb(nil).bytes(1, person))
 			conv := pb(nil).bytes(1, info)
 			switch calls {
 			case 0:
-				conv = conv.bytes(2, boundary).bytes(2, msg(23, 2000, `{"text":"新"}`))
+				conv = conv.bytes(2, boundary).bytes(2, msg(23, 2000, `{"text":"新"}`)).bytes(2, partial)
 			case 1:
 				cursor = pb(nil).uint(1, 42)
 				unidentified := msg(0, 1500, `{"text":"无 ID"}`)
-				conv = conv.bytes(2, msg(21, 1000, `{"text":"旧"}`)).bytes(2, unidentified).bytes(2, unidentified).bytes(2, boundary)
+				conv = conv.bytes(2, msg(21, 1000, `{"text":"旧"}`)).bytes(2, unidentified).bytes(2, unidentified).bytes(2, boundary).bytes(2, full)
 			default:
 				t.Fatal("unexpected extra page")
 			}
@@ -64,7 +69,7 @@ func TestChatsPagination(t *testing.T) {
 	if chat.Peer.Name != "自己" || chat.Peer.Avatar != "https://p/me.jpg" {
 		t.Fatalf("self profile: %+v", chat.Peer)
 	}
-	want := []string{"旧", "无 ID", "无 ID", "新", "新"}
+	want := []string{"旧", "无 ID", "无 ID", "新", "新", "[视频] full"}
 	t.Logf("pages=%d merged_messages=%d", calls, len(chat.Msgs))
 	if len(chat.Msgs) != len(want) {
 		t.Fatalf("merged messages: %+v, want %v", chat.Msgs, want)
@@ -73,6 +78,10 @@ func TestChatsPagination(t *testing.T) {
 		if chat.Msgs[i].Text != text {
 			t.Fatalf("message %d: %q, want %q", i, chat.Msgs[i].Text, text)
 		}
+	}
+	last := chat.Msgs[len(chat.Msgs)-1]
+	if last.ID != 24 || last.Share.ID != "123456" || last.Share.Title != "full" || last.Share.Cover != "https://p/full.jpg" {
+		t.Fatalf("merged share: %+v", last)
 	}
 }
 

@@ -86,6 +86,18 @@ func (p *streamPlayer) Ended() bool {
 	}
 	return errors.Is(p.err, io.EOF)
 }
+func (p *streamPlayer) Position() time.Duration {
+	if p.engine != nil {
+		return p.engine.Position()
+	}
+	return 0
+}
+func (p *streamPlayer) Duration() time.Duration {
+	if p.engine != nil {
+		return p.engine.Duration()
+	}
+	return 0
+}
 func (p *streamPlayer) Err() error {
 	if p.err != nil {
 		return p.err

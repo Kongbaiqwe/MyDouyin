@@ -350,11 +350,62 @@ type liveClip struct {
 	// replay is a play the 实况 badge asked for: it plays through once
 	// whether the slideshow plays or not, and the slideshow waits for it.
 	replayAt time.Time
+	// started is when the first picture showed; lastPos and stillSince
+	// find a player MyGo holds without reaching Ended.
+	started    time.Time
+	lastPos    time.Duration
+	hasPos     bool
+	stillSince time.Time
 }
+
+const clipStillFor = 250 * time.Millisecond
 
 func clipEnded(vp videoPlayer) bool {
 	p, ok := vp.(interface{ Ended() bool })
 	return ok && p.Ended()
+}
+
+// clipHeldDone reports whether the clip has been held at a still position
+// long enough to count as played through. MyGo holds a silent clip for less
+// motion, so its engine never reaches Ended.
+func (a *app) clipHeldDone(c *liveClip, ph dy.Photo, now time.Time) bool {
+	if c.from < 0 || c.pl.vp == nil {
+		return false
+	}
+	p, ok := c.pl.vp.(interface{ Position() time.Duration })
+	if !ok {
+		return false
+	}
+	pos := p.Position()
+	if !c.hasPos || pos != c.lastPos {
+		c.lastPos, c.hasPos, c.stillSince = pos, true, now
+		return false
+	}
+	if c.stillSince.IsZero() {
+		c.stillSince = now
+	}
+	if now.Sub(c.stillSince) < clipStillFor {
+		return false
+	}
+	var played time.Duration
+	if !c.replayAt.IsZero() {
+		played = now.Sub(c.started)
+	} else {
+		if !a.albumPlaying(c.s) {
+			return false
+		}
+		played = c.s.clock.elapsed(now) - c.from
+	}
+	length := ph.LiveDuration
+	if length <= 0 {
+		if p, ok := c.pl.vp.(interface{ Duration() time.Duration }); ok {
+			length = p.Duration()
+		}
+	}
+	if length <= 0 || length > maxLiveDwell {
+		length = maxLiveDwell
+	}
+	return played >= length
 }
 
 // replayClip plays the clip of the 实况 picture shown again from its start,
@@ -424,11 +475,18 @@ func (a *app) syncClip() {
 		playing := c.pl.vp.Playing()
 		if c.from < 0 && playing && videoPictureReady(c.pl.vp) {
 			c.from = s.clock.elapsed(a.clockNow())
+			c.started = a.clockNow()
 		}
 		switch wantPlay := a.albumPlaying(s) || !c.replayAt.IsZero(); {
 		case wantPlay && !playing:
 			c.pl.play(s.v.Album.MusicURL == "")
+			c.hasPos, c.stillSince = false, time.Time{}
 		case !wantPlay && playing:
+			c.pl.pause()
+			c.hasPos, c.stillSince = false, time.Time{}
+		}
+		if a.clipHeldDone(c, ph, a.clockNow()) {
+			c.done = true
 			c.pl.pause()
 		}
 	}
