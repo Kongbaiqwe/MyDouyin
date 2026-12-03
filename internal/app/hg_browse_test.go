@@ -268,7 +268,10 @@ func (s *stubHGService) Reconfigure(hg.Config) error                   { return 
 
 func newHGTestApp(t *testing.T, svc hg.Service) (*app, *ui.Tester) {
 	t.Helper()
-	dir := t.TempDir()
+	return newHGTestAppInDir(t.TempDir(), svc)
+}
+
+func newHGTestAppInDir(dir string, svc hg.Service) (*app, *ui.Tester) {
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},
 		posted:       make(chan func(), 64),

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 func TestSavedSessionSurvivesInconclusiveNav(t *testing.T) {
@@ -25,7 +27,7 @@ func TestSavedSessionSurvivesInconclusiveNav(t *testing.T) {
 				_, _ = w.Write([]byte(`{"code":0,"data":{"b_3":"test","b_4":"test"}}`))
 			}))
 			defer srv.Close()
-			cfg := Config{ProfileDir: t.TempDir(), HTTPClient: srv.Client(), BaseURL: srv.URL}
+			cfg := Config{ProfileDir: testutil.PersistentTempDir(t), HTTPClient: srv.Client(), BaseURL: srv.URL}
 			New(cfg).SetSession(Session{SESSDATA: "test", BiliJCT: "test", Account: Account{MID: 42}})
 			client := New(cfg)
 			if _, _, err := client.NavAccount(context.Background()); err == nil {

@@ -22,6 +22,8 @@ import (
 	"github.com/beilunyang/openhongguo/sdk"
 	"github.com/beilunyang/openhongguo/sdk/model"
 	"github.com/egoist/mygo/ui/video"
+
+	"douyin/internal/testutil"
 )
 
 func TestNewNoNetworkAndProfilePaths(t *testing.T) {
@@ -569,7 +571,7 @@ func TestClassifyError(t *testing.T) {
 }
 
 func TestHistoryStorePersistenceFavoritesAndPruning(t *testing.T) {
-	storePath := filepath.Join(t.TempDir(), "hg", "history.json")
+	storePath := filepath.Join(testutil.PersistentTempDir(t), "hg", "history.json")
 	store, err := NewHistoryStore(storePath)
 	if err != nil {
 		t.Fatalf("NewHistoryStore error = %v", err)

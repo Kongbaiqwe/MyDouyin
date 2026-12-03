@@ -734,7 +734,11 @@ func TestLivePhotoPausesWithSlideshow(t *testing.T) {
 	o := &clipOpener{}
 	a, tt, fm := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 2, "https://x.test/m.mp3", map[int]time.Duration{0: 3 * time.Second}))
 	s := a.cur().list[0]
-	waitFor(t, a, tt, func() bool { _, open := o.clips(); return len(open) == 1 && open[0].Playing() })
+	waitFor(t, a, tt, func() bool {
+		_, open := o.clips()
+		return len(open) == 1 && a.clip != nil && a.clip.pl.vp == open[0].vp &&
+			open[0].Playing() && fm.Playing() && s.clock.running()
+	})
 	clip := func() *fakeClip { _, open := o.clips(); return open[0] }
 	together := func(how string, playing bool) {
 		t.Helper()
@@ -772,6 +776,38 @@ func TestLivePhotoPausesWithSlideshow(t *testing.T) {
 	}
 	if all, _ := o.clips(); len(all) != 1 {
 		t.Fatalf("pausing opened %d clips, want the one", len(all))
+	}
+}
+
+func TestLivePhotoOpenedWhileSlideshowPaused(t *testing.T) {
+	gate := make(chan struct{})
+	o := &clipOpener{gate: gate}
+	a, tt, fm := newAlbumAppWith(t, func(a *app) {
+		t.Cleanup(a.closeClip)
+		a.openLivePhoto = o.open
+	}, liveAlbum("p", 2, "https://x.test/m.mp3", map[int]time.Duration{0: 3 * time.Second}))
+	s := a.cur().list[0]
+	waitFor(t, a, tt, func() bool {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		return len(o.tries) == 1 && fm.Playing() && s.clock.running()
+	})
+	if a.clip == nil || a.clip.pl.vp != nil {
+		t.Fatal("expected a live clip with an open still in flight")
+	}
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	if fm.Playing() || s.clock.running() {
+		t.Fatal("Space did not pause music and slideshow during open")
+	}
+	close(gate)
+	var clip *fakeClip
+	waitUntil(t, a, tt, "live clip attachment after pause", func() bool {
+		clip = o.byURL(s.photos()[0].LiveVideoURL)
+		return clip != nil && a.clip != nil && a.clip.pl.vp == clip.vp
+	})
+	if clip.Playing() || fm.Playing() || s.clock.running() {
+		t.Fatalf("after attachment: clip=%v music=%v slideshow=%v, want all paused", clip.Playing(), fm.Playing(), s.clock.running())
 	}
 }
 

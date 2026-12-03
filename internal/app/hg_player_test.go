@@ -21,6 +21,7 @@ import (
 
 	"douyin/internal/hg"
 	"douyin/internal/media"
+	"douyin/internal/testutil"
 )
 
 type fakeHGVideoPlayer struct {
@@ -186,7 +187,7 @@ type openedStreamRecord struct {
 
 func newHGPlayerTestEnv(t *testing.T, svc *playerStubHGService, dur time.Duration) (*app, *ui.Tester, *[]openedStreamRecord, *sync.Mutex) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	var mu sync.Mutex
 	var opened []openedStreamRecord
 
@@ -209,8 +210,11 @@ func newHGPlayerTestEnv(t *testing.T, svc *playerStubHGService, dur time.Duratio
 		},
 	})
 	t.Cleanup(func() {
+		a.hgStopPlayer()
 		if a.hg != nil && a.hg.hist != nil {
-			_ = a.hg.hist.Flush()
+			if err := a.hg.hist.Flush(); err != nil {
+				t.Errorf("flush player history: %v", err)
+			}
 		}
 	})
 	return a, newTester(a), &opened, &mu

@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/hg"
+	"douyin/internal/testutil"
 )
 
 func BenchmarkHGPreferenceSettings(b *testing.B) {
@@ -51,7 +53,7 @@ func BenchmarkHGPreferenceSettings(b *testing.B) {
 }
 
 func TestHGPreferenceSettingsSwitchAndChoices(t *testing.T) {
-	a, tt := newHGTestApp(t, &stubHGService{})
+	a, tt := newHGTestAppInDir(testutil.PersistentTempDir(t), &stubHGService{})
 	prefs := hg.DefaultFeedPreferences()
 	prefs.Strength = "off"
 	if err := hg.WriteFeedPreferences(a.hgDir(), prefs); err != nil {
@@ -64,35 +66,97 @@ func TestHGPreferenceSettingsSwitchAndChoices(t *testing.T) {
 	if !tt.HasText("只在本机计算，不上传") {
 		t.Fatal("missing local recommendation switch note")
 	}
-	clickHGPreference(t, tt, "个性推荐开关")
+	clickHGPreferenceSetting(t, tt, "个性推荐开关")
 	got := readHGPreferenceTest(t, a)
 	if got.RecommendOff || got.Strength != "light" {
 		t.Fatalf("enabling legacy profile saved %+v", got)
 	}
-	clickHGPreference(t, tt, "调整力度选择")
+	clickHGPreferenceSetting(t, tt, "调整力度选择")
 	for _, label := range []string{"轻：每 5 部插 1 部", "中：每 3 部插 1 部", "强：每 2 部插 1 部"} {
 		if !tt.HasText(label) {
 			t.Fatalf("missing strength choice %q", label)
 		}
 	}
-	clickHGPreference(t, tt, "强：每 2 部插 1 部")
-	clickHGPreference(t, tt, "推荐偏好选择")
+	const strong = "强：每 2 部插 1 部"
+	const bias = "推荐偏好选择"
+	t.Logf("before selecting 强: %s", hgPreferenceGeometry(tt, bias, strong))
+	err := tt.Click(strong)
+	t.Logf("after selecting 强: %s", hgPreferenceGeometry(tt, bias, strong))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clickHGPreferenceSetting(t, tt, bias)
 	for _, note := range []string{"沿用刷流原顺序", "按上架日期从近到远排序", "优先当前热播榜或热门榜"} {
 		if !tt.HasText(note) {
 			t.Fatalf("missing bias explanation %q in %q", note, tt.Texts())
 		}
 	}
 	clickHGPreference(t, tt, "多推新剧")
-	clickHGPreference(t, tt, "个性推荐开关")
+	clickHGPreferenceSetting(t, tt, "个性推荐开关")
 	got = readHGPreferenceTest(t, a)
 	if !got.RecommendOff || got.Strength != "strong" || got.Bias != "new" || !got.AutoPlay {
 		t.Fatalf("disabling saved %+v", got)
 	}
-	clickHGPreference(t, tt, "个性推荐开关")
+	clickHGPreferenceSetting(t, tt, "个性推荐开关")
 	got = readHGPreferenceTest(t, a)
 	if got.RecommendOff || got.Strength != "strong" || got.Bias != "new" {
 		t.Fatalf("re-enabling saved %+v", got)
 	}
+}
+
+func clickHGPreferenceSetting(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	visible := func() bool {
+		r, found := tt.Find(label)
+		return found && r.W > 0 && r.H > 0 && r.X >= 0 && r.Y >= 0 && r.X+r.W <= 1100 && r.Y+r.H <= 760
+	}
+	if !visible() {
+		tt.Scroll(650, 475, 0, -10000)
+		for range 20 {
+			if visible() {
+				break
+			}
+			tt.Scroll(650, 475, 0, 96)
+		}
+	}
+	if !visible() {
+		t.Fatalf("%q is not clickable after scrolling: %s", label, hgPreferenceGeometry(tt, label, "强：每 2 部插 1 部"))
+	}
+	if err := tt.Click(label); err != nil {
+		t.Fatalf("%v; %s", err, hgPreferenceGeometry(tt, label, "强：每 2 部插 1 部"))
+	}
+}
+
+func hgPreferenceGeometry(tt *ui.Tester, label, choice string) string {
+	visible, found := tt.Find(label)
+	choiceRect, choiceFound := tt.Find(choice)
+	strength, _ := tt.Access("调整力度选择")
+	engine := reflect.ValueOf(tt).Elem().FieldByName("rt").Elem()
+	labels, states := engine.FieldByName("labels"), engine.FieldByName("states")
+	details := fmt.Sprintf("%q visible=%+v found=%v focusID=%d strengthFocused=%v targetFocused=%v strengthExpanded=%v choiceFound=%v choiceVisible=%+v nativeMenu=%v",
+		label, visible, found, engine.FieldByName("focused").Uint(), tt.Focused("调整力度选择"), tt.Focused(label),
+		strength.Expanded, choiceFound, choiceRect, tt.Menu())
+	for idx := range labels.Len() {
+		entry := labels.Index(idx)
+		if entry.FieldByName("text").String() != label {
+			continue
+		}
+		state := states.MapIndex(entry.FieldByName("id")).Elem()
+		box := ui.Rect{
+			X: float32(state.FieldByName("x").Float()), Y: float32(state.FieldByName("y").Float()),
+			W: float32(state.FieldByName("w").Float()), H: float32(state.FieldByName("h").Float()),
+		}
+		details += fmt.Sprintf(" bounds=%+v", box)
+		for parent := state.FieldByName("parent"); parent.Uint() != 0; parent = state.FieldByName("parent") {
+			state = states.MapIndex(parent).Elem()
+			if state.FieldByName("contentH").Float() > state.FieldByName("ch").Float() {
+				return details + fmt.Sprintf(" scroll=(%g,%g) scrollClip=%+v", state.FieldByName("scrollX").Float(),
+					state.FieldByName("scrollY").Float(), state.FieldByName("clipRect"))
+			}
+		}
+		break
+	}
+	return details + " scroll unavailable"
 }
 
 func TestHGPreferenceSettingsPicksGenresAndClearsLearning(t *testing.T) {
