@@ -1203,14 +1203,15 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 		)
 		resolveStart := time.Now()
 		if feedWarm != nil {
-			stop := context.AfterFunc(ctx, feedWarm.cancel)
+			grace := time.NewTimer(100 * time.Millisecond)
 			select {
 			case <-feedWarm.resolved:
 				cachedPB = feedWarm.readyPlayback()
+			case <-grace.C:
 			case <-ctx.Done():
 				err = ctx.Err()
 			}
-			stop()
+			grace.Stop()
 			feedWarm.cancel()
 		}
 		cached := cachedPB != nil && !hg.IsExpired(*cachedPB, time.Now())

@@ -302,7 +302,7 @@ func TestHGFeedLowWaterFetchesNextPageBeforeQueueEnds(t *testing.T) {
 		t.Fatalf("in-flight page was requested %d times, want 1", nextCalls)
 	}
 	close(releaseNextPage)
-	hgFeedWait(t, a, func() bool { return f.prefetch != nil && f.prefetch.apply != nil })
+	hgFeedWait(t, a, func() bool { return len(f.prefetch) > 0 })
 	for i := 1; i <= 18-hgFeedLowWater; i++ {
 		f.lastNav = time.Time{}
 		a.hgStepSeries(1)

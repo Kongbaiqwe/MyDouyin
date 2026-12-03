@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"maps"
 	"os"
 	"slices"
 	"time"
@@ -15,7 +14,8 @@ const (
 	hgFeedBackBuffer   = 12
 	hgFeedPageItems    = 6
 	hgFeedLowWater     = 2 * hgFeedPageItems
-	hgFeedFetchWater   = 4 * hgFeedPageItems
+	hgFeedFetchWater   = 5 * hgFeedPageItems
+	hgFeedStagedPages  = 2
 	hgFeedPrewarmAhead = 3
 	hgFeedNavDebounce  = 200 * time.Millisecond
 	hgFeedMaxEmpty     = 3
@@ -48,14 +48,16 @@ type hgFeedState struct {
 	retained                           int
 	resumeSeries                       hg.Series
 	refresh                            *hgFeedState
-	prefetch                           *hgFeedPagePrefetch
+	prefetch                           []hgFeedPagePrefetch
+	prefetching                        bool
+	prefetchLowWaterAt                 time.Time
+	prefetchTimer                      *time.Timer
 }
 
 type hgFeedPagePrefetch struct {
-	lowWaterAt time.Time
-	latency    time.Duration
-	apply      func()
-	timer      *time.Timer
+	cursor  string
+	page    hg.Page[hg.Series]
+	latency time.Duration
 }
 
 type hgFeedWarm struct {
@@ -326,8 +328,26 @@ func (a *app) hgRefreshFeed(old *hgFeedState, channel string) {
 }
 
 func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
-	if f == nil || f.loading || f.prefetch != nil || !f.hasMore || f.stopped {
+	if f == nil || f.loading || !f.hasMore || f.stopped || len(f.prefetch) >= hgFeedStagedPages {
 		return
+	}
+	cursor := f.cursor
+	if old != nil && old.channel == f.channel && cursor != "" {
+		for _, staged := range old.prefetch {
+			if staged.cursor == cursor {
+				a.hgApplyFeedPage(f, old, detach, cursor, staged.page, staged.latency, nil)
+				return
+			}
+		}
+	}
+	if len(f.prefetch) > 0 {
+		last := f.prefetch[len(f.prefetch)-1].page
+		if !last.HasMore || last.Cursor == "" || f.cursors[last.Cursor] || slices.ContainsFunc(f.prefetch, func(staged hgFeedPagePrefetch) bool {
+			return staged.cursor == last.Cursor
+		}) {
+			return
+		}
+		cursor = last.Cursor
 	}
 	h := a.hg
 	if h.svc == nil {
@@ -335,16 +355,10 @@ func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
 		return
 	}
 	f.loading = true
-	svc, cursor := h.svc, f.cursor
+	svc := h.svc
 	parent, channel := f.ctx, f.channel
-	var prefetch *hgFeedPagePrefetch
-	if old == nil && cursor != "" && len(f.items)-f.index-1 >= hgFeedLowWater {
-		prefetch = &hgFeedPagePrefetch{}
-		f.prefetch = prefetch
-	}
-	signals := a.hgFeedSignals()
-	enrichSignals := signals
-	enrichSignals.metadata = maps.Clone(signals.metadata)
+	stage := old == nil && cursor != "" && (len(f.prefetch) > 0 || len(f.items)-f.index-1 >= hgFeedLowWater)
+	f.prefetching = stage
 	go func() {
 		ctx, cancel := context.WithTimeout(parent, hgRequestTimeout)
 		defer cancel()
@@ -352,117 +366,123 @@ func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
 		page, err := svc.Discover(ctx, channel, cursor)
 		discoverDur := time.Since(discoverStart)
 		hgTracef("stage=feed-discover channel=%s dur=%s items=%d err=%v", channel, discoverDur, len(page.Items), err)
-		enrichPage := func() {
-			enrichItems := slices.Clone(page.Items)
-			enrichStart := time.Now()
-			enrichSignals.enrich(parent, svc, enrichItems)
-			hgTracef("stage=feed-enrich channel=%s dur=%s", channel, hgTraceDur(enrichStart))
-			a.post(func() {
-				if parent.Err() == nil {
-					a.hgApplyFeedEnrichment(f, enrichItems, enrichSignals)
-				}
-			})
-		}
-		applyPage := func() {
+		a.post(func() {
 			active := a.hgActiveFeed()
 			if parent.Err() != nil || (old == nil && active != f) ||
 				(old != nil && (active != old || old.refresh != f || h.top() != old.page)) {
 				return
 			}
 			f.loading = false
-			hgTracef("stage=feed-page channel=%s elapsed=%s discovered=%s enriched=async items=%d",
-				f.channel, hgTraceDur(f.traceStart), discoverDur, len(page.Items))
-			if err != nil {
-				if old != nil {
-					if !hgFeedTerminal(err) && a.hgRefreshFirstPage(f, old, detach) {
-						return
-					}
-					old.refresh = nil
-					f.cancel()
-					a.toast = hgFeedError(err).Message
-					return
-				}
-				// A live refresh failure must not interrupt cached playback or
-				// the queued items already available from that cache.
-				if f.seeded && f.shown >= 0 && f.index+1 < len(f.items) {
-					hgTracef("stage=feed-live-error-deferred channel=%s elapsed=%s err=%v",
-						f.channel, hgTraceDur(f.traceStart), err)
-					return
-				}
-				f.err = hgFeedError(err)
-				f.emptyPages = 0
-				f.clearWarm()
-				return
-			}
-			defer func() { go enrichPage() }()
-			current := a.hgFeedSignals()
-			for id, metadata := range signals.metadata {
-				if len(current.metadata[id].Tags) == 0 && (len(metadata.Tags) > 0 || len(hgFeedLabels(current.metadata[id])) == 0) {
-					current.metadata[id] = metadata
-				}
-			}
-			if old != nil {
-				f.seen[h.player.series.ID] = true
-				if old.index >= 0 && old.index < len(old.items) {
-					f.seen[old.items[old.index].ID] = true
-				}
-			}
-			added := a.hgMergeFeedPage(f, page.Items, current, f.seeded && cursor == "")
-			f.hasMore = page.HasMore && page.Cursor != "" && !f.cursors[page.Cursor]
-			if f.hasMore {
-				f.cursor = page.Cursor
-				f.cursors[page.Cursor] = true
-			}
-			if cursor == "" {
-				a.saveHGDiscoverCache(f.channel, page.Items)
-			}
-			if old != nil {
-				if added == 0 {
-					f.emptyPages++
-					if f.hasMore && f.emptyPages < hgFeedMaxEmpty {
-						a.hgFetchFeed(f, old, detach)
-						return
-					}
-					if a.hgRefreshFirstPage(f, old, detach) {
-						return
-					}
-					old.refresh = nil
-					f.cancel()
-					a.toast = "没有找到其他可推荐的剧"
-					return
-				}
-				detach()
-				old.refresh = nil
-				old.cancel()
-				old.clearWarm()
-				old.clearPagePrefetch()
-				h.player.feed = f
-			}
-			if added == 0 {
-				f.emptyPages++
-				if f.hasMore && f.emptyPages >= hgFeedMaxEmpty {
-					f.err = hg.ErrorInfo{Kind: hg.ErrKindOther, Message: "连续多页没有可推荐的剧", Retryable: true}
-					return
-				}
-			} else {
-				f.emptyPages = 0
-				start := max(f.shown+1, f.retained)
-				current.rank(f.items[start:], f.offset+start, f.reasons)
-			}
-			a.hgSaveFeedSnapshot(f)
-			a.hgContinueFeed(f)
-		}
-		a.post(func() {
-			if prefetch != nil {
-				if a.hgActiveFeed() != f || parent.Err() != nil || f.prefetch != prefetch {
-					return
-				}
-				f.loading = false
-				prefetch.apply, prefetch.latency = applyPage, discoverDur
+			f.prefetching = false
+			if stage && err == nil {
+				f.prefetch = append(f.prefetch, hgFeedPagePrefetch{cursor: cursor, page: page, latency: discoverDur})
 				a.hgContinueFeed(f)
 				return
 			}
-			applyPage()
+			a.hgApplyFeedPage(f, old, detach, cursor, page, discoverDur, err)
+		})
+	}()
+}
+
+func (a *app) hgApplyFeedPage(f, old *hgFeedState, detach func() bool, cursor string, page hg.Page[hg.Series], discoverDur time.Duration, err error) {
+	h := a.hg
+	hgTracef("stage=feed-page channel=%s elapsed=%s discovered=%s enriched=async items=%d",
+		f.channel, hgTraceDur(f.traceStart), discoverDur, len(page.Items))
+	if err != nil {
+		if old != nil {
+			if !hgFeedTerminal(err) && a.hgRefreshFirstPage(f, old, detach) {
+				return
+			}
+			old.refresh = nil
+			f.cancel()
+			a.toast = hgFeedError(err).Message
+			return
+		}
+		if (cursor != "" || f.seeded) && f.shown >= 0 && !f.advance &&
+			(f.index+1 < len(f.items) || len(f.prefetch) > 0) {
+			if len(f.prefetch) == 0 {
+				f.resetPrefetchBoundary()
+			}
+			hgTracef("stage=feed-live-error-deferred channel=%s elapsed=%s err=%v",
+				f.channel, hgTraceDur(f.traceStart), err)
+			return
+		}
+		f.err = hgFeedError(err)
+		f.resetPrefetchBoundary()
+		f.emptyPages = 0
+		f.clearWarm()
+		return
+	}
+	current := a.hgFeedSignals()
+	if old != nil {
+		f.seen[h.player.series.ID] = true
+		if old.index >= 0 && old.index < len(old.items) {
+			f.seen[old.items[old.index].ID] = true
+		}
+	}
+	added := a.hgMergeFeedPage(f, page.Items, current, f.seeded && cursor == "")
+	f.hasMore = page.HasMore && page.Cursor != "" && !f.cursors[page.Cursor]
+	if f.hasMore {
+		f.cursor = page.Cursor
+		f.cursors[page.Cursor] = true
+	}
+	if cursor == "" {
+		a.saveHGDiscoverCache(f.channel, page.Items)
+	}
+	if old != nil {
+		if added == 0 {
+			f.emptyPages++
+			if f.hasMore && f.emptyPages < hgFeedMaxEmpty {
+				a.hgFetchFeed(f, old, detach)
+				return
+			}
+			if a.hgRefreshFirstPage(f, old, detach) {
+				return
+			}
+			old.refresh = nil
+			f.cancel()
+			a.toast = "没有找到其他可推荐的剧"
+			return
+		}
+		detach()
+		old.refresh = nil
+		old.cancel()
+		old.clearWarm()
+		if old.channel == f.channel && f.hasMore {
+			for i, staged := range old.prefetch {
+				if staged.cursor == f.cursor {
+					f.prefetch = old.prefetch[i:]
+					break
+				}
+			}
+		}
+		old.clearPagePrefetch()
+		h.player.feed = f
+	}
+	if added == 0 {
+		f.emptyPages++
+		if f.hasMore && f.emptyPages >= hgFeedMaxEmpty {
+			f.err = hg.ErrorInfo{Kind: hg.ErrKindOther, Message: "连续多页没有可推荐的剧", Retryable: true}
+			return
+		}
+	} else {
+		f.emptyPages = 0
+		start := max(f.shown+1, f.retained)
+		current.rank(f.items[start:], f.offset+start, f.reasons)
+	}
+	a.hgSaveFeedSnapshot(f)
+	a.hgContinueFeed(f)
+	enrichSignals := current
+	enrichItems := slices.Clone(page.Items)
+	parent, svc, channel := f.ctx, h.svc, f.channel
+	go func() {
+		start := time.Now()
+		enrichSignals.enrich(parent, svc, enrichItems)
+		hgTracef("stage=feed-enrich channel=%s dur=%s", channel, hgTraceDur(start))
+		a.post(func() {
+			if parent.Err() == nil {
+				a.hgApplyFeedEnrichment(f, enrichItems, enrichSignals)
+			}
 		})
 	}()
 }
@@ -497,7 +517,6 @@ func (a *app) hgSeedFeed(f *hgFeedState) int {
 		if series.ID == "" || f.seen[series.ID] {
 			continue
 		}
-		f.seen[series.ID] = true
 		if meta, ok := signals.metadata[series.ID]; ok {
 			series.Category = hgFirstNonEmpty(series.Category, meta.Category)
 			if len(meta.Tags) > 0 {
@@ -507,6 +526,7 @@ func (a *app) hgSeedFeed(f *hgFeedState) int {
 		if signals.blocked(series) {
 			continue
 		}
+		f.seen[series.ID] = true
 		f.items = append(f.items, series)
 		added++
 	}
@@ -537,11 +557,12 @@ func (a *app) hgMergeFeedPage(f *hgFeedState, items []hg.Series, signals hgFeedS
 		if f.seen[series.ID] && !pending[series.ID] {
 			continue
 		}
-		f.seen[series.ID] = true
 		delete(pending, series.ID)
 		if signals.blocked(series) {
+			delete(f.seen, series.ID)
 			continue
 		}
+		f.seen[series.ID] = true
 		f.items = append(f.items, series)
 		added++
 	}
@@ -560,6 +581,7 @@ func (a *app) hgApplyFeedEnrichment(f *hgFeedState, items []hg.Series, signals h
 	if start >= len(f.items) {
 		return
 	}
+	signals.prefs = a.hgReadFeedPreferences()
 	meta := make(map[string]hg.Series, len(items))
 	for _, series := range items {
 		if series.ID != "" {
@@ -577,6 +599,7 @@ func (a *app) hgApplyFeedEnrichment(f *hgFeedState, items []hg.Series, signals h
 		}
 		if signals.blocked(item) {
 			delete(f.reasons, item.ID)
+			delete(f.seen, item.ID)
 			continue
 		}
 		pending = append(pending, item)
@@ -605,7 +628,7 @@ func (a *app) hgContinueFeed(f *hgFeedState) {
 			return
 		}
 		if f.hasMore {
-			if !f.applyPrefetchedPage() {
+			if !a.hgApplyPrefetchedPage(f) {
 				a.hgFetchFeedPage()
 			}
 			return
@@ -621,46 +644,54 @@ func (a *app) hgContinueFeed(f *hgFeedState) {
 }
 
 func (f *hgFeedState) clearPagePrefetch() {
-	if f.prefetch != nil && f.prefetch.timer != nil {
-		f.prefetch.timer.Stop()
-	}
 	f.prefetch = nil
+	f.prefetching = false
+	f.resetPrefetchBoundary()
 }
 
-func (f *hgFeedState) applyPrefetchedPage() bool {
-	if f.prefetch == nil || f.prefetch.apply == nil {
+func (f *hgFeedState) resetPrefetchBoundary() {
+	if f.prefetchTimer != nil {
+		f.prefetchTimer.Stop()
+		f.prefetchTimer = nil
+	}
+	f.prefetchLowWaterAt = time.Time{}
+}
+
+func (a *app) hgApplyPrefetchedPage(f *hgFeedState) bool {
+	if len(f.prefetch) == 0 {
 		return false
 	}
-	apply := f.prefetch.apply
-	f.clearPagePrefetch()
-	apply()
+	staged := f.prefetch[0]
+	f.prefetch = slices.Delete(f.prefetch, 0, 1)
+	if len(f.prefetch) == 0 {
+		f.prefetch = nil
+	}
+	f.resetPrefetchBoundary()
+	a.hgApplyFeedPage(f, nil, nil, staged.cursor, staged.page, staged.latency, nil)
 	return true
 }
 
 func (a *app) hgAdmitPrefetchedPage(f *hgFeedState) bool {
-	prefetch := f.prefetch
 	remaining := len(f.items) - f.index - 1
-	if prefetch == nil {
-		return false
-	}
-	if prefetch.lowWaterAt.IsZero() {
-		if remaining >= hgFeedLowWater {
+	if f.prefetchLowWaterAt.IsZero() {
+		if remaining >= hgFeedLowWater || (len(f.prefetch) == 0 && !f.prefetching) {
 			return false
 		}
-		prefetch.lowWaterAt = time.Now()
+		f.prefetchLowWaterAt = time.Now()
 	}
-	if prefetch.apply == nil {
+	if len(f.prefetch) == 0 {
 		return false
 	}
-	delay := time.Until(prefetch.lowWaterAt.Add(prefetch.latency))
+	delay := time.Until(f.prefetchLowWaterAt.Add(f.prefetch[0].latency))
 	if remaining == 0 || delay <= 0 {
-		return f.applyPrefetchedPage()
+		return a.hgApplyPrefetchedPage(f)
 	}
-	if prefetch.timer == nil {
-		prefetch.timer = time.AfterFunc(delay, func() {
+	if f.prefetchTimer == nil {
+		boundary := f.prefetchLowWaterAt
+		f.prefetchTimer = time.AfterFunc(delay, func() {
 			a.post(func() {
-				if a.hgActiveFeed() == f && f.ctx.Err() == nil && f.prefetch == prefetch {
-					f.applyPrefetchedPage()
+				if a.hgActiveFeed() == f && f.ctx.Err() == nil && f.prefetchLowWaterAt == boundary {
+					a.hgApplyPrefetchedPage(f)
 				}
 			})
 		})
@@ -759,6 +790,7 @@ func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int, skipUnavailable 
 	prefs := hgFeedSignalSnapshot{prefs: a.hgReadFeedPreferences()}
 	if next > f.shown && prefs.blocked(series) {
 		delete(f.reasons, series.ID)
+		delete(f.seen, f.items[next].ID)
 		f.items = append(f.items[:next], f.items[next+1:]...)
 		if next < f.retained {
 			f.retained--

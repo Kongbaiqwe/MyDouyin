@@ -792,6 +792,9 @@ func TestHGFeedEnrichmentRunsAfterFirstPicture(t *testing.T) {
 	}
 	unblock()
 	hgFeedWait(t, a, func() bool { return !slices.Contains(hgFeedIDs(f.items), "live-2") })
+	if f.seen["live-2"] {
+		t.Fatal("candidate removed by enrichment is still marked seen")
+	}
 	if a.hg.player.series.ID != "live-1" {
 		t.Fatalf("enriched blocking replaced visible series: %s", a.hg.player.series.ID)
 	}
