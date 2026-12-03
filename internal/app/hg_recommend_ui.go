@@ -23,6 +23,7 @@ func (a *app) hgParkRecommendation() {
 	f.clearWarm()
 	f.refresh = nil
 	f.loading = false
+	f.clearPagePrefetch()
 	// A canceled page has not committed its cursor; resume may fetch it again.
 	a.hgReleaseActivePlayer()
 	h.parkedFeed.listLoading = false

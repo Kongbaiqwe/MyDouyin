@@ -15,6 +15,7 @@ const (
 	hgFeedBackBuffer   = 12
 	hgFeedPageItems    = 6
 	hgFeedLowWater     = 2 * hgFeedPageItems
+	hgFeedFetchWater   = 4 * hgFeedPageItems
 	hgFeedPrewarmAhead = 3
 	hgFeedNavDebounce  = 200 * time.Millisecond
 	hgFeedMaxEmpty     = 3
@@ -47,6 +48,14 @@ type hgFeedState struct {
 	retained                           int
 	resumeSeries                       hg.Series
 	refresh                            *hgFeedState
+	prefetch                           *hgFeedPagePrefetch
+}
+
+type hgFeedPagePrefetch struct {
+	lowWaterAt time.Time
+	latency    time.Duration
+	apply      func()
+	timer      *time.Timer
 }
 
 type hgFeedWarm struct {
@@ -54,8 +63,18 @@ type hgFeedWarm struct {
 	cancel                   context.CancelFunc
 	episodes                 []hg.Episode
 	playback                 *hg.Playback
+	listReady, resolved      chan struct{}
 	expires                  time.Time
 	timer                    *time.Timer
+}
+
+func (w *hgFeedWarm) readyPlayback() *hg.Playback {
+	select {
+	case <-w.resolved:
+		return w.playback
+	default:
+		return nil
+	}
 }
 
 func (f *hgFeedState) clearWarm() {
@@ -102,7 +121,13 @@ func (f *hgFeedState) takeWarm(series, quality string) *hgFeedWarm {
 			continue
 		}
 		f.warms = append(f.warms[:i], f.warms[i+1:]...)
-		if len(warm.episodes) == 0 || warm.expires.IsZero() || !time.Now().Before(warm.expires) {
+		select {
+		case <-warm.listReady:
+		default:
+			stopHGFeedWarm(warm)
+			return nil
+		}
+		if len(warm.episodes) == 0 || !time.Now().Before(warm.expires) {
 			stopHGFeedWarm(warm)
 			return nil
 		}
@@ -199,6 +224,7 @@ func hgResetFeed(f *hgFeedState, channel string) {
 	f.seeded = false
 	f.retained = 0
 	f.resumeSeries = hg.Series{}
+	f.clearPagePrefetch()
 	if f.page != nil {
 		f.page.title = channel
 	}
@@ -228,6 +254,7 @@ func (a *app) hgStartFeed(channel string, refresh bool) {
 		quality = h.player.quality
 		old.cancel()
 		old.clearWarm()
+		old.clearPagePrefetch()
 		a.hgReleaseActivePlayer()
 	} else {
 		a.hgStopPlayer()
@@ -299,7 +326,7 @@ func (a *app) hgRefreshFeed(old *hgFeedState, channel string) {
 }
 
 func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
-	if f == nil || f.loading || !f.hasMore || f.stopped {
+	if f == nil || f.loading || f.prefetch != nil || !f.hasMore || f.stopped {
 		return
 	}
 	h := a.hg
@@ -309,19 +336,36 @@ func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
 	}
 	f.loading = true
 	svc, cursor := h.svc, f.cursor
+	parent, channel := f.ctx, f.channel
+	var prefetch *hgFeedPagePrefetch
+	if old == nil && cursor != "" && len(f.items)-f.index-1 >= hgFeedLowWater {
+		prefetch = &hgFeedPagePrefetch{}
+		f.prefetch = prefetch
+	}
 	signals := a.hgFeedSignals()
 	enrichSignals := signals
 	enrichSignals.metadata = maps.Clone(signals.metadata)
 	go func() {
-		ctx, cancel := context.WithTimeout(f.ctx, hgRequestTimeout)
+		ctx, cancel := context.WithTimeout(parent, hgRequestTimeout)
 		defer cancel()
 		discoverStart := time.Now()
-		page, err := svc.Discover(ctx, f.channel, cursor)
-		discoverDur := hgTraceDur(discoverStart)
-		hgTracef("stage=feed-discover channel=%s dur=%s items=%d err=%v", f.channel, discoverDur, len(page.Items), err)
-		a.post(func() {
+		page, err := svc.Discover(ctx, channel, cursor)
+		discoverDur := time.Since(discoverStart)
+		hgTracef("stage=feed-discover channel=%s dur=%s items=%d err=%v", channel, discoverDur, len(page.Items), err)
+		enrichPage := func() {
+			enrichItems := slices.Clone(page.Items)
+			enrichStart := time.Now()
+			enrichSignals.enrich(parent, svc, enrichItems)
+			hgTracef("stage=feed-enrich channel=%s dur=%s", channel, hgTraceDur(enrichStart))
+			a.post(func() {
+				if parent.Err() == nil {
+					a.hgApplyFeedEnrichment(f, enrichItems, enrichSignals)
+				}
+			})
+		}
+		applyPage := func() {
 			active := a.hgActiveFeed()
-			if f.ctx.Err() != nil || (old == nil && active != f) ||
+			if parent.Err() != nil || (old == nil && active != f) ||
 				(old != nil && (active != old || old.refresh != f || h.top() != old.page)) {
 				return
 			}
@@ -350,6 +394,7 @@ func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
 				f.clearWarm()
 				return
 			}
+			defer func() { go enrichPage() }()
 			current := a.hgFeedSignals()
 			for id, metadata := range signals.metadata {
 				if len(current.metadata[id].Tags) == 0 && (len(metadata.Tags) > 0 || len(hgFeedLabels(current.metadata[id])) == 0) {
@@ -390,6 +435,7 @@ func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
 				old.refresh = nil
 				old.cancel()
 				old.clearWarm()
+				old.clearPagePrefetch()
 				h.player.feed = f
 			}
 			if added == 0 {
@@ -405,18 +451,18 @@ func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
 			}
 			a.hgSaveFeedSnapshot(f)
 			a.hgContinueFeed(f)
-		})
-		if err != nil {
-			return
 		}
-		// Enrichment only informs candidates the viewer has not reached yet.
-		// Keep it off the first-picture path and merge its metadata afterwards.
-		enrichItems := slices.Clone(page.Items)
-		enrichStart := time.Now()
-		enrichSignals.enrich(f.ctx, svc, enrichItems)
-		hgTracef("stage=feed-enrich channel=%s dur=%s", f.channel, hgTraceDur(enrichStart))
 		a.post(func() {
-			a.hgApplyFeedEnrichment(f, enrichItems, enrichSignals)
+			if prefetch != nil {
+				if a.hgActiveFeed() != f || parent.Err() != nil || f.prefetch != prefetch {
+					return
+				}
+				f.loading = false
+				prefetch.apply, prefetch.latency = applyPage, discoverDur
+				a.hgContinueFeed(f)
+				return
+			}
+			applyPage()
 		})
 	}()
 }
@@ -543,6 +589,9 @@ func (a *app) hgApplyFeedEnrichment(f *hgFeedState, items []hg.Series, signals h
 }
 
 func (a *app) hgContinueFeed(f *hgFeedState) {
+	if a.hgAdmitPrefetchedPage(f) {
+		return
+	}
 	if f.advance && !f.stopped && f.err.Kind == hg.ErrKindNone && a.hg.top() == f.page {
 		hp := a.hg.player
 		for next := f.index + 1; next < len(f.items); next++ {
@@ -556,18 +605,67 @@ func (a *app) hgContinueFeed(f *hgFeedState) {
 			return
 		}
 		if f.hasMore {
-			a.hgFetchFeedPage()
+			if !f.applyPrefetchedPage() {
+				a.hgFetchFeedPage()
+			}
 			return
 		}
 		f.advance = false
 		f.manualGeneration = 0
 		a.toast = "频道已无更多短剧"
 	}
-	if !f.stopped && f.err.Kind == hg.ErrKindNone && len(f.items)-f.index-1 < hgFeedLowWater &&
-		(f.retained == 0 || f.index+1 >= f.retained && f.advance) {
+	if !f.stopped && f.err.Kind == hg.ErrKindNone && len(f.items)-f.index-1 < hgFeedFetchWater {
 		a.hgFetchFeedPage()
 	}
 	a.hgPrewarmFeed(f)
+}
+
+func (f *hgFeedState) clearPagePrefetch() {
+	if f.prefetch != nil && f.prefetch.timer != nil {
+		f.prefetch.timer.Stop()
+	}
+	f.prefetch = nil
+}
+
+func (f *hgFeedState) applyPrefetchedPage() bool {
+	if f.prefetch == nil || f.prefetch.apply == nil {
+		return false
+	}
+	apply := f.prefetch.apply
+	f.clearPagePrefetch()
+	apply()
+	return true
+}
+
+func (a *app) hgAdmitPrefetchedPage(f *hgFeedState) bool {
+	prefetch := f.prefetch
+	remaining := len(f.items) - f.index - 1
+	if prefetch == nil {
+		return false
+	}
+	if prefetch.lowWaterAt.IsZero() {
+		if remaining >= hgFeedLowWater {
+			return false
+		}
+		prefetch.lowWaterAt = time.Now()
+	}
+	if prefetch.apply == nil {
+		return false
+	}
+	delay := time.Until(prefetch.lowWaterAt.Add(prefetch.latency))
+	if remaining == 0 || delay <= 0 {
+		return f.applyPrefetchedPage()
+	}
+	if prefetch.timer == nil {
+		prefetch.timer = time.AfterFunc(delay, func() {
+			a.post(func() {
+				if a.hgActiveFeed() == f && f.ctx.Err() == nil && f.prefetch == prefetch {
+					f.applyPrefetchedPage()
+				}
+			})
+		})
+	}
+	return false
 }
 
 func (a *app) hgStepSeries(delta int) {
@@ -711,8 +809,10 @@ func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int, skipUnavailable 
 	if warm != nil {
 		hp.episodes = warm.episodes
 		hp.epIdx = hgFeedResumeIndex(h, series.ID, warm.episodes)
-		if ep, ok := hp.currentEpisode(); ok && warm.episode == ep.ID && warm.playback != nil && !hg.IsExpired(*warm.playback, time.Now()) {
-			hp.prefetchEpID, hp.prefetchPB = ep.ID, warm.playback
+		if ep, ok := hp.currentEpisode(); ok && warm.episode == ep.ID {
+			hp.feedWarm = warm
+		} else {
+			stopHGFeedWarm(warm)
 		}
 		f.page.episodes = hp.episodes
 	}
@@ -760,7 +860,8 @@ func (a *app) hgPrewarmFeed(f *hgFeedState) {
 func (a *app) startHGFeedWarm(f *hgFeedState, series hg.Series, quality string, svc hg.Service) {
 	h := a.hg
 	ctx, cancel := context.WithTimeout(f.ctx, hgRequestTimeout)
-	warm := &hgFeedWarm{series: series.ID, quality: quality, cancel: cancel}
+	warm := &hgFeedWarm{series: series.ID, quality: quality, cancel: cancel,
+		listReady: make(chan struct{}), resolved: make(chan struct{})}
 	f.warms = append(f.warms, warm)
 	progress, _ := hgMergedProgress(h, series.ID)
 	go func() {
@@ -773,6 +874,11 @@ func (a *app) startHGFeedWarm(f *hgFeedState, series hg.Series, quality string, 
 		var resolveDur time.Duration
 		if err == nil && len(eps) > 0 {
 			ep = eps[hgResumeEpisodeIndex(eps, progress)]
+			warm.episodes, warm.episode = eps, ep.ID
+		}
+		warm.expires = time.Now().Add(hgFeedWarmTTL)
+		close(warm.listReady)
+		if len(warm.episodes) > 0 {
 			resolveStart := time.Now()
 			pb, err = svc.ResolvePlayback(ctx, ep.ID)
 			resolveDur = hgTraceDur(resolveStart)
@@ -780,17 +886,17 @@ func (a *app) startHGFeedWarm(f *hgFeedState, series hg.Series, quality string, 
 		if err == nil {
 			err = ctx.Err()
 		}
+		if err == nil && len(pb.Streams) > 0 && !hg.IsExpired(pb, time.Now()) {
+			warm.playback = &pb
+		}
+		close(warm.resolved)
 		hgTracef("stage=feed-warm series=%s episode=%s list=%s resolve=%s total=%s err=%v",
 			series.ID, ep.ID, listDur, resolveDur, hgTraceDur(start), err)
 		a.post(func() {
 			if a.hgActiveFeed() != f || !f.ownsWarm(warm) {
 				return
 			}
-			warm.episodes, warm.episode, warm.expires = eps, ep.ID, time.Now().Add(hgFeedWarmTTL)
-			if err == nil && len(pb.Streams) > 0 && !hg.IsExpired(pb, time.Now()) {
-				warm.playback = &pb
-			}
-			warm.timer = time.AfterFunc(hgFeedWarmTTL, func() {
+			warm.timer = time.AfterFunc(time.Until(warm.expires), func() {
 				a.post(func() {
 					if a.hgActiveFeed() == f && f.ownsWarm(warm) {
 						f.dropWarm(warm.series)

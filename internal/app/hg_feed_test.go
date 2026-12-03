@@ -186,25 +186,36 @@ func TestHGFeedRestoresPositionThenRefreshesFromEmptyCursor(t *testing.T) {
 	writeJSONAtomic(path, saved)
 	a.hgEnsureFeed("")
 	f := a.hgActiveFeed()
-	if f.index != 1 || a.hg.player.series.ID != "second-season" || f.loading {
+	if f.index != 1 || a.hg.player.series.ID != "second-season" || !f.loading {
 		t.Fatalf("restore: index=%d series=%q loading=%v", f.index, a.hg.player.series.ID, f.loading)
+	}
+	select {
+	case cursor := <-cursors:
+		if cursor != "next" {
+			t.Fatalf("initial restore used cursor %q", cursor)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("initial restore did not fetch its continuation")
 	}
 	a.hgSelectRoot(hgRootTrack)
 	a.hgSelectRoot(hgRootDiscover)
 	a.hgEnsureFeed("")
 	f = a.hgActiveFeed()
-	if f.index != 1 || a.hg.player.series.ID != "second-season" || f.loading {
+	if f.index != 1 || a.hg.player.series.ID != "second-season" || !f.loading {
 		t.Fatal("returning from another root lost the position")
 	}
 	a.hgStepSeries(1)
-	if a.hg.player.series.ID != "third" || f.loading {
-		t.Fatal("the queued next item should play before pagination")
+	if a.hg.player.series.ID != "third" {
+		t.Fatal("the queued next item should play during pagination")
 	}
 	f.lastNav = time.Time{}
 	a.hgStepSeries(1)
 	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "fourth" })
-	if cursor := <-cursors; cursor != "next" || !slices.Equal(hgFeedIDs(f.items), []string{"first", "second", "third", "fourth"}) {
-		t.Fatalf("continuation cursor=%q queue=%v", cursor, hgFeedIDs(f.items))
+	if got := hgFeedIDs(f.items); !slices.Equal(got, []string{"first", "second", "third", "fourth"}) {
+		t.Fatalf("continuation queue=%v", got)
+	}
+	if cursor := <-cursors; cursor != "next" {
+		t.Fatalf("continuation used cursor %q", cursor)
 	}
 	oldPlayer := a.hg.player
 	oldPlayerCtx := oldPlayer.seriesCtx
@@ -589,7 +600,7 @@ func TestHGFeedWarmTransfersOnceAndClosesOnExit(t *testing.T) {
 	quality := a.hg.player.quality
 	hgFeedWait(t, a, func() bool {
 		warm := f.warmFor("second", quality)
-		return warm != nil && warm.playback != nil
+		return warm != nil && warm.readyPlayback() != nil
 	})
 	a.hgStepSeries(1)
 	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "second" && a.hg.player.pl.vp != nil })
@@ -600,7 +611,7 @@ func TestHGFeedWarmTransfersOnceAndClosesOnExit(t *testing.T) {
 	var third *hgFeedWarm
 	hgFeedWait(t, a, func() bool {
 		third = f.warmFor("third", quality)
-		return third != nil && third.playback != nil
+		return third != nil && third.readyPlayback() != nil
 	})
 	third.expires = time.Now().Add(-time.Second)
 	f.lastNav = time.Time{}

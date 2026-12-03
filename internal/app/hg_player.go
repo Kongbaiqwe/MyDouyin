@@ -101,6 +101,7 @@ func (h *hgStageHUD) hongguo(key string, now time.Time, px, py float32, over boo
 // per-series progress checkpointing, danmaku playback, and the episode drawer.
 type hgPlayer struct {
 	feed            *hgFeedState
+	feedWarm        *hgFeedWarm
 	viewing         bool
 	skipUnavailable bool
 	feedWatch       time.Duration
@@ -1080,6 +1081,8 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 	gen := hp.loadGen
 	svc := h.svc
 	quality := hp.quality
+	feedWarm := hp.feedWarm
+	hp.feedWarm = nil
 	native := a.win != nil && media.NativeAvailable
 	customOpen := a.openHGStream != nil
 	feed := hp.feed != nil
@@ -1198,11 +1201,22 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			pl  players
 			err error
 		)
-		cached := cachedPB != nil && !hg.IsExpired(*cachedPB, time.Now())
 		resolveStart := time.Now()
+		if feedWarm != nil {
+			stop := context.AfterFunc(ctx, feedWarm.cancel)
+			select {
+			case <-feedWarm.resolved:
+				cachedPB = feedWarm.readyPlayback()
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+			stop()
+			feedWarm.cancel()
+		}
+		cached := cachedPB != nil && !hg.IsExpired(*cachedPB, time.Now())
 		if cached {
 			pb = *cachedPB
-		} else {
+		} else if err == nil {
 			pb, err = resolveFresh()
 		}
 		if cached {
@@ -1358,6 +1372,7 @@ func (a *app) hgStopPlayer() {
 	if f := a.hgActiveFeed(); f != nil {
 		f.cancel()
 		f.clearWarm()
+		f.clearPagePrefetch()
 	}
 	a.hgReleaseActivePlayer()
 	if a.theater || a.fullScreen() {
