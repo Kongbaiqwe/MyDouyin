@@ -711,7 +711,11 @@ func (a *app) settingsBody(c *ui.Context) {
 					act := keyActions[id]
 					r := a.keyRec
 					if r == nil || r.id != id {
-						row(act.what, "", func() {
+						desc := ""
+						if id == actBoss {
+							desc = onOff(a.bossErr != "", a.bossErr, "暂停并藏起窗口，再按一次回来；在别的程序里也能按")
+						}
+						row(act.what, desc, func() {
 							b := ui.ButtonBase(c.Key("key-" + act.id)).FocusRing(false).Label("修改" + act.what + "的快捷键")
 							pill(b, a.bound(id).name, onOff(b.Hovered(), pal.accent, pal.hairline))
 							if b.Clicked() {
@@ -732,7 +736,7 @@ func (a *app) settingsBody(c *ui.Context) {
 							a.keyRec = nil
 						}
 						if r.other == actNone {
-							pill(rec, "按下新的快捷键，Esc 取消", pal.accent)
+							pill(rec, "按下新的快捷键，Esc 取消，⌫ 清除", pal.accent)
 							return
 						}
 						rec.Children(func() {

@@ -462,6 +462,10 @@ func (a *app) hgStepSeries(delta int) {
 }
 
 func (a *app) hgNavigatePlayer(delta int) {
+	if hp := a.hg.player; hp != nil && hp.shuffle {
+		a.hgFeedStep(delta)
+		return
+	}
 	if a.hgActiveFeed() == nil {
 		a.hgStepEpisode(delta)
 		return

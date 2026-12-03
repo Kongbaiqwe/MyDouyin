@@ -385,6 +385,56 @@ func TestKeyBindingSettings(t *testing.T) {
 		t.Fatalf("after 恢复默认: %s", b)
 	}
 
+	// Keys with ⌘ (Ctrl off macOS) can be bound, but for the window's and
+	// the system's own (#48).
+	tt.Scroll(550, 200, 0, -5000) // back to the top of 快捷键
+	tt.Advance(time.Second)
+	tt.Frame()
+	clickScrolledIntoView(t, a, tt, "修改清屏的快捷键")
+	tt.Frame()
+	tt.Key(ui.Cmd, ui.Key1)
+	tt.Frame()
+	if !tt.HasText("留给了「窗口快捷键」") {
+		t.Fatalf("⌘1 while recording: %q", tt.Texts())
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyJ)
+	tt.Frame()
+	if a.keyRec != nil || a.bound(actClear).combos[0] != (keyCombo{ui.Cmd | ui.Shift, ui.KeyJ}) {
+		t.Fatalf("⌘⇧J while recording: 清屏 %q, %q", a.bound(actClear).name, tt.Texts())
+	}
+
+	// 老板键 has no key until one is bound, and only one another app's
+	// typing cannot need: with Ctrl, Alt or ⌘, or an F key.
+	if a.bound(actBoss).name != "未设置" {
+		t.Fatalf("老板键 by default: %q", a.bound(actBoss).name)
+	}
+	clickScrolledIntoView(t, a, tt, "修改老板键的快捷键")
+	tt.Frame()
+	tt.Key(0, ui.KeyB)
+	tt.Frame()
+	if a.keyRec == nil || !tt.HasText("老板键在别的程序里也生效") {
+		t.Fatalf("B for 老板键: %q", tt.Texts())
+	}
+	tt.Key(ui.Ctrl|ui.Alt, ui.KeyB)
+	tt.Frame()
+	if a.keyRec != nil || a.bound(actBoss).combos[0].accelerator() != "Ctrl+Alt+B" {
+		t.Fatalf("Ctrl+Alt+B for 老板键: %v", a.bound(actBoss).combos)
+	}
+	again := &app{}
+	again.loadSettings(file)
+	if again.bound(actBoss).name != a.bound(actBoss).name {
+		t.Fatalf("老板键 read back as %q", again.bound(actBoss).name)
+	}
+	clickScrolledIntoView(t, a, tt, "修改老板键的快捷键")
+	tt.Frame()
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if a.keyRec != nil || a.bound(actBoss).name != "未设置" {
+		t.Fatalf("⌫ for 老板键: %q", a.bound(actBoss).name)
+	}
+	clickScrolledIntoView(t, a, tt, "恢复默认")
+	tt.Frame()
+
 	// Rebinding a global player key onto X must swap both Douyin's X and
 	// Hongguo's X so neither disjoint mode stays in conflict with it.
 	a.bindKey(actSpeedUp, keyCombo{0, ui.KeyX})

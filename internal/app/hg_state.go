@@ -25,6 +25,7 @@ const (
 	hgRootNew
 	hgRootTrack
 	hgRootOrbit // retired; retained for the dormant Orbit implementation
+	hgRootFeed
 )
 
 func (r hgRootKind) title() string {
@@ -41,6 +42,8 @@ func (r hgRootKind) title() string {
 		return "新剧"
 	case hgRootTrack:
 		return "追剧"
+	case hgRootFeed:
+		return "刷剧"
 	default:
 		return "推荐"
 	}
@@ -198,6 +201,13 @@ type hgApp struct {
 	discChannel string
 	discPages   map[string]*hgSeriesList
 
+	// 刷剧 (hg_shuffle.go)
+	feed     []hg.Series
+	feedIdx  int
+	feedSeen map[string]bool
+	feedNav  time.Time  // the last move to another drama
+	feedFrom hgRootKind // where Back from 刷剧 goes
+
 	// Rank
 	rankContent  string
 	rankBoard    string
@@ -279,6 +289,7 @@ func newHGApp(cfg hg.Config) *hgApp {
 		root:           hgRootDiscover,
 		discChannel:    hgDiscoverChannels[0],
 		discPages:      map[string]*hgSeriesList{},
+		feedSeen:       map[string]bool{},
 		rankSeen:       map[string]bool{},
 		filterSelected: map[string]string{},
 		filterResult:   newHGSeriesList(),
@@ -405,7 +416,13 @@ func (h *hgApp) saveDetailCache(p *hgPage) {
 }
 
 func (a *app) hgPop() {
-	if a.hg == nil || len(a.hg.stack) == 0 {
+	if a.hg == nil {
+		return
+	}
+	if len(a.hg.stack) == 0 {
+		if a.hg.root == hgRootFeed {
+			a.hg.root = a.hg.feedFrom
+		}
 		return
 	}
 	last := a.hg.stack[len(a.hg.stack)-1]
@@ -422,6 +439,9 @@ func (a *app) hgPop() {
 	}
 	a.hg.stack[len(a.hg.stack)-1] = nil
 	a.hg.stack = a.hg.stack[:len(a.hg.stack)-1]
+	if a.hg.root == hgRootFeed && len(a.hg.stack) == 0 {
+		a.hg.root = a.hg.feedFrom
+	}
 }
 
 func (a *app) hgSelectRoot(r hgRootKind) {
@@ -429,7 +449,7 @@ func (a *app) hgSelectRoot(r hgRootKind) {
 }
 
 func (a *app) hgSelectRootWithLoad(r hgRootKind, load bool) {
-	if r >= hgRootOrbit {
+	if r == hgRootOrbit || r > hgRootFeed {
 		return
 	}
 	h := a.ensureHG()
@@ -443,6 +463,13 @@ func (a *app) hgSelectRootWithLoad(r hgRootKind, load bool) {
 	h.parkedFeed, h.forYouOpen = nil, false
 	h.sugSeq++
 	h.findFocus = false
+	if r == hgRootFeed {
+		if h.root == hgRootFeed {
+			h.feedIdx = len(h.feed) // 刷剧 again: another drama
+		} else {
+			h.feedFrom = h.root
+		}
+	}
 	if h.root != r {
 		h.closeStackPrefetch()
 		h.root = r
@@ -501,6 +528,8 @@ func (a *app) hgEnsureRootLoaded() {
 		a.hgEnsureNewLoaded()
 	case hgRootTrack:
 		// Local HistoryStore; read directly on render.
+	case hgRootFeed:
+		a.hgFeedEnsure()
 	}
 }
 
@@ -526,6 +555,8 @@ func (a *app) hgRefreshRoot() {
 	case hgRootTrack:
 		h.trackList = ui.ListState{}
 		a.hgRefreshCloud()
+	case hgRootFeed:
+		a.hgFeedEnsure()
 	}
 }
 
@@ -580,6 +611,12 @@ func (a *app) hgRetryIfErrored() {
 			a.hgLoadNewReleases(len(h.newResult.items) == 0)
 		} else if !h.newCalendar && h.newPicks.err.Kind != hg.ErrKindNone {
 			a.hgLoadNewPicks()
+		}
+	case hgRootFeed:
+		for _, ch := range hgDiscoverChannels {
+			if l := h.discoverList(ch); l.err.Kind != hg.ErrKindNone {
+				a.hgLoadDiscover(ch, len(l.items) == 0)
+			}
 		}
 	}
 }
@@ -637,6 +674,9 @@ func (a *app) hgLoadDiscover(channel string, reset bool) {
 			l.cursor = nextCursor
 			a.saveHGDiscoverCache(channel, l.items)
 			a.onHGOrbitChannelLoaded(h, channel)
+			if a.mode == modeHongguo && h.root == hgRootFeed && h.top() == nil {
+				a.hgFeedEnsure()
+			}
 		})
 	}()
 }
