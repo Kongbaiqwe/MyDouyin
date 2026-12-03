@@ -87,7 +87,7 @@ func TestWindowsLivePhotoReduceMotionCompletes(t *testing.T) {
 		http.ServeFile(w, r, path)
 	}))
 	defer server.Close()
-	post := liveAlbum("p", 1, "", map[int]time.Duration{0: 2 * time.Second})
+	post := liveAlbum("p", 1, "https://x.test/m.mp3", map[int]time.Duration{0: 2 * time.Second})
 	post.Album.Photos[0].LiveVideoURL = server.URL + "/clip.mp4"
 	a, tt, _ := newAlbumAppWith(t, func(a *app) {
 		a.openLivePhoto = a.openLiveClip
