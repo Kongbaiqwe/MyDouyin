@@ -477,7 +477,7 @@ func TestAlbumNavPinsHUDAndPhotoViewer(t *testing.T) {
 func TestCollectAlbum(t *testing.T) {
 	a, tt, _ := newAlbumApp(t, albumVideo("p", 2, ""))
 	var kinds []int
-	a.setSaved = func(_ string, kind int, _ bool) error { kinds = append(kinds, kind); return nil }
+	a.setSaved = func(v dy.Video, _ bool) error { kinds = append(kinds, v.AwemeType); return nil }
 	tt.Key(0, ui.KeyC)
 	waitFor(t, a, tt, func() bool { return len(kinds) == 1 })
 	if kinds[0] != 68 {

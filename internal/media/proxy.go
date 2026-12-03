@@ -294,6 +294,18 @@ func newRouteToken() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
+// queryNamesMP3 reports whether rawURL says in its query that it is MP3:
+// TikTok's music addresses carry mime_type=audio_mpeg while their server
+// answers Content-Type video/mp4.
+func queryNamesMP3(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	mt := strings.ToLower(u.Query().Get("mime_type"))
+	return mt == "audio_mpeg" || mt == "audio/mpeg"
+}
+
 func urlExt(rawURL, fallback string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -681,7 +693,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			route.cachedType = "application/vnd.apple.mpegurl"
 			route.cachedAt = time.Now()
 		} else if vod && !wantManifest {
-			if urlExt(source, "") == "" && strings.Contains(strings.ToLower(ct), "audio/mpeg") {
+			if urlExt(source, "") == "" && (strings.Contains(strings.ToLower(ct), "audio/mpeg") || queryNamesMP3(source)) {
 				ext = ".mp3"
 			}
 			if resp.StatusCode == http.StatusPartialContent {

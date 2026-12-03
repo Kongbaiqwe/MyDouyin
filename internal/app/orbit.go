@@ -761,7 +761,7 @@ func (a *app) relationsDialog(c *ui.Context) {
 				})
 				if b.Clicked() {
 					d.open = false
-					a.openAuthor(a.cur(), u.Name, u.ID)
+					a.openAuthorHandle(a.cur(), u.Name, u.ID, u.Handle)
 				}
 				a.followPill(c, u.ID, u.UID, u.Name, fallback)
 			})

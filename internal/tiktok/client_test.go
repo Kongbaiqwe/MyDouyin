@@ -105,7 +105,7 @@ func TestParseItemsSelectsH264AndQualities(t *testing.T) {
 		t.Fatalf("got %d videos, want 1", len(vs))
 	}
 	v := vs[0]
-	if v.ID != "741234567890" || v.Author != "Alice" || v.AuthorID != "MS4wLjABAAAA_alice" {
+	if v.ID != "741234567890" || v.Author != "Alice" || v.AuthorID != "MS4wLjABAAAA_alice" || v.AuthorHandle != "alice_tt" {
 		t.Fatalf("unexpected video meta: %+v", v)
 	}
 	// Default smart pick prefers smallest H.264 stream (720P).
@@ -790,7 +790,7 @@ func writes(c *Client) map[string]error {
 	return map[string]error{
 		"SetLiked":        c.SetLiked("11", true),
 		"SetCommentLiked": c.SetCommentLiked("11", "c1", false, true),
-		"SetSaved":        c.SetSaved("11", true),
+		"SetSaved":        c.SetSaved("11", "MS4w_bob", true),
 		"SetFollowed":     follow,
 		"PublishComment":  publish,
 	}
@@ -891,5 +891,53 @@ func TestFollowersSendBackCursors(t *testing.T) {
 	}
 	if len(queries) != 2 || !strings.Contains(queries[0], "scene=67&count=30&maxCursor=0&minCursor=0") || !strings.Contains(queries[1], "scene=67&count=30&maxCursor=1700000000&minCursor=1690000000") {
 		t.Fatalf("queries = %q", queries)
+	}
+}
+
+func TestProfileWithHandle(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
+	c, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	var pageFetches []string
+	c.SetWeb(&stubWeb{reply: func(js string) ([]byte, error) {
+		if strings.Contains(js, "webapp.user-detail") {
+			pageFetches = append(pageFetches, js)
+			if !strings.Contains(js, `fetch("/@carol_tt"`) {
+				t.Errorf("unexpected page fetch js: %s", js[:min(80, len(js))])
+			}
+			return []byte(`{"user":{"id":"2001","uniqueId":"carol_tt","nickname":"Carol","secUid":"MS4w_carol","signature":"hello"},"stats":{"followerCount":10,"followingCount":3,"heartCount":42}}`), nil
+		}
+		return json.Marshal(map[string]any{"status": 200, "text": `{}`})
+	}})
+
+	u, err := c.ProfileWithHandle("MS4w_carol", "carol_tt")
+	if err != nil {
+		t.Fatalf("ProfileWithHandle with handle: %v", err)
+	}
+	if u.ID != "MS4w_carol" || u.Handle != "carol_tt" || u.Name != "Carol" || u.Followers != 10 || u.Following != 3 || u.Liked != 42 {
+		t.Fatalf("ProfileWithHandle = %+v", u)
+	}
+	if len(pageFetches) != 1 {
+		t.Fatalf("expected 1 /@handle page fetch, got %d", len(pageFetches))
+	}
+
+	pageFetches = nil
+	if _, err := c.ProfileWithHandle("MS4w_carol", ""); err == nil {
+		t.Fatal("ProfileWithHandle with empty handle: expected error, got nil")
+	}
+	if len(pageFetches) != 0 {
+		t.Fatalf("expected no /@handle fetch when handle is empty for MS4w secUid, got %d", len(pageFetches))
+	}
+
+	cm := (ttComment{
+		CID:  "c1",
+		Text: "hi",
+		User: ttCommentUser{SecUID: "MS4w_carol", UniqueID: "carol_tt", Nickname: "Carol"},
+	}).toComment()
+	if cm.AuthorID != "MS4w_carol" || cm.AuthorHandle != "carol_tt" {
+		t.Fatalf("toComment = %+v", cm)
 	}
 }

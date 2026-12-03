@@ -38,6 +38,21 @@ func hgFeedWait(t *testing.T, a *app, done func() bool) {
 	}
 }
 
+func TestHGFeedScopeOverridesChannelAndPersists(t *testing.T) {
+	a := newHGFeedTest(t, &playerStubHGService{})
+	a.hgFeedScope = "漫剧"
+	a.hgStartFeed("真人剧", false)
+	if feed := a.hgActiveFeed(); feed == nil || feed.channel != "漫剧" {
+		t.Fatalf("feed scope not applied: %+v", feed)
+	}
+	a.saveSettings()
+	loaded := &app{}
+	loaded.loadSettings(a.settingsFile)
+	if loaded.hgFeedScope != "漫剧" {
+		t.Fatalf("restored scope = %q", loaded.hgFeedScope)
+	}
+}
+
 func TestHGFeedRestoresPositionThenRefreshesFromEmptyCursor(t *testing.T) {
 	channel := hgDiscoverChannels[0]
 	cursors := make(chan string, 8)

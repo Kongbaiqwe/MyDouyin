@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -618,5 +619,56 @@ func TestTikTokAuthorVideosHeldBack(t *testing.T) {
 	drain(t, a, func() bool { return sh.author.msg != "" })
 	if sh.author.msg != ttPostsHeldBack {
 		t.Fatalf("TA的作品: %q", sh.author.msg)
+	}
+}
+
+// In MyTikTok (#42): 收藏 sends the author's secUid as TikTok's web app does;
+// the LIVE list, whose API TikTok took away, says so and stops asking; what
+// is watched or put in 稍后再看 is not written to Douyin.
+func TestTikTokWritesAndGoneAPI(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var collect string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/item/collect/":
+			collect = r.URL.RawQuery
+			io.WriteString(w, `{"status_code":0}`)
+		default: // as TikTok answers a path it has no API at
+			io.WriteString(w, `{"status_code":0,"status_msg":"url doesn't match"}`)
+		}
+	}))
+	defer srv.Close()
+	c, err := tiktok.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetBaseURLForTest(srv.URL)
+	feed := &page{title: "For You", done: true}
+	a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 16)})
+	a.tt = c
+	a.swapVideoState(true)
+	a.mode, a.signedIn = modeTikTok, true
+	var douyin []string
+	a.sendWatched = func(id, _ string, _ int) error { douyin = append(douyin, "watched "+id); return nil }
+	a.setLater = func(id string, _ bool) error { douyin = append(douyin, "later "+id); return nil }
+
+	s := &slot{v: dy.Video{ID: "71", AuthorID: "MS4w_bob"}}
+	a.collect(s)
+	drain(t, a, func() bool { return !s.saving })
+	if !strings.Contains(collect, "itemId=71") || !strings.Contains(collect, "secUid=MS4w_bob") || !s.v.Saved {
+		t.Fatalf("collect sent %q, saved %v, toast %q", collect, s.v.Saved, a.toast)
+	}
+
+	live := &page{title: "直播", next: c.LiveRooms()}
+	a.more(live)
+	drain(t, a, func() bool { return !live.fetching })
+	if !live.done || !strings.Contains(live.msg, "没有这个列表的接口") {
+		t.Fatalf("live page: done %v, msg %q", live.done, live.msg)
+	}
+
+	a.markWatched(s.v)
+	a.toggleLater(s.v)
+	if len(douyin) != 0 || len(a.watched) != 0 {
+		t.Fatalf("written to Douyin from MyTikTok: %v, queued %d", douyin, len(a.watched))
 	}
 }

@@ -519,6 +519,14 @@ func TestClassifyError(t *testing.T) {
 			wantOpenSetting: true,
 		},
 		{
+			// #66: Windows could not read the SQLite store holding the HEVC
+			// extension's registration; reinstalling through the button is a no-op.
+			name:      "mf app repository unreadable",
+			err:       errors.New("video: Media Foundation could not play the video (error 4, 0x87af010a)"),
+			wantKind:  ErrKindCodecUnsupported,
+			wantRetry: true,
+		},
+		{
 			name:      "mf source error with no codec hresult",
 			err:       errors.New("video: Media Foundation could not play the video (error 4, 0xc00d36c4)"),
 			wantKind:  ErrKindOther,

@@ -623,6 +623,88 @@ func usePersistentTestConfig(t *testing.T) {
 	}
 }
 
+// liveSearchReply is the live search's answer in the shape recorded
+// 2026-12-03: each room is a JSON string in lives.rawdata; one has ended.
+func liveSearchReply(rooms ...string) string {
+	type entry struct {
+		Type  int `json:"type"`
+		Lives struct {
+			Raw string `json:"rawdata"`
+		} `json:"lives"`
+	}
+	r := struct {
+		Code    int     `json:"status_code"`
+		Data    []entry `json:"data"`
+		HasMore int     `json:"has_more"`
+		Cursor  int     `json:"cursor"`
+	}{Cursor: 15}
+	for _, raw := range rooms {
+		e := entry{Type: 1}
+		e.Lives.Raw = raw
+		r.Data = append(r.Data, e)
+	}
+	b, _ := json.Marshal(r)
+	return string(b)
+}
+
+// The live search lists the rooms on air found, which open as the live
+// list's do; one that has ended is left out.
+func TestSearchLive(t *testing.T) {
+	var asked *http.Request
+	body := liveSearchReply(
+		`{"id_str":"9","status":2,"title":"巅峰赛","owner":{"nickname":"国一野猪","sec_uid":"s9","web_rid":"645585351083"},"stream_url":{"hls_pull_url":"http://pull-hls.test/9.m3u8"}}`,
+		`{"id_str":"8","status":4,"title":"下播了","owner":{"nickname":"别人","web_rid":"1"},"stream_url":{"hls_pull_url":"http://pull-hls.test/8.m3u8"}}`)
+	c := &Client{http: &http.Client{Transport: funcRT(func(r *http.Request) (*http.Response, error) {
+		asked = r
+		return &http.Response{StatusCode: 200, Status: "200 OK", Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}, signer: sign.New(ua)}
+	c.login.Store(&login{cookie: "sessionid=s"})
+	vs, err := c.SearchLive("王者荣耀")()
+	if err != nil || len(vs) != 1 {
+		t.Fatalf("rooms: %+v %v", vs, err)
+	}
+	if v := vs[0]; v.Live == nil || v.Live.WebRID != "645585351083" || v.Author != "国一野猪" || v.Desc != "巅峰赛" || !strings.HasPrefix(v.Live.HLS, "https://") {
+		t.Fatalf("room %+v %+v", v, v.Live)
+	}
+	if q := asked.URL.Query(); asked.URL.Path != "/aweme/v1/web/live/search/" || q.Get("search_channel") != "aweme_live" || q.Get("keyword") != "王者荣耀" {
+		t.Fatalf("asked %s", asked.URL)
+	}
+}
+
+// The live list goes on past a page of rooms already shown, as one with no
+// login gets often, and ends after three such pages in a row.
+func TestLiveRoomsPastRepeats(t *testing.T) {
+	roomJSON := func(id string) string {
+		return `{"type":1,"data":{"id_str":"` + id + `","owner":{"nickname":"n` + id + `","web_rid":"` + id + `"},"stream_url":{"hls_pull_url":"http://pull-hls.test/` + id + `.m3u8"}}}`
+	}
+	pages := []string{"1,2", "1,2", "3", "3", "3", "3", "4"}
+	asked := 0
+	c := &Client{http: &http.Client{Transport: funcRT(func(r *http.Request) (*http.Response, error) {
+		var entries []string
+		for _, id := range strings.Split(pages[min(asked, len(pages)-1)], ",") {
+			entries = append(entries, roomJSON(id))
+		}
+		asked++
+		body := `{"status_code":0,"data":[` + strings.Join(entries, ",") + `]}`
+		return &http.Response{StatusCode: 200, Status: "200 OK", Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}, signer: sign.New(ua)}
+	c.login.Store(&login{cookie: "ttwid=t"})
+	next := c.LiveRooms()
+	var got []string
+	for range 4 {
+		vs, err := next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range vs {
+			got = append(got, v.Author)
+		}
+	}
+	if fmt.Sprint(got) != "[n1 n2 n3]" || asked != 6 {
+		t.Fatalf("got %v after %d pages", got, asked)
+	}
+}
+
 // testGuard saves ticket guard material of a key and certificate made up.
 func testGuard(t *testing.T) {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

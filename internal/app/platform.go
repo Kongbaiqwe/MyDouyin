@@ -466,6 +466,11 @@ func (a *app) loadTikTokAccount() {
 	}()
 }
 
+// douyinSave is Douyin's 收藏 as setSaved takes it.
+func douyinSave(c *dy.Client) func(dy.Video, bool) error {
+	return func(v dy.Video, on bool) error { return c.SetSaved(v.ID, v.AwemeType, on) }
+}
+
 // swapVideoState trades the short-video surface's state (pages, account, and
 // where writes go) between Douyin's and TikTok's, as switchMode enters or
 // leaves MyTikTok, whose media it has released already. Leaving MyTikTok for
@@ -484,7 +489,7 @@ func (a *app) swapVideoState(toTikTok bool) {
 		a.dySnap = snap
 		tt := a.tt
 		a.setLiked = tt.SetLiked
-		a.setSaved = func(id string, _ int, on bool) error { return tt.SetSaved(id, on) }
+		a.setSaved = func(v dy.Video, on bool) error { return tt.SetSaved(v.ID, v.AuthorID, on) }
 		a.setFollowed = tt.SetFollowed
 		a.likeComment = tt.SetCommentLiked
 		a.publishComment = tt.PublishComment
@@ -512,7 +517,7 @@ func (a *app) swapVideoState(toTikTok bool) {
 		a.ttSnap = snap
 		if a.c != nil {
 			a.setLiked = a.c.SetLiked
-			a.setSaved = a.c.SetSaved
+			a.setSaved = douyinSave(a.c)
 			a.setFollowed = a.c.SetFollowed
 			a.likeComment = a.c.SetCommentLiked
 			a.publishComment = a.c.PublishComment

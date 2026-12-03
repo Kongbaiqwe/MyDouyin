@@ -69,9 +69,17 @@ func (a *app) prepareAlbum(ctx context.Context, s *slot) {
 	cancel := s.cancel
 	go func() {
 		var fresh *dy.Video
-		if cached && v.ID != "" && a.c != nil {
+		if cached && v.ID != "" && a.c != nil && !a.isTikTok() {
 			if fv, err := a.c.Video(v.ID); err == nil && fv.IsAlbum() {
 				v, fresh = fv, &fv
+			}
+		}
+		// TikTok's lists leave out the music's address; its item detail has it.
+		if a.isTikTok() && a.tt != nil && v.ID != "" && v.Album.MusicURL == "" {
+			if fv, err := a.tt.Video(v.ID); err == nil && fv.IsAlbum() && fv.Album.MusicURL != "" {
+				v, fresh = fv, &fv
+			} else if err != nil {
+				log.Printf("tiktok: detail of photo post %s: %v", v.ID, err)
 			}
 		}
 		var music musicPlayer
@@ -225,7 +233,7 @@ func (a *app) refreshPhotos(s *slot) {
 // the signed addresses of a list loaded long ago, or of the disk cache,
 // expired.
 func (a *app) refreshAlbum(s *slot) {
-	if s.photosFresh || a.c == nil {
+	if s.photosFresh || a.c == nil || a.isTikTok() { // a.c reads Douyin, not TikTok
 		return
 	}
 	s.photosFresh = true

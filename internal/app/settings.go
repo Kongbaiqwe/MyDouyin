@@ -46,6 +46,7 @@ type settings struct {
 	HGViewHintSeen bool     `json:"hgViewingHintSeen,omitempty"`
 	HGSignerURL    string   `json:"hgSignerURL,omitempty"`
 	HGSignerToken  string   `json:"hgSignerToken,omitempty"`
+	HGFeedScope    string   `json:"hgFeedScope,omitempty"`
 	HGDataDir      string   `json:"hgDataDir,omitempty"`    // 红果's own cache folder; "" is the system defaults
 	ProxyURL       string   `json:"proxyUrl,omitempty"`     // TikTok's proxy, http(s):// or socks5://; "" finds the system's
 	TikTokRegion   string   `json:"tiktokRegion,omitempty"` // e.g. "US", "JP", "GB"
@@ -106,6 +107,7 @@ func (s settings) equal(other settings) bool {
 		s.HGViewHintSeen == other.HGViewHintSeen &&
 		s.HGSignerURL == other.HGSignerURL &&
 		s.HGSignerToken == other.HGSignerToken &&
+		s.HGFeedScope == other.HGFeedScope &&
 		s.HGDataDir == other.HGDataDir &&
 		s.ProxyURL == other.ProxyURL &&
 		s.TikTokRegion == other.TikTokRegion &&
@@ -168,6 +170,9 @@ func (a *app) loadSettings(file string) {
 	a.hgViewingHintSeen = s.HGViewHintSeen
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
 	a.hgSignerToken = strings.TrimSpace(s.HGSignerToken)
+	if s.HGFeedScope == "真人剧" || s.HGFeedScope == "漫剧" {
+		a.hgFeedScope = s.HGFeedScope
+	}
 	a.setHGConfiguredDataDir(s.HGDataDir)
 	if dir := a.hgConfiguredDataDir(); dir != "" && a.hgDataRoot() == "" {
 		a.toast = "红果本地缓存目录不存在，已回落到默认位置：" + dir
@@ -290,6 +295,7 @@ func (a *app) currentWithFlags(flags *settingsFlags) settings {
 		HGViewHintSeen: a.hgViewingHintSeen,
 		HGSignerURL:    strings.TrimSpace(a.hgSignerURL),
 		HGSignerToken:  strings.TrimSpace(a.hgSignerToken),
+		HGFeedScope:    a.hgFeedScope,
 		HGDataDir:      a.hgConfiguredDataDir(),
 		ProxyURL:       a.proxyURL,
 		TikTokRegion:   region,

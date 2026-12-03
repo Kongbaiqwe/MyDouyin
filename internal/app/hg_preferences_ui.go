@@ -51,6 +51,25 @@ func hgUITogglePreference(values []string, value string, on bool) []string {
 
 func (a *app) hgPreferenceSettings(c *ui.Context, group func(string, func()), row func(string, string, func())) {
 	p := a.hgUIPreferences()
+	group("刷剧", func() {
+		row("内容范围", "选择刷剧推荐的类型", func() {
+			labels := []string{"全部", "真人剧", "漫剧"}
+			label := a.hgFeedScope
+			if label == "" {
+				label = labels[0]
+			}
+			if ui.Select(c.Key("hg-feed-scope"), &label, labels).Width(140).Label("刷剧内容范围").Changed() {
+				if label == labels[0] {
+					label = ""
+				}
+				a.hgFeedScope = label
+				if feed := a.hgActiveFeed(); feed != nil && !a.hg.player.viewing {
+					a.hgStartFeed(label, false)
+				}
+				a.saveSettings()
+			}
+		})
+	})
 	// Old profiles used the strength to turn personalization off. Preserve
 	// that state and give the master switch a strength to restore on enable.
 	if p.Strength == "off" {

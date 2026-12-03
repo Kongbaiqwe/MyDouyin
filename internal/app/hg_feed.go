@@ -77,6 +77,9 @@ func (a *app) hgEnsureFeed(channel string) {
 }
 
 func (a *app) hgStartFeed(channel string, refresh bool) {
+	if a.hgFeedScope != "" {
+		channel = a.hgFeedScope
+	}
 	var saved hgFeedSnapshot
 	if !refresh {
 		saved = a.hgLoadFeedSnapshot(channel)

@@ -138,6 +138,12 @@ func ClassifyError(err error) ErrorInfo {
 			CanInstallCodec: true,
 			Code:            mf.hr,
 		}
+	case isMF && mf.appRepositoryUnreadable():
+		return ErrorInfo{
+			Kind:      ErrKindCodecUnsupported,
+			Message:   fmt.Sprintf("Windows 读不出 HEVC 视频扩展的注册信息（%#x）。请到 设置 › 应用 › HEVC 视频扩展 › 高级选项 点「修复」或「重置」后重启 MyDouyin；不行再卸载重装扩展，或以管理员身份运行 sfc /scannow", mf.hr),
+			Retryable: true,
+		}
 	case isMF && (mf.code == mfErrAborted || mf.code == mfErrNetwork), isNoPictureStall(err):
 		return ErrorInfo{
 			Kind:            ErrKindNetwork,
@@ -231,6 +237,14 @@ func (f mfFailure) httpStatus() int {
 		return int(f.hr & 0xffff)
 	}
 	return 0
+}
+
+// appRepositoryUnreadable reports an HRESULT of FACILITY_SQLITE (0x87AFxxxx,
+// as 0x87af010a SQLITE_IOERR_READ in #66): Windows failed reading the SQLite
+// store where it keeps the HEVC extension's package registration, so a retry
+// or the one-click install, which skips a package already there, cannot help.
+func (f mfFailure) appRepositoryUnreadable() bool {
+	return f.hr&0xffff0000 == 0x87af0000
 }
 
 // codecMissing reports that no decoder took the stream on: Windows found no

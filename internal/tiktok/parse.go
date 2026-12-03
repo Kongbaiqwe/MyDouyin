@@ -132,8 +132,58 @@ type ttItem struct {
 			Peak     *float64 `json:"Peak"`     // linear, e.g. 0.79433
 		} `json:"volumeInfo"`
 	} `json:"video"`
-	Stats   ttStats `json:"stats"`
-	StatsV2 ttStats `json:"statsV2"`
+	Stats     ttStats      `json:"stats"`
+	StatsV2   ttStats      `json:"statsV2"`
+	ImagePost *ttImagePost `json:"imagePost"` // a photo post (/photo/): its pictures in place of a video
+	Music     ttMusic      `json:"music"`
+}
+
+// ttImagePost is a TikTok photo post's pictures.
+type ttImagePost struct {
+	Images []struct {
+		ImageURL struct {
+			URLList []string `json:"urlList"`
+		} `json:"imageURL"`
+		ImageWidth  int `json:"imageWidth"`
+		ImageHeight int `json:"imageHeight"`
+	} `json:"images"`
+}
+
+// ttMusic is the sound under an item; a photo post plays it over its pictures.
+type ttMusic struct {
+	PlayURL string `json:"playUrl"`
+	Title   string `json:"title"`
+}
+
+// ttAlbum is it's pictures and music when it is a photo post, nil otherwise,
+// in the shape the 图文 player of the Douyin mode shows.
+func ttAlbum(it ttItem) *dy.PhotoAlbum {
+	if it.ImagePost == nil {
+		return nil
+	}
+	var photos []dy.Photo
+	for _, im := range it.ImagePost.Images {
+		u := firstValidHTTPURL(im.ImageURL.URLList)
+		if u == "" {
+			continue
+		}
+		fallback := u
+		for _, cand := range im.ImageURL.URLList {
+			if strings.Contains(strings.ToLower(cand), ".jpeg") || strings.Contains(strings.ToLower(cand), ".jpg") {
+				fallback = cand
+				break
+			}
+		}
+		photos = append(photos, dy.Photo{URL: u, FallbackURL: fallback, W: im.ImageWidth, H: im.ImageHeight})
+	}
+	if len(photos) == 0 {
+		return nil
+	}
+	return &dy.PhotoAlbum{
+		Photos:     photos,
+		MusicURL:   firstValidHTTPURL([]string{it.Music.PlayURL}),
+		MusicTitle: it.Music.Title,
+	}
 }
 
 // UnmarshalJSON keeps Collected tolerant of TikTok payloads where itemControl
@@ -333,8 +383,12 @@ func parseItems(items []ttItem) []dy.Video {
 	out := make([]dy.Video, 0, len(items))
 	for _, it := range items {
 		playURL, w, h, size, qs := pickTikTokPlayURL(it)
-		if playURL == "" {
+		album := ttAlbum(it)
+		if playURL == "" && album == nil {
 			continue
+		}
+		if album != nil && (w == 0 || h == 0) {
+			w, h = album.Photos[0].W, album.Photos[0].H
 		}
 		likes := int(it.Stats.DiggCount)
 		if likes == 0 {
@@ -355,6 +409,10 @@ func parseItems(items []ttItem) []dy.Video {
 		authorName := firstNonEmpty(it.Author.Nickname, it.Author.UniqueID)
 		cover := firstNonEmpty(it.Video.Cover, it.Video.OriginCover, it.Video.DynamicCover)
 		originCover := firstNonEmpty(it.Video.OriginCover, it.Video.Cover)
+		if album != nil {
+			cover = firstNonEmpty(cover, album.Photos[0].URL)
+			originCover = firstNonEmpty(originCover, album.Photos[0].URL)
+		}
 		avatar := firstNonEmpty(it.Author.AvatarThumb, it.Author.AvatarMed)
 		var loudness media.LoudnessMeta
 		if vi := it.Video.VolumeInfo; vi != nil && vi.Loudness != nil {
@@ -387,6 +445,7 @@ func parseItems(items []ttItem) []dy.Video {
 			Author:         authorName,
 			AuthorID:       firstNonEmpty(it.Author.SecUID, it.Author.UniqueID),
 			AuthorUID:      it.Author.ID,
+			AuthorHandle:   it.Author.UniqueID,
 			AuthorFollow:   it.Author.Relation,
 			Size:           size,
 			PlayURL:        playURL,
@@ -407,6 +466,7 @@ func parseItems(items []ttItem) []dy.Video {
 			Qualities:      qs,
 			Subtitles:      parseAllSubtitleTracks(it.Video.SubtitleInfos, it.Video.CLAInfo.CaptionInfos),
 			Loudness:       loudness,
+			Album:          album,
 		})
 	}
 	return out
@@ -488,15 +548,16 @@ func (c ttComment) toComment() dy.Comment {
 		avatar = c.User.AvatarCamel
 	}
 	return dy.Comment{
-		ID:       c.CID,
-		Text:     c.Text,
-		Author:   firstNonEmpty(c.User.Nickname, c.User.UniqueID, c.User.UniqueCamel),
-		AuthorID: firstNonEmpty(c.User.SecUID, c.User.SecUIDCamel, c.User.UniqueID, c.User.UniqueCamel),
-		Avatar:   avatar,
-		ReplyTo:  c.ReplyToNickname,
-		Likes:    int(c.DiggCount),
-		Liked:    c.UserDigged == 1,
-		Replies:  int(c.ReplyCommentTot),
-		Time:     time.Unix(int64(c.CreateTime), 0),
+		ID:           c.CID,
+		Text:         c.Text,
+		Author:       firstNonEmpty(c.User.Nickname, c.User.UniqueID, c.User.UniqueCamel),
+		AuthorID:     firstNonEmpty(c.User.SecUID, c.User.SecUIDCamel, c.User.UniqueID, c.User.UniqueCamel),
+		AuthorHandle: firstNonEmpty(c.User.UniqueID, c.User.UniqueCamel),
+		Avatar:       avatar,
+		ReplyTo:      c.ReplyToNickname,
+		Likes:        int(c.DiggCount),
+		Liked:        c.UserDigged == 1,
+		Replies:      int(c.ReplyCommentTot),
+		Time:         time.Unix(int64(c.CreateTime), 0),
 	}
 }

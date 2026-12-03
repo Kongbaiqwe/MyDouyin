@@ -697,6 +697,10 @@ func (c *Client) callDirect(method, fullURL, body string) ([]byte, error) {
 	return b, nil
 }
 
+// ErrNoSuchAPI is TikTok's answer to a path it has no API at: status 0 and
+// "url doesn't match", which reads as success unless checked for.
+var ErrNoSuchAPI = errors.New("TikTok 网页版已经没有这个接口了（url doesn't match）")
+
 func checkTikTokStatus(b []byte) error {
 	var st struct {
 		StatusCode  int    `json:"statusCode"`
@@ -714,6 +718,16 @@ func checkTikTokStatus(b []byte) error {
 	}
 	if code == 10000 || st.VerifyEvent != "" {
 		return ErrVerify
+	}
+	// TikTok answers a path it has no API at with status 0 and this message:
+	// not a success.
+	if code == 0 && strings.EqualFold(firstNonEmpty(st.StatusMsg, st.StatusMsg2), "url doesn't match") {
+		return ErrNoSuchAPI
+	}
+	// "request ghosted": TikTok took the write and dropped it, answering as
+	// if it went through.
+	if code == 0 && strings.EqualFold(firstNonEmpty(st.StatusMsg, st.StatusMsg2), "request ghosted") {
+		return errors.New("TikTok 没有接受这次操作，可能把这台设备当成了机器人（request ghosted）")
 	}
 	if code == 8 || code == 2483 || code == 2154 || code == 10004 {
 		return ErrNeedLogin
@@ -994,16 +1008,30 @@ func (c *Client) SearchUsers(keyword string) ([]dy.User, error) {
 // Profile fetches a creator's profile by secUid or uniqueId. Given a
 // uniqueId, a failed /api/user/detail/ falls back to the creator's page.
 func (c *Client) Profile(secUID string) (dy.User, error) {
+	return c.ProfileWithHandle(secUID, "")
+}
+
+// ProfileWithHandle fetches a creator's profile by secUid (or uniqueId).
+// When /api/user/detail/ fails or returns empty, it falls back to /@handle
+// using handle (or secUID itself when it is already a uniqueId).
+func (c *Client) ProfileWithHandle(secUID, handle string) (dy.User, error) {
 	u, err := c.userDetail(secUID)
 	if err == nil && u.ID == "" {
 		err = errors.New("tiktok: user detail is empty")
 	}
-	if err != nil && !strings.HasPrefix(secUID, "MS4w") {
-		if pu, perr := c.profileFromPage(secUID); perr == nil {
+	if err == nil {
+		return u, nil
+	}
+	handle = strings.TrimSpace(handle)
+	if handle == "" && !strings.HasPrefix(secUID, "MS4w") {
+		handle = secUID
+	}
+	if handle != "" {
+		if pu, perr := c.profileFromPage(handle); perr == nil {
 			return pu, nil
 		}
 	}
-	return u, err
+	return dy.User{}, err
 }
 
 func (c *Client) userDetail(secUID string) (dy.User, error) {
@@ -1360,12 +1388,13 @@ func (c *Client) SetCommentLiked(videoID, commentID string, _ bool, on bool) err
 }
 
 // SetSaved bookmarks or unbookmarks a TikTok video via the authenticated WebView.
-func (c *Client) SetSaved(id string, on bool) error {
-	action := "0"
+// The web app sends the author's secUid along (collectVideo).
+func (c *Client) SetSaved(id, authorSecUID string, on bool) error {
+	action := "2" // the web app's ITEM_CANCEL_COLLECT
 	if on {
-		action = "1"
+		action = "1" // ITEM_COLLECT
 	}
-	b, err := c.call(http.MethodPost, "/api/commit/item/collect/", fmt.Sprintf("aweme_id=%s&action=%s", url.QueryEscape(id), action), "")
+	b, err := c.call(http.MethodPost, "/api/item/collect/", fmt.Sprintf("itemId=%s&action=%s&secUid=%s", url.QueryEscape(id), action, url.QueryEscape(authorSecUID)), "")
 	if err != nil {
 		return err
 	}
@@ -1378,13 +1407,26 @@ func (c *Client) SetFollowed(uid, secUID string, on bool) (int, error) {
 	if on {
 		typ = "1"
 	}
-	q := fmt.Sprintf("user_id=%s&sec_user_id=%s&type=%s", url.QueryEscape(uid), url.QueryEscape(secUID), typ)
-	b, err := c.call(http.MethodPost, "/api/commit/follow/user/", q, "")
+	// As TikTok's web app sends it (postCommitFollowUser): from 18, channel Hot.
+	q := fmt.Sprintf("user_id=%s&sec_user_id=%s&type=%s&action_type=%s&from=18&channel_id=0&from_pre=0&fromWeb=1",
+		url.QueryEscape(uid), url.QueryEscape(secUID), typ, typ)
+	b, err := c.call(http.MethodPost, "/api/follow/", q, "") // the web app's postCommitFollowUserV2
 	if err != nil {
 		return 0, err
 	}
 	if err := checkTikTokStatus(b); err != nil {
 		return 0, err
+	}
+	// The reply says where the follow stands; a status 0 alone is no proof
+	// it was made.
+	var r struct {
+		FollowStatus *int `json:"follow_status"`
+	}
+	if json.Unmarshal(b, &r) == nil && r.FollowStatus != nil {
+		if on && *r.FollowStatus == 0 {
+			return 0, errors.New("TikTok 没有关注上（follow_status 0）")
+		}
+		return *r.FollowStatus, nil
 	}
 	if on {
 		return 1, nil

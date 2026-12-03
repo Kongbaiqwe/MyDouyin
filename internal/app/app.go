@@ -422,9 +422,10 @@ type app struct {
 	sendShare      func(v dy.Video, u dy.User) error
 
 	// setLiked, setSaved, and setFollowed write to Douyin; a test puts its own.
-	// setSaved takes the item's dy.Video.AwemeType, 68 for a 图文 post.
+	// setSaved takes the whole item: Douyin wants its AwemeType (68 for a 图文
+	// post), TikTok its author's secUid.
 	setLiked    func(id string, on bool) error
-	setSaved    func(id string, awemeType int, on bool) error
+	setSaved    func(v dy.Video, on bool) error
 	setFollowed func(uid, secUID string, on bool) (int, error)
 	followState map[string]int  // latest follow_status by sec_uid (0, 1, 2)
 	followBusy  map[string]bool // follow/unfollow request in flight by sec_uid
@@ -457,6 +458,7 @@ type app struct {
 	watchFlush  bool
 	watchTimer  *time.Timer
 	historyWait int // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
+	historyFind string
 
 	settingsOpen bool // the settings dialog (settings.go)
 	upd          updates
@@ -500,6 +502,7 @@ type app struct {
 	hgViewingHintSeen             bool
 	hgSignerURL                   string
 	hgSignerToken                 string
+	hgFeedScope                   string
 	hgLikedDraft, hgDislikedDraft string
 	hgLikedBox, hgDislikedBox     ui.Handle
 	hgClearLearningArmed          bool
@@ -615,6 +618,54 @@ func (a *app) showMine(name string) {
 	}
 }
 
+// findInHistory opens the videos of 观看历史 whose caption or author holds
+// every word of query, paging through it from the top on a pager of its
+// own, so that 观看历史 itself stays as it was scrolled (#61).
+func (a *app) findInHistory(query string) {
+	h := a.mine["观看历史"]
+	words := strings.Fields(strings.ToLower(query))
+	if h == nil || h.restart == nil || len(words) == 0 {
+		return
+	}
+	q := &page{title: "观看历史里的「" + strings.Join(strings.Fields(query), " ") + "」", grid: true, covers: h.covers}
+	q.next = historyMatches(h.restart(), words, func(n int) {
+		a.post(func() {
+			if q.fetching {
+				q.msg = fmt.Sprintf("已找过 %d 条观看记录…", n)
+			}
+		})
+	})
+	a.open(q)
+}
+
+// historyMatches pages through src giving only the videos whose caption or
+// author holds every one of words (lower-cased). A page of src with none goes
+// on to the next, since an empty page ends a list; scanned is told how many
+// videos it has looked at so far.
+func historyMatches(src dy.Pager[dy.Video], words []string, scanned func(int)) dy.Pager[dy.Video] {
+	n := 0
+	return func() ([]dy.Video, error) {
+		for {
+			vs, err := src()
+			if err != nil || len(vs) == 0 {
+				return nil, err
+			}
+			n += len(vs)
+			var out []dy.Video
+			for _, v := range vs {
+				text := strings.ToLower(v.Desc + "\n" + v.Author)
+				if !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) }) {
+					out = append(out, v)
+				}
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+			scanned(n)
+		}
+	}
+}
+
 // showTab shows 精选's tab id, as it was left if it was open before.
 func (a *app) showTab(id int) {
 	p := a.tabPages[id]
@@ -638,8 +689,8 @@ func (a *app) collect(s *slot) {
 	if a.setSaved == nil {
 		return
 	}
-	save, kind := a.setSaved, s.v.AwemeType
-	a.write(s, &s.saving, &s.v.Saved, &s.v.Collects, func(id string, on bool) error { return save(id, kind, on) }, "收藏")
+	save, v := a.setSaved, s.v
+	a.write(s, &s.saving, &s.v.Saved, &s.v.Collects, func(_ string, on bool) error { return save(v, on) }, "收藏")
 }
 
 // followStatus returns the latest known follow status (0, 1, or 2) for secUID.
@@ -1071,7 +1122,7 @@ func (a *app) setLoudnessNorm(on bool) {
 // toggleLater puts v in 稍后再看, or takes it out: at once on screen, then
 // on Douyin, the screen put back if Douyin did not take it.
 func (a *app) toggleLater(v dy.Video) {
-	if a.setLater == nil || a.laterBusy[v.ID] || v.Live != nil {
+	if a.setLater == nil || a.isTikTok() || a.laterBusy[v.ID] || v.Live != nil { // setLater is Douyin's
 		return
 	}
 	if a.later == nil {
@@ -1558,7 +1609,8 @@ func (a *app) loadAuthorProfile(sh *sheet) {
 	var get func(string) (dy.User, error)
 	switch {
 	case a.isTikTok() && a.tt != nil:
-		get = a.tt.Profile
+		tt, handle := a.tt, sh.v.AuthorHandle
+		get = func(id string) (dy.User, error) { return tt.ProfileWithHandle(id, handle) }
 	case !a.isTikTok() && a.c != nil:
 		get = a.c.Profile
 	default:
@@ -2185,6 +2237,8 @@ func (a *app) more(p *page) {
 				switch {
 				case errors.Is(err, tiktok.ErrVerify) && p.authorID != "":
 					p.msg = ttPostsHeldBack
+				case errors.Is(err, tiktok.ErrNoSuchAPI): // asking again gets the same: stop, not retry each frame
+					p.msg, p.done = "TikTok 网页版已经没有这个列表的接口了，暂时看不了", true
 				case !errors.Is(err, dy.ErrVerify) || p.verifyPath == "":
 				case p.verified: // passed, and held back still: asking again would only flash the verification
 					p.msg, p.verified = "验证过了，抖音仍没给结果，稍后再搜一次", false
@@ -3145,12 +3199,17 @@ func (a *app) toggle() {
 	a.preloadNextVideo(a.cur())
 }
 
-// search opens the videos found for q, and the accounts above them.
+// search opens the videos found for q, and the accounts above them; from
+// Douyin's 直播 tab or a search of it, the rooms on air found for q.
 func (a *app) search(q string) {
 	if q = strings.TrimSpace(q); q != "" {
 		a.query = q
 		if a.hub != nil {
 			a.hub.RecordSearch(q, a.shortVideoSource())
+		}
+		if !a.isTikTok() && len(a.pages) > 0 && a.cur().isLiveOnly() {
+			a.open(&page{title: "直播搜索：" + q, next: a.c.SearchLive(q), grid: true, liveOnly: true, covers: liveCovers, verifyPath: dy.SearchLiveVerifyPath(q)})
+			return
 		}
 		if a.isTikTok() && a.tt != nil {
 			p := &page{title: "搜索：" + q, next: a.tt.Search(q), grid: true}
@@ -3202,6 +3261,12 @@ func (a *app) suggest() {
 // openAuthor opens a user's videos, their profile above, unless p is that
 // page already.
 func (a *app) openAuthor(p *page, name, id string) {
+	a.openAuthorHandle(p, name, id, "")
+}
+
+// openAuthorHandle is openAuthor with an optional handle (TikTok uniqueId)
+// for falling back to /@handle when /api/user/detail/ returns empty.
+func (a *app) openAuthorHandle(p *page, name, id, handle string) {
 	if id == "" || p.authorID == id {
 		return
 	}
@@ -3213,7 +3278,7 @@ func (a *app) openAuthor(p *page, name, id string) {
 		q := &page{title: "@" + name, authorID: id, next: a.tt.Posts(id), grid: true, covers: portraitCovers}
 		a.open(q)
 		go func() {
-			if u, err := a.tt.Profile(id); err == nil {
+			if u, err := a.tt.ProfileWithHandle(id, handle); err == nil {
 				a.post(func() { q.user = &u })
 			}
 		}()
@@ -3304,7 +3369,8 @@ func (a *app) selfCheck(dir string) {
 // would, logs when its picture first shows, then seeks to 60% (DY_YT_SEEK=s
 // to that second) as the progress bar does and logs when the picture plays
 // on from there, or with DY_YT_PLAY=s plays on to that second unseeked, and
-// quits. DY_YT_SHOT=file.png saves the home first, once its avatars are in. Run it with HOME pointed at a copy holding youtube-session.json and
+// quits. DY_YT_SHOT=file.png saves the home first, once its avatars are in.
+// Run it with HOME pointed at a copy holding youtube-session.json and
 // settings in the YouTube mode, so the user's own logins are not touched.
 func (a *app) ytCheck(ids []string) {
 	time.Sleep(2 * time.Second) // the window up
@@ -3463,7 +3529,7 @@ func Run() error {
 	a.photos.keep, a.photos.budget, a.photos.releasePixels = photoKeep, photoBudget, true
 	a.openMusic = openMusic
 	a.openLivePhoto = a.openLiveClip
-	a.setLiked, a.setSaved, a.likeComment = c.SetLiked, c.SetSaved, c.SetCommentLiked
+	a.setLiked, a.setSaved, a.likeComment = c.SetLiked, douyinSave(c), c.SetCommentLiked
 	a.setFollowed = c.SetFollowed
 	a.publishComment, a.uploadCommentImage = c.PublishComment, c.UploadCommentImage
 	a.replies = c.Replies
