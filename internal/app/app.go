@@ -182,24 +182,25 @@ const (
 // shows covers until one is clicked, then plays as the feed does, until
 // Escape brings the covers back.
 type page struct {
-	title        string
-	next         dy.Pager[dy.Video]
-	list         []*slot
-	grid         bool
-	playing      bool   // a grid page playing its idx
-	liveOnly     bool   // dedicated live tab or room page: never filtered by skipLive
-	sheetAway    *sheet // the panel the live room at idx put away: the next video opens it again (#29)
-	gridList     ui.ListState
-	idx          int
-	fetching     bool
-	emptyBatches int // consecutive upstream batches with no new entries after filtering
-	feedSeen     map[string]bool
-	gen          int  // counts refreshes: a page fetched before one is dropped
-	done         bool // next returned its last page
-	msg          string
-	paused       bool       // playback state while another page is open
-	authorID     string     // an author's works, where is_top is meaningful
-	covers       coverShape // the shape of the covers Douyin serves this list, which its cards take
+	title           string
+	next            dy.Pager[dy.Video]
+	list            []*slot
+	grid            bool
+	playing         bool   // a grid page playing its idx
+	liveOnly        bool   // dedicated live tab or room page: never filtered by skipLive
+	sheetAway       *sheet // the panel the live room at idx put away: the next video opens it again (#29)
+	gridList        ui.ListState
+	idx             int
+	fetching        bool
+	emptyBatches    int // consecutive upstream batches with no new entries after filtering
+	liveOnlyBatches int
+	feedSeen        map[string]bool
+	gen             int  // counts refreshes: a page fetched before one is dropped
+	done            bool // next returned its last page
+	msg             string
+	paused          bool       // playback state while another page is open
+	authorID        string     // an author's works, where is_top is meaningful
+	covers          coverShape // the shape of the covers Douyin serves this list, which its cards take
 
 	restart func() dy.Pager[dy.Video] // a root's list from the top, as refresh takes it; nil goes on with next
 
@@ -2000,16 +2001,24 @@ func (a *app) skipsLive(p *page) bool {
 // setSkipLive enables or disables automatic skipping of live rooms across mixed
 // video feeds while leaving dedicated live tabs untouched.
 func (a *app) setSkipLive(on bool) {
-	if a.skipLive && !on && a.feed != nil {
-		a.feed.emptyBatches = 0
-	}
-	a.skipLive = on
-	if !on {
-		return
-	}
 	var cur *page
 	if len(a.pages) > 0 {
 		cur = a.cur()
+	}
+	resumeFeed := false
+	if a.skipLive != on && a.feed != nil {
+		if a.feed.emptyBatches >= maxEmptySkipBatches {
+			a.feed.msg = ""
+		}
+		resumeFeed = a.feed.emptyBatches > 0 && cur != nil && (cur == a.feed || cur.from == a.feed)
+		a.feed.emptyBatches, a.feed.liveOnlyBatches = 0, 0
+	}
+	a.skipLive = on
+	if !on {
+		if resumeFeed {
+			a.fill()
+		}
+		return
 	}
 	curTouched := false
 	orbitTouched := false
@@ -2033,6 +2042,7 @@ func (a *app) setSkipLive(on bool) {
 		kept := p.list[:0]
 		for i, s := range p.list {
 			if s.v.Live != nil {
+				delete(p.feedSeen, s.v.ID)
 				a.release(s)
 				if i < p.idx {
 					removedBefore++
@@ -2116,7 +2126,7 @@ func (a *app) setSkipLive(on bool) {
 	pruneSnap(a.dySnap)
 	pruneSnap(a.ttSnap)
 
-	if curTouched && len(a.pages) > 0 {
+	if curTouched || resumeFeed {
 		a.fill()
 		a.syncLiveRoom(a.cur())
 	} else if orbitTouched && cur != nil && a.isHome(cur) {
@@ -2170,7 +2180,7 @@ func (a *app) more(p *page) {
 				}
 				return
 			}
-			p.msg, p.done, p.verified = "", len(vs) == 0, false
+			p.msg, p.done, p.verified = "", len(vs) == 0 && p != a.feed, false
 			existing := p.feedSeen
 			if existing == nil {
 				existing = make(map[string]bool, len(p.list))
@@ -2202,7 +2212,7 @@ func (a *app) more(p *page) {
 				added++
 			}
 			if added > 0 {
-				p.emptyBatches = 0
+				p.emptyBatches, p.liveOnlyBatches = 0, 0
 			}
 			a.onOrbitSourceLoaded(p, added)
 			var c *page
@@ -2211,9 +2221,12 @@ func (a *app) more(p *page) {
 			}
 			if added == 0 && !p.done && (p == a.feed || a.skipsLive(p)) && p.emptyBatches < maxEmptySkipBatches {
 				p.emptyBatches++
+				if len(vs) > 0 && skippedLive == len(vs) {
+					p.liveOnlyBatches++
+				}
 				if p.emptyBatches == maxEmptySkipBatches {
 					p.msg = "接连几批都是直播，已先停下。再点一次左侧栏可刷新"
-					if p == a.feed && skippedLive != len(vs) {
+					if p == a.feed && p.liveOnlyBatches != p.emptyBatches {
 						p.msg = "接连几批没有新内容，已先停下。再点一次左侧栏可刷新"
 					}
 				}
@@ -2373,7 +2386,7 @@ func (a *app) refresh(p *page) {
 func (a *app) empty(p *page) {
 	p.gen++
 	p.fetching = false
-	p.emptyBatches = 0
+	p.emptyBatches, p.liveOnlyBatches = 0, 0
 	p.feedSeen = nil
 	for _, s := range p.list {
 		a.release(s)
@@ -3060,8 +3073,11 @@ func (a *app) step(d int) {
 		a.slides++
 		a.slide = &slide{n: a.slides, from: p.list[p.idx].v.Poster, to: p.list[i], dir: d}
 	}
-	p.idx, p.emptyBatches, a.paused = i, 0, false
-	if p.from != nil {
+	p.idx, a.paused = i, false
+	if p != a.feed {
+		p.emptyBatches = 0
+	}
+	if p.from != nil && p.from != a.feed {
 		p.from.emptyBatches = 0
 	}
 	if prev != nil {

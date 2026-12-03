@@ -209,6 +209,105 @@ func TestDouyinRecommendationDeduplicatesAndRefills(t *testing.T) {
 	}
 }
 
+func TestDouyinRecommendationPauseInPlayer(t *testing.T) {
+	for _, count := range []int{1, 2} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			feed := stub("推荐", count)
+			feed.done, feed.idx = false, count-1
+			for i, entry := range feed.list {
+				entry.v.ID = fmt.Sprint(i)
+			}
+			var calls atomic.Int32
+			feed.next = func() ([]dy.Video, error) {
+				calls.Add(1)
+				return []dy.Video{{ID: "0"}}, nil
+			}
+			a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 16)})
+			a.fill()
+			waitPosted(t, a, func() bool { return !feed.fetching })
+			a.step(1)
+			tt := newTester(a)
+			tt.Frame()
+			if feed.idx != count-1 || feed.msg == "" || !tt.HasText(feed.msg) {
+				t.Fatalf("expected visible pause notice on last video, idx=%d, msg=%q, texts=%q", feed.idx, feed.msg, tt.Texts())
+			}
+			if count == 2 {
+				a.step(-1)
+				if feed.idx != 0 || feed.fetching || calls.Load() != maxEmptySkipBatches {
+					t.Fatalf("stepping back changed pause state: idx=%d fetching=%v calls=%d", feed.idx, feed.fetching, calls.Load())
+				}
+			}
+		})
+	}
+}
+
+func TestDouyinRecommendationRestartsWhenSkipLiveChanges(t *testing.T) {
+	live := testLiveVideo("room", "主播")
+	video := testNormalVideo("video", "普通视频")
+	var calls atomic.Int32
+	feed := &page{title: "推荐", next: func() ([]dy.Video, error) {
+		if calls.Add(1) == 2+maxEmptySkipBatches {
+			return []dy.Video{video}, nil
+		}
+		return []dy.Video{live}, nil
+	}}
+	a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 16)})
+	a.fill()
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 1 || calls.Load() != 1+maxEmptySkipBatches {
+		t.Fatalf("expected pause on one live room, len=%d calls=%d", len(feed.list), calls.Load())
+	}
+	a.setSkipLive(true)
+	if !feed.fetching || len(feed.list) != 0 || feed.msg != "" {
+		t.Fatalf("enabling skip should prune the room and resume fetching, len=%d msg=%q fetching=%v", len(feed.list), feed.msg, feed.fetching)
+	}
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 1 || feed.list[0].v.ID != video.ID || !strings.Contains(feed.msg, "都是直播") {
+		t.Fatalf("expected a new video and an all-live pause, len=%d msg=%q", len(feed.list), feed.msg)
+	}
+	a.setSkipLive(false)
+	if !feed.fetching || feed.msg != "" {
+		t.Fatalf("disabling skip should resume fetching, msg=%q fetching=%v", feed.msg, feed.fetching)
+	}
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 2 || feed.list[1].v.ID != live.ID {
+		t.Fatalf("expected the previously pruned room to return, len=%d", len(feed.list))
+	}
+}
+
+func TestDouyinRecommendationClassifiesWholePauseStreak(t *testing.T) {
+	video := testNormalVideo("video", "普通视频")
+	var calls atomic.Int32
+	feed := &page{title: "推荐", next: func() ([]dy.Video, error) {
+		if calls.Add(1) == 1+maxEmptySkipBatches {
+			return []dy.Video{testLiveVideo("room", "主播")}, nil
+		}
+		return []dy.Video{video}, nil
+	}}
+	a := withRoots(&app{pages: []*page{feed}, skipLive: true, posted: make(chan func(), 16)})
+	a.fill()
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if !strings.Contains(feed.msg, "没有新内容") || calls.Load() != 1+maxEmptySkipBatches {
+		t.Fatalf("expected a generic pause after mixed batches, msg=%q calls=%d", feed.msg, calls.Load())
+	}
+}
+
+func TestDouyinRecommendationRefillsAfterEmptyResponse(t *testing.T) {
+	var calls atomic.Int32
+	feed := &page{title: "推荐", next: func() ([]dy.Video, error) {
+		if calls.Add(1) == 2 {
+			return []dy.Video{testNormalVideo("video", "普通视频")}, nil
+		}
+		return nil, nil
+	}}
+	a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 16)})
+	a.fill()
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 1 || feed.done || calls.Load() != 2+maxEmptySkipBatches || !strings.Contains(feed.msg, "没有新内容") {
+		t.Fatalf("expected recovery from the first empty batch and a bounded pause later, len=%d done=%v calls=%d msg=%q", len(feed.list), feed.done, calls.Load(), feed.msg)
+	}
+}
+
 // The mixed-feed preview's skip button advances immediately, clears the old
 // comment sheet, and saves the setting. The dedicated live tab has no skip button.
 func TestSkipLivePreviewAndImmediateSkip(t *testing.T) {
@@ -339,7 +438,7 @@ func TestSkipLiveLastItemFetchesNextBatch(t *testing.T) {
 		testNormalVideo("arrived-v1", "新拉到的视频"),
 	}
 	close(nextBatch)
-	waitPosted(t, a, func() bool { return len(feed.list) == 1 && feed.done && !feed.fetching })
+	waitPosted(t, a, func() bool { return !feed.fetching })
 	if feed.idx != 0 || feed.list[0].v.ID != "arrived-v1" {
 		t.Fatalf("after next batch arrived: idx=%d id=%s, want 0/arrived-v1", feed.idx, feed.list[0].v.ID)
 	}
@@ -369,5 +468,13 @@ func TestSkipLiveAllLiveBatchesStopWithMessage(t *testing.T) {
 	a.more(feed)
 	if feed.fetching {
 		t.Fatal("more fetched again after the cap without a refresh")
+	}
+	a.setSkipLive(false)
+	if !feed.fetching || feed.msg != "" {
+		t.Fatalf("disabling skip on an empty paused feed should fetch immediately, msg=%q fetching=%v", feed.msg, feed.fetching)
+	}
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) == 0 || feed.list[0].v.Live == nil {
+		t.Fatal("expected a live room after disabling skip")
 	}
 }
