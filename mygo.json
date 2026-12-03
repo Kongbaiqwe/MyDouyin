@@ -2,5 +2,10 @@
   "name": "MyDouyin",
   "identifier": "dev.margbug.mydouyin",
   "version": "0.2.68",
-  "out": "build.noindex"
+  "out": "build.noindex",
+  "updates": {
+    "publicKey": "62A41WF4qr4w5cWMpublnzgPxk3T5+LVHIcZ/pfpqDc=",
+    "github": "Kongbaiqwe/MyDouyin",
+    "deltas": 1
+  }
 }

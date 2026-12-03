@@ -39,6 +39,7 @@ type settings struct {
 	Volume         float64  `json:"volume"`
 	SpeedStep      float64  `json:"speedStep,omitempty"` // 调速步进 of the speed keys
 	Muted          bool     `json:"muted"`
+	AutoUpdate     bool     `json:"autoUpdate"`
 	Theme          string   `json:"theme,omitempty"` // "", "light", or "dark"
 	Mode           string   `json:"mode,omitempty"`
 	HGDirect       *bool    `json:"hgDirect,omitempty"`
@@ -97,6 +98,7 @@ func (s settings) equal(other settings) bool {
 		s.SpeedStep == other.SpeedStep &&
 		maps.Equal(s.KeyBindings, other.KeyBindings) &&
 		s.Muted == other.Muted &&
+		s.AutoUpdate == other.AutoUpdate &&
 		s.Theme == other.Theme &&
 		s.Mode == other.Mode &&
 		d1 == d2 &&
@@ -116,7 +118,7 @@ func (s settings) equal(other settings) bool {
 
 // defaultSettings are a first launch's. HGDirect stays nil so unmarshaling
 // cannot mutate a shared pointer and absent values default to true.
-var defaultSettings = settings{Danmaku: true, Volume: 1}
+var defaultSettings = settings{Danmaku: true, Volume: 1, AutoUpdate: true}
 
 // settingsFile is where they are kept; "" without a configuration
 // directory, as in a test.
@@ -146,6 +148,7 @@ func (a *app) loadSettings(file string) {
 		hgDirect = *s.HGDirect
 	}
 	a.autoNext, a.dmOff, a.quality, a.liveQuality = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality
+	a.upd.auto = s.AutoUpdate
 	a.setSkipLive(s.SkipLive)
 	a.setDanmakuStyle(danmakuStyle{
 		Speed:   s.DanmakuSpeed,
@@ -277,6 +280,7 @@ func (a *app) currentWithFlags(flags *settingsFlags) settings {
 		SpeedStep:      a.playSpeedStep(),
 		KeyBindings:    a.keyOverrides,
 		Muted:          a.muted,
+		AutoUpdate:     a.upd.auto,
 		Theme:          a.orbit.theme,
 		Mode:           a.mode.String(),
 		HGDirect:       &flags.hgDirect,
@@ -348,10 +352,10 @@ const (
 	settingsHongguo
 	settingsKeys
 	settingsAccount
-	settingsAbout
+	settingsUpdate
 )
 
-var settingsPageNames = [...]string{"播放", "弹幕", "红果短剧", "快捷键", "账号", "关于"}
+var settingsPageNames = [...]string{"播放", "弹幕", "红果短剧", "快捷键", "账号", "更新"}
 
 // openSettings opens the settings on page p rather than the mode's own.
 func (a *app) openSettings(p settingsPage) {
@@ -875,11 +879,44 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 			})
 		})
-	case settingsAbout:
+	case settingsUpdate:
 		version := "开发版"
 		if v := mygo.App.Version(); v != "" {
 			version = "版本 " + v
 		}
-		group("", func() { row(version, "", nil) })
+		u := &a.upd
+		group("Kongbaiqwe/MyDouyin", func() {
+			if u.check == nil {
+				row(version, "当前运行环境未启用更新", nil)
+				return
+			}
+			status := ""
+			switch {
+			case u.checking:
+				status = "正在检查…"
+			case u.busy:
+				status = "正在更新 " + percent(u.progress)
+			case u.err != "":
+				status = u.err
+			case u.checkErr != "":
+				status = u.checkErr
+			case u.found != nil:
+				status = "发现新版本 v" + u.found.Version
+			case u.latest:
+				status = "已是最新版本"
+			}
+			row(version, status, func() {
+				if u.found != nil && !u.busy && !u.checking {
+					if ui.Button(c.Key("install"), "查看更新").Clicked() {
+						a.settingsOpen, u.dialogOpen = false, true
+					}
+					return
+				}
+				if ui.Button(c.Key("check"), "检查更新").Disabled(u.checking || u.busy).Clicked() {
+					a.checkUpdate(true)
+				}
+			})
+			row("自动检查更新", "启动时及每 6 小时", func() { ui.Switch(c.Key("autoUpdate"), &u.auto).Label("自动检查更新开关") })
+		})
 	}
 }

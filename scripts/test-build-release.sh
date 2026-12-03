@@ -19,7 +19,7 @@ cat >"$repo/mygo.json" <<'EOF'
   "version": "0.2.99",
   "out": "build.noindex",
   "updates": {
-    "github": "margbug01/MyDouyin"
+    "github": "example/mydouyin"
   }
 }
 EOF

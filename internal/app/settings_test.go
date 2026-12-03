@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -40,12 +41,12 @@ func BenchmarkSaveUnchangedSettings(b *testing.B) {
 // launch reads them back.
 func TestSettings(t *testing.T) {
 	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
-	if err := os.WriteFile(file, []byte(`{"autoUpdate":true}`), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
-	if a.autoNext || a.dmOff || a.volume != 1 || a.speed != 1 {
+	if a.autoNext || a.dmOff || a.volume != 1 || a.speed != 1 || !a.upd.auto {
 		t.Fatalf("defaults: %+v", a.current())
 	}
 	tt := newTester(a)
@@ -57,13 +58,22 @@ func TestSettings(t *testing.T) {
 		t.Fatalf("dialog: %q", tt.Texts())
 	}
 	// Each page shows alone, chosen at the side.
-	if err := tt.Click("关于"); err != nil {
+	if err := tt.Click("更新"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if !tt.HasText("开发版") || tt.HasText("检查更新") || tt.HasText("自动检查更新") || tt.HasText("播完自动下一个") {
-		t.Fatalf("关于 page: %q", tt.Texts())
+		t.Fatalf("更新 page: %q", tt.Texts())
 	}
+	a.upd.check = func(context.Context) (*release, error) { return nil, nil }
+	tt.Frame()
+	if !tt.HasText("检查更新") || !tt.HasText("自动检查更新") {
+		t.Fatalf("enabled 更新 page: %q", tt.Texts())
+	}
+	if err := tt.Click("自动检查更新开关"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("播放"); err != nil {
 		t.Fatal(err)
 	}
@@ -87,15 +97,15 @@ func TestSettings(t *testing.T) {
 	a.setDanmakuStyle(danmakuStyle{Speed: 0.75, Size: 21, Weight: dmWeightNormal, Stroke: dmStrokeThick, Opacity: 0.75, Area: 0.75})
 	tt.Frame()
 	b, err := os.ReadFile(file)
-	if strings.Contains(string(b), `"autoUpdate"`) {
-		t.Fatalf("legacy update setting persisted: %s", b)
+	if !strings.Contains(string(b), `"autoUpdate": false`) {
+		t.Fatalf("update setting missing: %s", b)
 	}
 	if err != nil || !strings.Contains(string(b), `"autoNext": true`) || !strings.Contains(string(b), `"volume": 0.4`) || !strings.Contains(string(b), `"danmakuStroke": "thick"`) || !strings.Contains(string(b), `"danmakuWeight": 500`) || !strings.Contains(string(b), `"danmakuArea": 0.75`) {
 		t.Fatalf("written: %s, %v", b, err)
 	}
 	next := &app{}
 	next.loadSettings(file)
-	if !next.autoNext || next.volume != 0.4 || next.speed != 2 || next.dmOff {
+	if !next.autoNext || next.volume != 0.4 || next.speed != 2 || next.dmOff || next.upd.auto {
 		t.Fatalf("read back: %+v", next.current())
 	}
 	if got := next.danmakuStyle(); got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightNormal || got.Stroke != dmStrokeThick || got.Opacity != 0.75 || got.Area != 0.75 {

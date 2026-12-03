@@ -20,11 +20,11 @@
 
 [简体中文](README.md) · **English**
 
-[![Latest Release](https://img.shields.io/github/v/release/margbug01/MyDouyin?style=flat-square&label=latest&color=fe2c55)](https://github.com/margbug01/MyDouyin/releases/latest) ![macOS Apple Silicon | Intel](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-111111?style=flat-square&logo=apple&logoColor=white) ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?style=flat-square) ![Go + MyGo](https://img.shields.io/badge/Go-MyGo%20Native-00add8?style=flat-square&logo=go&logoColor=white) [![Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-2563eb?style=flat-square)](LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/Kongbaiqwe/MyDouyin?style=flat-square&label=latest&color=fe2c55)](https://github.com/Kongbaiqwe/MyDouyin/releases/latest) ![macOS Apple Silicon | Intel](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-111111?style=flat-square&logo=apple&logoColor=white) ![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?style=flat-square) ![Go + MyGo](https://img.shields.io/badge/Go-MyGo%20Native-00add8?style=flat-square&logo=go&logoColor=white) [![Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-2563eb?style=flat-square)](LICENSE)
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/mydouyin)
 
-**[Download Latest Release](https://github.com/margbug01/MyDouyin/releases/latest)** · [What It Is](#what-is-mydouyin) · [Comparison](#why-use-mydouyin-instead-of-web-electron-or-android-emulators) · [Douyin](#mydouyin-mode-orbit-native-playback-live-rooms-and-comments) · [Hongguo](#myhongguo-mode-desktop-short-dramas-and-animated-dramas-without-login) · [TikTok](#mytiktok-mode-for-you-multilingual-subtitles-live-rooms-and-overseas-proxy) · [bilibili](#mybili-mode-videos-anime-segmented-danmaku-live-rooms-and-qr-sign-in) · [YouTube](#myyoutube-mode-pure-go-sabr-playback-bilingual-subtitles-and-one-click-oauth) · [Benchmarks](#measured-performance-and-resource-usage) · [Install](#installation-and-updates) · [FAQ](#faq)
+**[Download Latest Release](https://github.com/Kongbaiqwe/MyDouyin/releases/latest)** · [What It Is](#what-is-mydouyin) · [Comparison](#why-use-mydouyin-instead-of-web-electron-or-android-emulators) · [Douyin](#mydouyin-mode-orbit-native-playback-live-rooms-and-comments) · [Hongguo](#myhongguo-mode-desktop-short-dramas-and-animated-dramas-without-login) · [TikTok](#mytiktok-mode-for-you-multilingual-subtitles-live-rooms-and-overseas-proxy) · [bilibili](#mybili-mode-videos-anime-segmented-danmaku-live-rooms-and-qr-sign-in) · [YouTube](#myyoutube-mode-pure-go-sabr-playback-bilingual-subtitles-and-one-click-oauth) · [Benchmarks](#measured-performance-and-resource-usage) · [Install](#installation-and-updates) · [FAQ](#faq)
 
 <br>
 
@@ -172,7 +172,7 @@ All figures come from measurements recorded in this repository (see [PERFORMANCE
 
 ### macOS (Apple Silicon / Intel)
 
-1. Download the disk image for your chip: `mydouyin-<version>-arm64.dmg` for Apple Silicon (M series) or `mydouyin-<version>-amd64.dmg` for Intel (macOS 13 Ventura or later). If you are not sure, open the Apple menu › About This Mac: a "Chip" line starting with Apple M means Apple Silicon, a "Processor" line with Intel means Intel. Get it from [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest).
+1. Download the disk image for your chip: `mydouyin-<version>-arm64.dmg` for Apple Silicon (M series) or `mydouyin-<version>-amd64.dmg` for Intel (macOS 13 Ventura or later). If you are not sure, open the Apple menu › About This Mac: a "Chip" line starting with Apple M means Apple Silicon, a "Processor" line with Intel means Intel. Get it from [GitHub Releases](https://github.com/Kongbaiqwe/MyDouyin/releases/latest).
 2. Open the `.dmg` and drag **MyDouyin.app** into **Applications**.
 3. Because the build is not Apple-notarized yet, allow it under **System Settings › Privacy & Security › Open Anyway**, or run:
 
@@ -180,11 +180,11 @@ All figures come from measurements recorded in this repository (see [PERFORMANCE
 xattr -dr com.apple.quarantine /Applications/MyDouyin.app
 ```
 
-4. When a newer release ships, click the update pill in the top-right corner to view release notes and install the signed delta update automatically.
+4. When a newer release ships, click the update pill in the top-right corner to view release notes and confirm installation of the signed update.
 
 ### Windows 10 / 11 (x64)
 
-1. Download `mydouyin-setup-<version>-amd64.exe` (or the portable archive `mydouyin-<version>-windows-amd64.tar.gz`) from [GitHub Releases](https://github.com/margbug01/MyDouyin/releases/latest).
+1. Download `mydouyin-setup-<version>-amd64.exe` (or the portable archive `mydouyin-<version>-windows-amd64.tar.gz`) from [GitHub Releases](https://github.com/Kongbaiqwe/MyDouyin/releases/latest).
 2. Run directly to play videos across all five modes and render HEIC covers with **no FFmpeg, yt-dlp, or Windows Store HEIF extension required**. Hongguo serves HEVC (H.265) video only; on a PC without an HEVC decoder, click **一键安装** (One-click install) in the player to add Microsoft's free HEVC Video Extension. Windows N and KN editions need the **Media Feature Pack** under **Settings › Apps › Optional features**.
 3. If Windows SmartScreen warns on first launch, choose **More info › Run anyway** and verify checksums against `SHA256SUMS` if desired.
 
@@ -219,7 +219,7 @@ go test ./...
 ```
 
 - **macOS (builds `darwin/arm64`, `darwin/amd64`, and `windows/amd64` releases)**: Run `./scripts/build-release.sh`. It builds from a clean Git archive and keeps only the latest 1 `build.noindex/release-*` directory by default (run `./scripts/build-release.sh --prune-only --keep 0` after uploading to free disk space).
-- **Publish to Cloudflare R2 update feed and GitHub Releases**: Run `./scripts/publish-release.sh` (uploads versioned binaries to `https://dl.imclawd.tech/mydouyin/` first, then `no-cache` manifests, and mirrors the release to GitHub Releases).
+- **Upload to a GitHub release draft**. Run `./scripts/publish-release.sh --dry-run RELEASE_DIR` to verify the artifacts for all three platforms, then omit `--dry-run` to upload to the existing fork draft.
 - **Windows (PowerShell 7)**: Run `./scripts/build-windows.ps1`, which also prunes old `build.noindex/release-*` directories automatically.
 
 ## FAQ

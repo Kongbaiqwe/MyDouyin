@@ -873,6 +873,7 @@ func (a *app) topRight(c *ui.Context) {
 	w, _ := c.Size()
 	nameW := onOff(w < 1100, float32(56), 100) // the search field's, in a narrow window
 	row.Children(func() {
+		a.updatePill(c)
 		themeIcon := onOff(pal.dark, iconSun, iconMoon)
 		themeLabel := onOff(pal.dark, "切换浅色主题", "切换深色主题")
 		if iconButton(c.Key("theme"), themeIcon, 16, pal.muted, themeLabel).Clicked() {

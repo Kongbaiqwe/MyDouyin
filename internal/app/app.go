@@ -450,7 +450,8 @@ type app struct {
 	watchTimer  *time.Timer
 	historyWait int // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
 
-	settingsOpen bool         // the settings dialog (settings.go)
+	settingsOpen bool // the settings dialog (settings.go)
+	upd          updates
 	settingsPage settingsPage // the page of it shown
 	settingsFile string       // where the settings are kept, "" not to keep them
 	saved        settings     // as last written
@@ -1780,6 +1781,10 @@ func (a *app) escape() {
 	}
 	if a.picViewer.open {
 		a.picViewer.open = false
+		return
+	}
+	if a.upd.dialogOpen {
+		a.upd.dialogOpen = false
 		return
 	}
 	if a.settingsOpen {
@@ -3461,6 +3466,7 @@ func Run() error {
 			Content:              ui.View(a.view),
 		})
 		hgTracef("stage=window-new-after")
+		stopUpdates := a.watchUpdates()
 		a.applyThemeSource()
 		stopReleases := a.hgWatchReleases()
 		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
@@ -3474,6 +3480,7 @@ func Run() error {
 		// Leaving the window, the user may look for what was watched on the phone.
 		a.win.OnBlur(a.sendWatchedNow)
 		a.win.OnClosed(func() {
+			stopUpdates()
 			stopReleases()
 			a.hgClose()
 			a.biliClose()

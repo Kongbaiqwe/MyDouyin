@@ -88,6 +88,7 @@ func (a *app) view(c *ui.Context) {
 		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.loginOpen && a.login.verify && a.web.v != nil
 	}
 	a.syncClip() // as the slideshow moved on, or the mode changed
+	a.mainVideo.off = a.mainVideo.off || a.upd.dialogOpen
 	a.syncAwake()
 	c.SetTheme(&windowThemes[onOff(pal.dark, 1, 0)][normalizeAppMode(mode)])
 	defer a.img.sweep()
@@ -103,7 +104,7 @@ func (a *app) view(c *ui.Context) {
 		((a.bili.player != nil && (c.Focused(a.bili.player.dmInputBox) || c.Focused(a.bili.player.cmInputBox))) ||
 			(a.bili.live != nil && c.Focused(a.bili.live.chatBox)))
 	ytSearchFocused := a.mode == modeYouTube && a.yt != nil && c.Focused(a.yt.searchBox)
-	modalOpen := a.settingsOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.hubUI.open || a.mode == modeHongguo && a.hg != nil && a.hg.forYouOpen
+	modalOpen := a.upd.dialogOpen || a.settingsOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.hubUI.open || a.mode == modeHongguo && a.hg != nil && a.hg.forYouOpen
 	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || ytSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
 	if a.hgSearchAvailable() && !modalOpen && !a.brandMenuOpen {
 		c.OnShortcut(ui.Cmd, ui.KeyF, func() { a.hg.findFocus = true })
@@ -115,7 +116,7 @@ func (a *app) view(c *ui.Context) {
 		c.OnShortcut(ui.Cmd, ui.Key4, func() { a.switchMode(modeBili) })
 		c.OnShortcut(ui.Cmd, ui.Key5, func() { a.switchMode(modeYouTube) })
 	}
-	if a.isShortVideo() && !giftOpen && !a.relations.open && !a.picViewer.open && !liveInputFocused && !commentInputFocused {
+	if a.isShortVideo() && !a.upd.dialogOpen && !giftOpen && !a.relations.open && !a.picViewer.open && !liveInputFocused && !commentInputFocused {
 		letters := !modalOpen && !textFocused
 		onArrow(c, ui.KeyDown, letters, func() { a.step(1) })
 		onArrow(c, ui.KeyUp, letters, func() { a.step(-1) })
@@ -143,7 +144,7 @@ func (a *app) view(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1) })
 	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0) })
 	root := ui.Box(c).Fill()
-	shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
+	shortVideoBlocked := a.upd.dialogOpen || giftOpen || a.relations.open || a.picViewer.open || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
 	if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
 		// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
 		// around everything it comes before a button the pointer focused,
@@ -318,6 +319,7 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.brandMenu(c, a.brandMenuLeft())
 	a.settingsDialog(c)
+	a.updateDialog(c)
 	a.picViewerDialog(c) // comment pictures, of whichever mode
 	if a.isShortVideo() {
 		a.commentGroupDialog(c)

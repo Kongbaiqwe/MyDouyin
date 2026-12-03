@@ -1,12 +1,12 @@
 #!/bin/bash
-# Deploys docs/ to Cloudflare Pages (https://mydouyin.pages.dev), with the
+# Deploys docs/ to Cloudflare Pages, with the
 # page's version (download links, release tag, softwareVersion) stamped to
 # the release being published, so the site never lags a release.
 set -euo pipefail
 
 repo=${MYDOUYIN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
-project=${PAGES_PROJECT:-mydouyin}
-site_url=${PAGES_URL:-https://mydouyin.pages.dev}
+project=${PAGES_PROJECT:?Set the fork Pages project}
+site_url=${PAGES_URL:?Set the fork Pages URL}
 
 die() { printf 'publish-site: %s\n' "$*" >&2; exit 1; }
 

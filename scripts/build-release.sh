@@ -4,7 +4,7 @@ set -euo pipefail
 repo=${MYDOUYIN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 build_root="$repo/build.noindex"
 keep_releases=${KEEP_RELEASES:-1}
-key_file=${MYGO_UPDATER_KEY_FILE:-$HOME/Library/Application Support/mygo/update-keys/MyDouyin/mygo-update.key}
+key_file=${MYGO_UPDATER_KEY_FILE:-}
 platforms=${PLATFORMS:-darwin/arm64,darwin/amd64,windows/amd64}
 prune_only=0
 mygo_args=()
@@ -47,6 +47,8 @@ while [[ $# -gt 0 ]]; do
       platforms=${1#*=} ;;
     -o|-o=*|--o|--o=*|--)
       die "output directory is managed by build-release.sh" ;;
+    -upload|-upload=*|--upload|--upload=*)
+      die "use publish-release.sh to upload verified artifacts to a draft" ;;
     -sign|--sign)
       [[ $# -ge 2 ]] || die "missing value for $1"
       mygo_args+=("$1" "$2"); shift ;;
@@ -102,7 +104,7 @@ commit=$(git -C "$repo" rev-parse --verify --end-of-options "${BUILD_REF:-HEAD}^
 short_commit=${commit:0:12}
 
 # Load updater private key automatically when available locally.
-if [[ -z ${MYGO_UPDATER_PRIVATE_KEY:-} && -r $key_file ]]; then
+if [[ -z ${MYGO_UPDATER_PRIVATE_KEY:-} && -n $key_file ]]; then
   MYGO_UPDATER_PRIVATE_KEY=$(cat "$key_file")
   export MYGO_UPDATER_PRIVATE_KEY
 fi
