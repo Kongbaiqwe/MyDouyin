@@ -44,14 +44,21 @@ type DASHTrack struct {
 }
 
 // DASHSource configures a split-track DASH VOD stream bridged over the local
-// loopback proxy as HLS (zero FFmpeg: HLS v7 fMP4 on macOS; on-the-fly
-// sidx-aligned MPEG-TS HLS on Windows).
+// loopback proxy as HLS (zero FFmpeg: split HLS v7 fMP4 on macOS; muxed
+// single-stream HLS v7 fMP4 on Windows).
 type DASHSource struct {
-	Video       DASHTrack
-	Audio       *DASHTrack
-	Duration    time.Duration
-	ForceMPEGTS bool // forces the MPEG-TS HLS pipeline (used by cross-platform tests)
+	Video          DASHTrack
+	Audio          *DASHTrack
+	Duration       time.Duration
+	ForceMuxedFMP4 bool // forces single-stream muxed fMP4 HLS (used by cross-platform tests)
 }
+
+type dashMuxMode int
+
+const (
+	dashModeSplitFMP4 dashMuxMode = iota
+	dashModeMuxedFMP4
+)
 
 type dashTrackState struct {
 	track      DASHTrack
@@ -69,6 +76,7 @@ type dashTrackState struct {
 	// AVPlayer's initial #EXT-X-MAP fetch returns from RAM in 0 ms.
 	cacheStart int64
 	cacheData  []byte
+	initBytes  []byte
 
 	videoRange    string // "PQ", "HLG", or ""
 	audioChannels int    // detected channel count (e.g. 2)
@@ -79,10 +87,10 @@ type dashTrackState struct {
 	cenc *cencPlan
 
 	sidx   *SIDX
-	meta   *InitTrackMeta // populated in MPEG-TS mode
+	meta   *InitTrackMeta // populated in muxed fMP4 mode
 	cumDur []uint64       // length = len(sidx.Refs)+1, cumulative ticks in sidx.Timescale
 
-	// Small bounded cache of recently fetched audio subsegments for TS muxing.
+	// Small bounded cache of recently fetched audio subsegments for muxing.
 	segMu    sync.Mutex
 	segOrder []int
 	segCache map[int][]fMP4Sample
@@ -91,11 +99,12 @@ type dashTrackState struct {
 type dashPlan struct {
 	client  *http.Client
 	headers map[string]string
-	useTS   bool
+	mode    dashMuxMode
 
 	video *dashTrackState
 	audio *dashTrackState
 
+	initMP4    []byte
 	masterM3U8 string
 	videoM3U8  string
 	audioM3U8  string
@@ -121,16 +130,20 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 		}
 	}
 
-	useTS := src.ForceMPEGTS || runtime.GOOS == "windows"
+	var mode dashMuxMode
+	if src.ForceMuxedFMP4 || runtime.GOOS == "windows" {
+		mode = dashModeMuxedFMP4
+	}
 	p := &dashPlan{
 		client:  client,
 		headers: headers,
-		useTS:   useTS,
+		mode:    mode,
 		video:   vState,
 		audio:   aState,
 	}
 
 	// Fetch video and audio init+sidx headers concurrently.
+	parseInit := mode != dashModeSplitFMP4
 	var (
 		wg   sync.WaitGroup
 		vErr error
@@ -139,13 +152,13 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		vErr = p.initTrack(ctx, vState, useTS)
+		vErr = p.initTrack(ctx, vState, parseInit)
 	}()
 	if aState != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			aErr = p.initTrack(ctx, aState, useTS)
+			aErr = p.initTrack(ctx, aState, parseInit)
 		}()
 	}
 	wg.Wait()
@@ -158,17 +171,29 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 		return nil, fmt.Errorf("media: load DASH audio index: %w", aErr)
 	}
 
-	if useTS {
+	switch mode {
+	case dashModeMuxedFMP4:
 		if vState.meta == nil || (vState.meta.Codec != "avc" && vState.meta.Codec != "hevc") {
-			return nil, fmt.Errorf("media: MPEG-TS DASH bridge requires H.264/HEVC video (got %q)", vState.track.Codecs)
+			return nil, fmt.Errorf("media: muxed fMP4 DASH bridge requires H.264/HEVC video (got %q)", vState.track.Codecs)
 		}
+		var (
+			aInit []byte
+			aMeta *InitTrackMeta
+		)
 		if aState != nil {
-			if err := tsAudioSupported(aState.meta); err != nil {
-				return nil, err
+			if aState.meta == nil || aState.meta.Codec != "aac" {
+				return nil, fmt.Errorf("media: muxed fMP4 DASH bridge requires AAC audio (got %q)", aState.track.Codecs)
 			}
+			aInit = aState.initBytes
+			aMeta = aState.meta
 		}
-		p.masterM3U8 = buildTSPlaylist(vState)
-	} else {
+		initMP4, err := buildDASHMuxedInit(vState.initBytes, vState.meta, aInit, aMeta, vState.track.Width, vState.track.Height)
+		if err != nil {
+			return nil, err
+		}
+		p.initMP4 = initMP4
+		p.masterM3U8 = buildMuxedFMP4Playlist(vState)
+	default:
 		p.masterM3U8 = buildFMP4MasterPlaylist(vState, aState)
 		p.videoM3U8 = buildFMP4MediaPlaylist(vState, "video.m4s")
 		if aState != nil {
@@ -276,6 +301,7 @@ func (p *dashPlan) initTrack(ctx context.Context, ts *dashTrackState, parseInit 
 		// into the clear sample entry and sinf/pssh into free, in place.
 		plan.transformChunk(ts.cacheData, uint64(ts.cacheStart))
 	}
+	ts.initBytes = initBytes
 
 	sidx, err := ParseSIDX(indexBytes, uint64(ts.indexStart))
 	if err != nil {
@@ -496,28 +522,50 @@ func (p *dashPlan) fetchUpstreamRange(ctx context.Context, ts *dashTrackState, s
 }
 
 func (p *dashPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Request, leaf string) {
-	switch {
-	case leaf == "stream.m3u8":
+	if leaf == "stream.m3u8" {
 		serveM3U8(w, r, p.masterM3U8)
-	case !p.useTS && leaf == "video.m3u8":
-		serveM3U8(w, r, p.videoM3U8)
-	case !p.useTS && leaf == "audio.m3u8" && p.audio != nil:
-		serveM3U8(w, r, p.audioM3U8)
-	case !p.useTS && leaf == "video.m4s":
-		p.serveM4S(ctx, w, r, p.video, "video/iso.segment")
-	case !p.useTS && leaf == "audio.m4s" && p.audio != nil:
-		p.serveM4S(ctx, w, r, p.audio, "audio/mp4")
-	case p.useTS && strings.HasPrefix(leaf, "seg_") && strings.HasSuffix(leaf, ".ts"):
-		idxStr := strings.TrimSuffix(strings.TrimPrefix(leaf, "seg_"), ".ts")
-		idx, err := strconv.Atoi(idxStr)
-		if err != nil || idx < 0 || idx >= len(p.video.sidx.Refs) {
+		return
+	}
+	switch p.mode {
+	case dashModeSplitFMP4:
+		switch {
+		case leaf == "video.m3u8":
+			serveM3U8(w, r, p.videoM3U8)
+		case leaf == "audio.m3u8" && p.audio != nil:
+			serveM3U8(w, r, p.audioM3U8)
+		case leaf == "video.m4s":
+			p.serveM4S(ctx, w, r, p.video, "video/iso.segment")
+		case leaf == "audio.m4s" && p.audio != nil:
+			p.serveM4S(ctx, w, r, p.audio, "audio/mp4")
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		p.serveTSSegment(ctx, w, r, idx)
+	case dashModeMuxedFMP4:
+		switch {
+		case leaf == "init.mp4":
+			serveBytesWithRange(w, r, "video/mp4", p.initMP4)
+		case strings.HasPrefix(leaf, "seg_") && strings.HasSuffix(leaf, ".m4s"):
+			idx, ok := p.parseSegIndex(leaf, ".m4s")
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			p.serveMuxedFMP4Segment(ctx, w, r, idx)
+		default:
+			http.NotFound(w, r)
+		}
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (p *dashPlan) parseSegIndex(leaf, suffix string) (int, bool) {
+	idxStr := strings.TrimSuffix(strings.TrimPrefix(leaf, "seg_"), suffix)
+	idx, err := strconv.Atoi(idxStr)
+	if err != nil || idx < 0 || idx >= len(p.video.sidx.Refs) {
+		return 0, false
+	}
+	return idx, true
 }
 
 func serveM3U8(w http.ResponseWriter, r *http.Request, body string) {
@@ -732,26 +780,24 @@ func estimatedTrackSize(ts *dashTrackState) int64 {
 	return total
 }
 
-func (p *dashPlan) serveTSSegment(ctx context.Context, w http.ResponseWriter, r *http.Request, segIdx int) {
+func (p *dashPlan) loadSegmentSamples(ctx context.Context, segIdx int) (vSamples, aSamples []fMP4Sample, err error) {
 	vRef := p.video.sidx.Refs[segIdx]
 	vStartSec := float64(p.video.cumDur[segIdx]) / float64(p.video.sidx.Timescale)
 	vEndSec := float64(p.video.cumDur[segIdx+1]) / float64(p.video.sidx.Timescale)
 	isLast := segIdx == len(p.video.sidx.Refs)-1
 
 	var (
-		wg       sync.WaitGroup
-		vSamples []fMP4Sample
-		vErr     error
-		aSamples []fMP4Sample
-		aErr     error
+		wg   sync.WaitGroup
+		vErr error
+		aErr error
 	)
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		raw, err := p.fetchSubsegment(ctx, p.video, int64(vRef.Offset), int64(vRef.Offset+vRef.Size-1))
-		if err != nil {
-			vErr = err
+		raw, rerr := p.fetchSubsegment(ctx, p.video, int64(vRef.Offset), int64(vRef.Offset+vRef.Size-1))
+		if rerr != nil {
+			vErr = rerr
 			return
 		}
 		vSamples, vErr = ParseMoofSegment(raw, p.video.meta)
@@ -767,11 +813,18 @@ func (p *dashPlan) serveTSSegment(ctx context.Context, w http.ResponseWriter, r 
 
 	wg.Wait()
 	if vErr != nil {
-		http.Error(w, vErr.Error(), http.StatusBadGateway)
-		return
+		return nil, nil, vErr
 	}
 	if aErr != nil {
-		http.Error(w, aErr.Error(), http.StatusBadGateway)
+		return nil, nil, aErr
+	}
+	return vSamples, aSamples, nil
+}
+
+func (p *dashPlan) serveMuxedFMP4Segment(ctx context.Context, w http.ResponseWriter, r *http.Request, segIdx int) {
+	vSamples, aSamples, err := p.loadSegmentSamples(ctx, segIdx)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 
@@ -779,15 +832,13 @@ func (p *dashPlan) serveTSSegment(ctx context.Context, w http.ResponseWriter, r 
 	if p.audio != nil {
 		aMeta = p.audio.meta
 	}
-	tsBytes, err := muxDASHSegmentToTS(p.video.meta, vSamples, aMeta, aSamples)
+	fragBytes, err := muxDASHSegmentToFMP4(uint32(segIdx+1), p.video.meta, vSamples, aMeta, aSamples)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Content-Type", "video/mp2t")
-	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, fmt.Sprintf("seg_%d.ts", segIdx), time.Time{}, bytes.NewReader(tsBytes))
+	serveBytesWithRange(w, r, "video/iso.segment", fragBytes)
 }
 
 // loadAudioSamplesForWindow fetches the overlapping audio sidx subsegments
@@ -1052,26 +1103,6 @@ func buildFMP4MediaPlaylist(ts *dashTrackState, mediaURI string) string {
 		fmt.Fprintf(&b, "#EXT-X-BYTERANGE:%d@%d\n", ref.Size, ref.Offset)
 		b.WriteString(mediaURI)
 		b.WriteByte('\n')
-	}
-	b.WriteString("#EXT-X-ENDLIST\n")
-	return b.String()
-}
-
-func buildTSPlaylist(v *dashTrackState) string {
-	targetDur := maxSegmentDurationCeil(v.sidx)
-	var b strings.Builder
-	b.Grow(192 + len(v.sidx.Refs)*32)
-	b.WriteString("#EXTM3U\n")
-	b.WriteString("#EXT-X-VERSION:3\n")
-	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", targetDur)
-	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n")
-	b.WriteString("#EXT-X-PLAYLIST-TYPE:VOD\n")
-
-	scale := float64(v.sidx.Timescale)
-	for i, ref := range v.sidx.Refs {
-		dur := float64(ref.Duration) / scale
-		fmt.Fprintf(&b, "#EXTINF:%.6f,\n", dur)
-		fmt.Fprintf(&b, "seg_%d.ts\n", i)
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	return b.String()

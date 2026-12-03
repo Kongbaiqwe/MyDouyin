@@ -816,80 +816,36 @@ func decodeWebSafeB64(s string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(s)
 }
 
+// ytReSigner matches the player's URL builder, X=function(a,b,c){...a=new g.Y(a,!0);a.set("alr","yes")...}.
+// Obfuscated players replace its strings with string-table lookups keyed by
+// e=g.B[k]%m, which each caller seeds with g.B[k]=v right before the call.
 var (
-	ytReSignerMarker = regexp.MustCompile(`[;{]\s*[A-Za-z0-9_$]+\.[A-Za-z0-9_$]+\("alr","yes"\)`)
-	ytReSignerHeader = regexp.MustCompile(`(?:function\s+([A-Za-z0-9_$]+)|(?:var\s+)?([A-Za-z0-9_$]+)\s*=\s*function)\s*\(`)
+	ytReSigner     = regexp.MustCompile(`(?:^|[;,\n])([A-Za-z0-9_$]+)=function\(a,b(?:=[^,(){}]*)?,c(?:=[^,(){}]*)?\)\{([^{}]{0,200}?)\ba=new g\.[A-Za-z0-9_$]+\(a,!0\);`)
+	ytReSignerSlot = regexp.MustCompile(`^var [A-Za-z0-9_$]+=([A-Za-z0-9_$.]+\[\d+\])%\d+;`)
 )
 
-func findYTPlayerSignerName(code string) string {
-	markers := ytReSignerMarker.FindAllStringIndex(code, -1)
-	if len(markers) == 0 {
-		return ""
-	}
-	for _, m := range markers {
-		// Search a bounded window before the ("alr","yes") marker for its enclosing function.
-		winStart := max(0, m[0]-4096)
-		window := code[winStart:m[0]]
-		locs := ytReSignerHeader.FindAllStringSubmatchIndex(window, -1)
-		for i := len(locs) - 1; i >= 0; i-- {
-			loc := locs[i]
-			name := ""
-			if loc[2] >= 0 {
-				name = window[loc[2]:loc[3]]
-			} else if loc[4] >= 0 {
-				name = window[loc[4]:loc[5]]
-			}
-			if name == "" {
-				continue
-			}
-			absStart := winStart + loc[0]
-			if strings.HasSuffix(code[:absStart], "async ") {
-				continue
-			}
-			openRel := strings.IndexByte(code[winStart+loc[1]-1:], '{')
-			if openRel < 0 {
-				continue
-			}
-			open := winStart + loc[1] - 1 + openRel
-			end := matchJSBrace(code, open)
-			if end >= m[1] {
-				return name
-			}
-		}
-	}
-	return ""
+type ytPlayerSigner struct {
+	name  string
+	setup string // statement that seeds the obfuscation key before each call; empty for plain players
 }
 
-func matchJSBrace(code string, open int) int {
-	depth := 0
-	var quote byte
-	esc := false
-	for i := open; i < len(code); i++ {
-		c := code[i]
-		if quote != 0 {
-			if esc {
-				esc = false
-			} else if c == '\\' {
-				esc = true
-			} else if c == quote {
-				quote = 0
-			}
-			continue
-		}
-		if c == '"' || c == '\'' {
-			quote = c
-			continue
-		}
-		if c == '{' {
-			depth++
-		} else if c == '}' {
-			depth--
-			if depth == 0 {
-				return i
-			}
-		}
+func findYTPlayerSigner(code string) (ytPlayerSigner, error) {
+	m := ytReSigner.FindStringSubmatch(code)
+	if m == nil {
+		return ytPlayerSigner{}, errors.New("未在 base.js 中定位到签名函数")
 	}
-	return -1
+	s := ytPlayerSigner{name: m[1]}
+	slot := ytReSignerSlot.FindStringSubmatch(m[2])
+	if slot == nil {
+		return s, nil
+	}
+	call := regexp.MustCompile(`(` + regexp.QuoteMeta(slot[1]) + `=\d+;)[A-Za-z0-9_$]+=` + regexp.QuoteMeta(s.name) + `\(`)
+	c := call.FindStringSubmatch(code)
+	if c == nil {
+		return ytPlayerSigner{}, fmt.Errorf("未在 base.js 中找到签名函数 %s 的密钥 %s", s.name, slot[1])
+	}
+	s.setup = c[1]
+	return s, nil
 }
 
 func unwrapYTPlayerIIFE(code string) (string, error) {
@@ -923,9 +879,9 @@ func (w *ytWeb) loadSigner(ctx context.Context, p *mygo.Page, svc yt.Service, js
 	if err != nil {
 		return fmt.Errorf("下载播放器脚本失败：%w", err)
 	}
-	signer := findYTPlayerSignerName(code)
-	if signer == "" {
-		return errors.New("未在 base.js 中定位到签名函数")
+	signer, err := findYTPlayerSigner(code)
+	if err != nil {
+		return err
 	}
 	body, err := unwrapYTPlayerIIFE(code)
 	if err != nil {
@@ -935,7 +891,8 @@ func (w *ytWeb) loadSigner(ctx context.Context, p *mygo.Page, svc yt.Service, js
 	loaderArgs, _ := json.Marshal(struct {
 		Body   string `json:"body"`
 		Signer string `json:"signer"`
-	}{Body: body, Signer: signer})
+		Setup  string `json:"setup"`
+	}{Body: body, Signer: signer.name, Setup: signer.setup})
 
 	jsLoad := fmt.Sprintf(`return JSON.stringify((() => {
 		const args = %s;
@@ -949,7 +906,7 @@ func (w *ytWeb) loadSigner(ctx context.Context, p *mygo.Page, svc yt.Service, js
 				"try { " + args.body + " } catch (e) {}" +
 				"var fn = " + args.signer + ";" +
 				"return function(nVal) {" +
-				"  var u = fn('https://youtube.com/watch?v=dQw4w9WgXcQ', 's', undefined);" +
+				"  " + args.setup + " var u = fn('https://youtube.com/watch?v=dQw4w9WgXcQ', 's', undefined);" +
 				"  u.set('n', nVal);" +
 				"  var proto = Object.getPrototypeOf(u);" +
 				"  var keys = Object.keys(proto).concat(Object.getOwnPropertyNames(proto));" +

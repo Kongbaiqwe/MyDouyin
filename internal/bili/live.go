@@ -291,33 +291,7 @@ func (c *Client) LivePlayURL(ctx context.Context, roomID int64, qn int) (LivePla
 				if len(urls) == 0 {
 					continue
 				}
-				// Prefer http_hls + fmp4 (1 s low-latency chunks) on macOS AVFoundation,
-				// and http_hls + ts + avc on Windows Media Foundation.
-				score := 0
-				switch st.ProtocolName {
-				case "http_hls":
-					score += 1000
-				case "http_stream":
-					score += 200
-				}
-				switch fm.FormatName {
-				case "fmp4":
-					if runtime.GOOS == "darwin" {
-						score += 600
-					} else {
-						score += 300
-					}
-				case "ts":
-					score += 500
-				case "flv":
-					score += 50
-				}
-				switch cd.CodecName {
-				case "avc":
-					score += 100
-				case "hevc":
-					score += 50
-				}
+				score := scoreLiveStream(runtime.GOOS, st.ProtocolName, fm.FormatName, cd.CodecName)
 				if best == nil || score > best.score {
 					best = &candidate{
 						score:    score,
@@ -368,6 +342,40 @@ func (c *Client) LivePlayURL(ctx context.Context, roomID int64, qn int) (LivePla
 			"Referer":    ref,
 		},
 	}, nil
+}
+
+func scoreLiveStream(goos, protocol, format, codec string) int {
+	score := 0
+	switch protocol {
+	case "http_hls":
+		score += 1000
+	case "http_stream":
+		score += 200
+	}
+	switch format {
+	case "fmp4":
+		if goos == "darwin" {
+			score += 600
+		} else {
+			score += 300
+		}
+	case "ts":
+		if goos == "windows" && codec == "hevc" {
+			// Media Foundation's MPEG-TS demuxer cannot decode HEVC.
+			score -= 1000
+		} else {
+			score += 500
+		}
+	case "flv":
+		score += 50
+	}
+	switch codec {
+	case "avc":
+		score += 100
+	case "hevc":
+		score += 50
+	}
+	return score
 }
 
 // LiveDanmuInfo fetches the WBI-signed live danmaku WebSocket token & host list.

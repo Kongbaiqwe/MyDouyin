@@ -1030,7 +1030,7 @@ func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int6
 		}
 		vTracks := usable(payload.Dash.Video)
 		aTracks := usable(payload.Dash.Audio)
-		// Windows' MPEG-TS bridge frames only AAC; AVPlayer plays Dolby and
+		// Windows' muxed fMP4 bridge carries only AAC; AVPlayer plays Dolby and
 		// FLAC in the fMP4 HLS the proxy serves.
 		if runtime.GOOS != "windows" {
 			if d := payload.Dash.Dolby; d != nil {
@@ -1281,20 +1281,29 @@ func selectDASHVideo(tracks []DASHMedia, wantQN int, preferH264, allowAV1 bool) 
 	} else {
 		// Auto mode: pick highest SDR tier <= 120 (4K) so VIP accounts never
 		// hit CoreMedia -12927 on unrequested HDR (125) / Dolby Vision (126) / 8K (127).
+		bestAVC := 0
 		bestSDR := 0
 		bestAny := 0
 		for _, t := range candidates {
-			_, _, isDV := dashCodecKind(t)
-			if t.ID <= dashMaxAutoSDRQN && !isDV && t.ID > bestSDR {
-				bestSDR = t.ID
+			cid, _, isDV := dashCodecKind(t)
+			if t.ID <= dashMaxAutoSDRQN && !isDV {
+				if t.ID > bestSDR {
+					bestSDR = t.ID
+				}
+				if cid == 7 && t.ID > bestAVC {
+					bestAVC = t.ID
+				}
 			}
 			if t.ID > bestAny {
 				bestAny = t.ID
 			}
 		}
-		if bestSDR > 0 {
+		switch {
+		case preferH264 && bestAVC > 0:
+			targetQN = bestAVC
+		case bestSDR > 0:
 			targetQN = bestSDR
-		} else {
+		default:
 			targetQN = bestAny
 		}
 	}
