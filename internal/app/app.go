@@ -174,7 +174,7 @@ var speeds = []float64{3, 2.5, 2, 1.75, 1.5, 1.25, 1, 0.75}
 
 const (
 	ahead               = 2 // fetch another page before reaching the end of the list
-	maxEmptySkipBatches = 4 // consecutive all-live batches before auto-refetch pauses
+	maxEmptySkipBatches = 4 // consecutive filtered batches before auto-refetch pauses
 )
 
 // page is a list of videos: the picks (精选) or the recommend feed at the
@@ -192,7 +192,8 @@ type page struct {
 	gridList     ui.ListState
 	idx          int
 	fetching     bool
-	emptyBatches int  // consecutive upstream batches emptied by skipLive
+	emptyBatches int // consecutive upstream batches with no new entries after filtering
+	feedSeen     map[string]bool
 	gen          int  // counts refreshes: a page fetched before one is dropped
 	done         bool // next returned its last page
 	msg          string
@@ -1994,6 +1995,9 @@ func (a *app) skipsLive(p *page) bool {
 // setSkipLive enables or disables automatic skipping of live rooms across mixed
 // video feeds while leaving dedicated live tabs untouched.
 func (a *app) setSkipLive(on bool) {
+	if a.skipLive && !on && a.feed != nil {
+		a.feed.emptyBatches = 0
+	}
 	a.skipLive = on
 	if !on {
 		return
@@ -2135,7 +2139,7 @@ func (a *app) more(p *page) {
 	if p.from != nil {
 		p = p.from
 	}
-	if p.fetching || p.done || (a.skipsLive(p) && p.emptyBatches >= maxEmptySkipBatches) {
+	if p.fetching || p.done || ((p == a.feed || a.skipsLive(p)) && p.emptyBatches >= maxEmptySkipBatches) {
 		return
 	}
 	p.fetching = true
@@ -2162,15 +2166,22 @@ func (a *app) more(p *page) {
 				return
 			}
 			p.msg, p.done, p.verified = "", len(vs) == 0, false
-			existing := make(map[string]bool, len(p.list))
-			for _, s := range p.list {
-				if s.v.ID != "" {
-					existing[s.v.ID] = true
+			existing := p.feedSeen
+			if existing == nil {
+				existing = make(map[string]bool, len(p.list))
+				for _, s := range p.list {
+					if s.v.ID != "" {
+						existing[s.v.ID] = true
+					}
+				}
+				if p == a.feed {
+					p.feedSeen = existing
 				}
 			}
-			added := 0
+			added, skippedLive := 0, 0
 			for _, v := range vs {
 				if a.skipsLive(p) && v.Live != nil {
+					skippedLive++
 					continue
 				}
 				if v.ID != "" && existing[v.ID] {
@@ -2193,10 +2204,13 @@ func (a *app) more(p *page) {
 			if len(a.pages) > 0 {
 				c = a.cur()
 			}
-			if added == 0 && !p.done && a.skipsLive(p) && p.emptyBatches < maxEmptySkipBatches {
+			if added == 0 && !p.done && (p == a.feed || a.skipsLive(p)) && p.emptyBatches < maxEmptySkipBatches {
 				p.emptyBatches++
 				if p.emptyBatches == maxEmptySkipBatches {
 					p.msg = "接连几批都是直播，已先停下。再点一次左侧栏可刷新"
+					if p == a.feed && skippedLive != len(vs) {
+						p.msg = "接连几批没有新内容，已先停下。再点一次左侧栏可刷新"
+					}
 				}
 				if p.emptyBatches < maxEmptySkipBatches && (c == p || (c != nil && c.from == p) || (c != nil && a.isHome(c) && p == a.orbitSourcePage(a.orbit.source))) {
 					a.more(p)
@@ -2355,6 +2369,7 @@ func (a *app) empty(p *page) {
 	p.gen++
 	p.fetching = false
 	p.emptyBatches = 0
+	p.feedSeen = nil
 	for _, s := range p.list {
 		a.release(s)
 	}

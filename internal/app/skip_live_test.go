@@ -171,6 +171,44 @@ func TestSkipLiveFeedFilteringAndLiveTabUnaffected(t *testing.T) {
 	}
 }
 
+func TestDouyinRecommendationDeduplicatesAndRefills(t *testing.T) {
+	first := dy.Video{ID: "first"}
+	second := dy.Video{ID: "second"}
+	var calls atomic.Int32
+	feed := &page{grid: true, next: func() ([]dy.Video, error) {
+		switch calls.Add(1) {
+		case 1:
+			return []dy.Video{first, first}, nil
+		case 3:
+			return []dy.Video{first, second, second}, nil
+		default:
+			return []dy.Video{first}, nil
+		}
+	}}
+	a := &app{feed: feed, pages: []*page{feed}, posted: make(chan func(), 16)}
+	a.more(feed)
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 1 || feed.list[0].v.ID != first.ID {
+		t.Fatalf("first batch should contain only %q once, got %d items", first.ID, len(feed.list))
+	}
+	a.more(feed)
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 2 || feed.list[1].v.ID != second.ID || calls.Load() != 3 {
+		t.Fatalf("expected refill with %q after a duplicate batch, got %d items in %d calls", second.ID, len(feed.list), calls.Load())
+	}
+	a.more(feed)
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 2 || calls.Load() != 3+maxEmptySkipBatches || feed.msg == "" {
+		t.Fatalf("expected bounded duplicate retries, got %d items in %d calls, message %q", len(feed.list), calls.Load(), feed.msg)
+	}
+	a.empty(feed)
+	a.more(feed)
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 1 || feed.list[0].v.ID != first.ID {
+		t.Fatalf("new round should accept %q again, got %d items", first.ID, len(feed.list))
+	}
+}
+
 // The mixed-feed preview's skip button advances immediately, clears the old
 // comment sheet, and saves the setting. The dedicated live tab has no skip button.
 func TestSkipLivePreviewAndImmediateSkip(t *testing.T) {
