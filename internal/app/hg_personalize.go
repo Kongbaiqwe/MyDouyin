@@ -324,20 +324,27 @@ func (s hgFeedSignalSnapshot) rank(items []hg.Series, offset int, reasons map[st
 	case "strong":
 		interval = 2
 	}
+	var scoreBuffer [32]int
+	orderedScores := scoreBuffer[:0]
+	for _, item := range items {
+		orderedScores = append(orderedScores, scores[item.ID])
+	}
 	for i := range items {
 		if (offset+i+1)%interval != 0 {
 			continue
 		}
 		best := i
-		bestScore := scores[items[i].ID]
+		bestScore := orderedScores[i]
 		for j := i + 1; j < len(items); j++ {
-			if score := scores[items[j].ID]; score > bestScore {
+			if score := orderedScores[j]; score > bestScore {
 				best, bestScore = j, score
 			}
 		}
 		pick := items[best]
 		copy(items[i+1:best+1], items[i:best])
 		items[i] = pick
+		copy(orderedScores[i+1:best+1], orderedScores[i:best])
+		orderedScores[i] = bestScore
 	}
 }
 
