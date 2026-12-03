@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"sync"
 	"time"
@@ -529,13 +530,32 @@ func (c *Client) ShareTo(v Video, to User, dry bool) error {
 	if c.web == nil {
 		return errNoWeb
 	}
+	friends, err := c.ShareFriends()
+	if err != nil {
+		return err
+	}
+	avatar := shareAvatarKey(to.Avatar)
+	if to.ID == "" || avatar == "" {
+		return errors.New("无法确认分享对象的身份")
+	}
+	var matchedID string
+	matches := 0
+	for _, friend := range friends {
+		if shareAvatarKey(friend.Avatar) == avatar {
+			matchedID = friend.ID
+			matches++
+		}
+	}
+	if matches != 1 || matchedID != to.ID {
+		return errors.New("无法唯一确认分享对象，请重新打开分享面板")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if err := c.web.Load(ctx, v.PageURL(), true); err != nil {
 		return err
 	}
 	defer c.web.Load(context.Background(), "", false) // hidden again, where it is
-	args, _ := json.Marshal([]any{to.Name, to.Avatar, dry})
+	args, _ := json.Marshal([]any{to.Name, avatar, dry})
 	b, err := c.web.Eval(ctx, "const [name, avatar, dry] = "+string(args)+";\n"+shareJS)
 	if err != nil {
 		return err
@@ -557,15 +577,43 @@ func (c *Client) ShareTo(v Video, to User, dry bool) error {
 	return nil
 }
 
+const shareAvatarPattern = `aweme-avatar/([^~./?]+)`
+
+var shareAvatarRE = regexp.MustCompile(shareAvatarPattern)
+
+func shareAvatarKey(src string) string {
+	if match := shareAvatarRE.FindStringSubmatch(src); match != nil {
+		return match[1]
+	}
+	return ""
+}
+
+const shareRecipientJS = `
+const avatarFile = (src) => (String(src).match(new RegExp("` + shareAvatarPattern + `")) || [])[1];
+const recipientButton = (panel, avatar) => {
+  const buttons = new Set();
+  for (const img of panel.querySelectorAll("img")) {
+    if (!avatar || avatarFile(img.src) !== avatar || img.getBoundingClientRect().width <= 0) continue;
+    for (let row = img.parentElement; row && row !== panel; row = row.parentElement) {
+      if (row.querySelectorAll("img").length !== 1) break;
+      const actions = leaves(row, "分享");
+      if (!actions.length) continue;
+      if (actions.length !== 1) return "ambiguous";
+      buttons.add(actions[0]);
+      break;
+    }
+  }
+  if (buttons.size > 1) return "ambiguous";
+  return buttons.values().next().value || "not listed";
+};
+`
+
 // shareJS, in the video's page, opens its share panel as hovering the share
 // button does, finds the friend's row, scrolling the list on for rows it has
 // not drawn yet, clicks its 分享 and reads what the message's sending (imapi
 // /v1/message/send, protobuf) answered: status is field 3, its message
-// field 4. Names compare without spaces and with full-width bars as plain
-// ones: the page shows "斑斓Lab｜AIGC" for the API's "斑斓Lab | AIGC". A row
-// whose name the page keeps from before a rename ("李守洲（11.27广州线下" for
-// "李守洲（1.15杭州线下") is found by its avatar's file instead. The panel's
-// search is no way to a row: it finds no one, not even the first listed (#53).
+// field 4. It matches recipients by the avatar file verified against the
+// current roster, since the page can show an old nickname (#53).
 const shareJS = `
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const decode = (b) => {
@@ -582,19 +630,7 @@ const decode = (b) => {
 const norm = (s) => s.replace(/\s+/g, "").replace(/｜/g, "|");
 const leaves = (root, text) => [...root.querySelectorAll("*")].filter(e => e.children.length === 0 && norm(e.textContent) === norm(text) && e.getBoundingClientRect().width > 0);
 const panelOf = () => { let p = leaves(document, "分享给朋友")[0]; while (p && !p.querySelector("input")) p = p.parentElement; return p; };
-const avatarFile = (src) => (String(src).match(/aweme-avatar\/([^~.\/?]+)/) || [])[1];
-const rowButton = () => {
-  const panel = panelOf();
-  if (!panel) return "no panel";
-  const file = avatarFile(avatar);
-  const pics = file ? [...panel.querySelectorAll("img")].filter(img => avatarFile(img.src) === file) : [];
-  for (const n of [...leaves(panel, name), ...pics]) {
-    let row = n;
-    while (row && row !== panel && leaves(row, "分享").length === 0) row = row.parentElement;
-    if (row && row !== panel && leaves(row, "分享").length === 1) return leaves(row, "分享")[0];
-  }
-  return "not listed";
-};
+` + shareRecipientJS + `
 const scrollOn = () => {
   const panel = panelOf();
   const list = panel && [...panel.querySelectorAll("*")].find(e => e.scrollHeight > e.clientHeight + 10 && /auto|scroll/.test(getComputedStyle(e).overflowY));
@@ -638,7 +674,9 @@ hover(icon);
 let btn = "", stuck = 0, seen = false;
 for (let i = 0; i < 40 && !(btn instanceof Element); i++) {
   await sleep(500);
-  btn = rowButton();
+  const panel = panelOf();
+  btn = panel ? recipientButton(panel, avatar) : "no panel";
+  if (btn === "ambiguous") return { reply: "分享面板里有多个相同头像，无法确认收件人" };
   seen = seen || btn !== "no panel";
   if (btn === "no panel") i == 3 ? icon.click() : hover(icon); // open it, or again where it closed
   if (btn === "not listed" && !scrollOn() && ++stuck > 3) break; // the list's end, once no more rows come

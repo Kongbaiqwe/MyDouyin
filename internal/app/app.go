@@ -44,8 +44,7 @@ type slot struct {
 	err               error
 	liveFreshAt       time.Time // when LiveRoom last refreshed this live slot's streams
 	liveRefreshCancel context.CancelFunc
-	liveFrom          int    // the first of liveCandidates to open: those before showed no picture
-	saved             string // what saving to Downloads came to: "" before the click
+	liveFrom          int // the first of liveCandidates to open: those before showed no picture
 
 	liking, saving bool // a like or a save of it on its way to Douyin
 
@@ -288,10 +287,6 @@ type app struct {
 	follows   []dy.User // the accounts it follows, atop 关注
 	followMsg string    // why they did not load
 
-	// saveToasts are a download's progress and outcome, each changing the
-	// toast of its ID in place, for the view to add (#57).
-	saveToasts []ui.Toast
-
 	dySync, ttSync accountSync    // when each platform's account and follows were last fetched (platform.go)
 	relations      relationDialog // the 关注 / 粉丝 lists, opened from the counts (orbit.go)
 
@@ -417,6 +412,7 @@ type app struct {
 	shareOrder   []dy.User
 	shareFriends []dy.User
 	shareLoading bool
+	shareSession uint64
 	shareMsg     string
 	shared       map[string]string
 	// friendsToShare and sendShare are dy's ShareFriends and ShareTo; a test
@@ -864,19 +860,31 @@ func (a *app) applyLoginRecheck(what string, st loginCheck) {
 		return
 	}
 	a.signedIn = false
+	a.resetShareFriends()
 	a.openLogin()
+}
+
+func (a *app) resetShareFriends() {
+	a.shareSession++
+	a.shareFriends, a.shareOrder = nil, nil
+	a.shareLoading, a.shareMsg = false, ""
 }
 
 // loadShareFriends asks again whom Douyin's share panel offers, as the
 // panel opens: they change as the user messages people (#53).
 func (a *app) loadShareFriends() {
-	if a.friendsToShare == nil || a.shareLoading {
+	fetch := a.friendsToShare
+	if !a.signedIn || fetch == nil || a.shareLoading {
 		return
 	}
+	session := a.shareSession
 	a.shareLoading = true
 	go func() {
-		us, err := a.friendsToShare()
+		us, err := fetch()
 		a.post(func() {
+			if session != a.shareSession {
+				return
+			}
 			a.shareLoading = false
 			if err != nil {
 				a.shareMsg = "朋友列表没载入：" + err.Error()
@@ -2588,74 +2596,6 @@ func (a *app) prepare(s *slot) {
 			a.fill()
 		})
 	}()
-}
-
-// save downloads the video at the chosen quality to Downloads, through the
-// platform's own client: streaming does not retain a full file. A toast
-// tells how far it is, then what it came to.
-func (a *app) save(s *slot) {
-	if s.v.IsAlbum() {
-		a.savePhotos(s, true)
-		return
-	}
-	dir, err := downloadsDir()
-	if err != nil {
-		s.saved = "下载失败：" + err.Error()
-		return
-	}
-	s.saved = "保存中…"
-	u := videoQuality(s.v, a.quality).URL
-	dst := filepath.Join(dir, fileName("抖音", s.v))
-	download := a.c.Download
-	if a.isTikTok() && a.tt != nil {
-		dst = filepath.Join(dir, fileName("TikTok", s.v))
-		download = a.tt.Download
-	}
-	id := "save:" + dst
-	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载中…", Timeout: -1})
-	go func() {
-		shown := ""
-		err := download(u, dst, func(done, total int64) {
-			if title := downloadProgress(done, total); title != shown {
-				shown = title
-				a.post(func() {
-					if s.saved == "保存中…" {
-						a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: title, Timeout: -1})
-					}
-				})
-			}
-		})
-		a.post(func() {
-			if err != nil {
-				s.saved = "下载失败：" + err.Error()
-			} else {
-				s.saved = "已存到 下载/" + filepath.Base(dst)
-			}
-			a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: s.saved})
-		})
-	}()
-}
-
-// downloadProgress is what a download's toast says: the share done, by
-// whole percents so that it changes a hundred times at most, and the size.
-func downloadProgress(done, total int64) string {
-	const mb = 1 << 20
-	if total <= 0 {
-		return fmt.Sprintf("下载中 %.0f MB", float64(done)/mb)
-	}
-	return fmt.Sprintf("下载中 %d%%（共 %.1f MB）", done*100/total, float64(total)/mb)
-}
-
-// fileName is a video's name in Downloads: its platform, author and id,
-// without the characters a file name cannot have.
-func fileName(platform string, v dy.Video) string {
-	name := strings.Map(func(r rune) rune {
-		if strings.ContainsRune(`/\:*?"<>|`, r) || r < ' ' {
-			return '_'
-		}
-		return r
-	}, v.Author)
-	return platform + "-" + name + "-" + v.ID + ".mp4"
 }
 
 var qualityRank = map[string]int{"4K": 5, "2K": 4, "1080P": 3, "720P": 2, "540P": 1}

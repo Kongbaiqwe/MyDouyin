@@ -1455,43 +1455,6 @@ func (c *Client) Image(u string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
 
-// Download saves a video to dst through the configured proxy, with the
-// headers the player sends: without tt_chain_token the CDN answers 403.
-// progress, when not nil, is told how much of total (-1 unknown) it has.
-func (c *Client) Download(u, dst string, progress func(done, total int64)) error {
-	req, err := http.NewRequest(http.MethodGet, u, nil)
-	if err != nil {
-		return err
-	}
-	for k, v := range c.MediaHeaders(dy.Video{}) {
-		req.Header.Set(k, v)
-	}
-	resp, err := c.media.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("tiktok: download %s", resp.Status)
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	f, err := os.Create(dst + ".part")
-	if err != nil {
-		return err
-	}
-	_, err = dy.CopyProgress(f, resp.Body, resp.ContentLength, progress)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(dst + ".part")
-		return err
-	}
-	return os.Rename(dst+".part", dst)
-}
-
 // FetchSubtitle downloads and parses a WebVTT subtitle track over pure Go HTTP
 // (through the configured proxy, without touching the WebView).
 func (c *Client) FetchSubtitle(rawURL string) ([]SubtitleCue, error) {

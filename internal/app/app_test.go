@@ -6,7 +6,6 @@ import (
 	"image"
 	"io"
 	"math"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -531,44 +530,6 @@ func redIn(tt *ui.Tester, r ui.Rect) int {
 		}
 	}
 	return n
-}
-
-// A video saves under its platform's name, without the characters a file
-// name cannot have.
-func TestSave(t *testing.T) {
-	if got := fileName("抖音", dy.Video{ID: "7", Author: "a/b:c*"}); got != "抖音-a_b_c_-7.mp4" {
-		t.Fatalf("name %q", got)
-	}
-	if got := fileName("TikTok", dy.Video{ID: "7", Author: "a"}); got != "TikTok-a-7.mp4" {
-		t.Fatalf("name %q", got)
-	}
-}
-
-// 下载, in the rail's 更多, is off until the video is ready, does not pause,
-// and shows its progress.
-func TestSaveButton(t *testing.T) {
-	p := stub("推荐", 1)
-	s := p.list[0]
-	c, _ := fakeDouyin(t, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "gone", http.StatusNotFound) })
-	a := withRoots(&app{pages: []*page{p}, dir: t.TempDir(), c: c})
-	tt := newTester(a)
-	if err := tt.Click("更多"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	tt.Click("下载到「下载」文件夹")
-	if s.saved != "" {
-		t.Fatal("saving before the video is ready")
-	}
-	ready(t, s)
-	tt.Frame()
-	if err := tt.Click("下载到「下载」文件夹"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.paused || s.saved != "保存中…" || a.moreOpen {
-		t.Fatalf("after click: paused %v, saved %q, menu open %v", a.paused, s.saved, a.moreOpen)
-	}
 }
 
 // The rail has Douyin's column: the counts, sharing, whose panel copies the
@@ -1376,6 +1337,39 @@ func waitFor(t *testing.T, a *app, tt *ui.Tester, ok func() bool) {
 	t.Fatal("timed out")
 }
 
+func TestShareFriendsDiscardsPreviousSession(t *testing.T) {
+	a := &app{signedIn: true, posted: make(chan func(), 2)}
+	old := make(chan struct{})
+	newSession := make(chan struct{})
+	t.Cleanup(func() { close(newSession) })
+	a.friendsToShare = func() ([]dy.User, error) {
+		<-old
+		return []dy.User{{ID: "old"}}, nil
+	}
+	a.loadShareFriends()
+	a.shareFriends = []dy.User{{ID: "cached"}}
+	a.shareMsg = "previous error"
+	a.resetShareFriends()
+	close(old)
+	if a.shareLoading || a.shareMsg != "" || a.shareFriends != nil {
+		t.Fatal("previous session's share state survived reset")
+	}
+	a.friendsToShare = func() ([]dy.User, error) {
+		<-newSession
+		return []dy.User{{ID: "new"}}, nil
+	}
+	a.loadShareFriends()
+	select {
+	case apply := <-a.posted:
+		apply()
+	case <-time.After(time.Second):
+		t.Fatal("old session's callback did not arrive")
+	}
+	if !a.shareLoading || a.shareFriends != nil || a.shareMsg != "" {
+		t.Fatal("old session's callback changed the new session's share state")
+	}
+}
+
 // 分享 opens a panel of whom Douyin's share panel offers, not everyone
 // followed (#53), which its search narrows, typing a space without pausing;
 // a 分享 sends the video to one, showing 发送中… then 已分享; one that fails
@@ -1384,7 +1378,7 @@ func TestSharePanel(t *testing.T) {
 	p := stub("推荐", 1)
 	p.list[0].v = dy.Video{ID: "42", Author: "作者"}
 	ready(t, p.list[0])
-	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8),
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8), signedIn: true,
 		follows: []dy.User{{ID: "b", Name: "乙 丙", Remark: "同事 Alice"}, {ID: "z", Name: "只关注没聊过"}}})
 	file := filepath.Join(testutil.PersistentTempDir(t), "dy-share-history.json")
 	a.shareHistory = loadShareHistory(file)
@@ -2820,41 +2814,5 @@ func TestAccountCard(t *testing.T) {
 	}
 	if a.cur() != a.mine["收藏"] {
 		t.Fatalf("press on 我的收藏 opened %q", a.cur().title)
-	}
-}
-
-// useDownloads has saves go to dir, off the user's Downloads.
-func useDownloads(t *testing.T, dir string) {
-	old := downloadsDir
-	downloadsDir = func() (string, error) { return dir, nil }
-	t.Cleanup(func() { downloadsDir = old })
-}
-
-// 下载 tells in a toast how far the video is, the toast then saying where
-// it went (#57).
-func TestSaveVideoShowsProgress(t *testing.T) {
-	body := strings.Repeat("v", 4<<20)
-	half := make(chan struct{})
-	c, _ := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
-		io.WriteString(w, body[:len(body)/2])
-		w.(http.Flusher).Flush()
-		<-half
-		io.WriteString(w, body[len(body)/2:])
-	})
-	dir := t.TempDir()
-	useDownloads(t, dir)
-	s := &slot{v: dy.Video{ID: "9", Author: "作者", PlayURL: "https://x.test/v.mp4"}}
-	a := withRoots(&app{pages: []*page{{title: "推荐", done: true, list: []*slot{s}}}, c: c, posted: make(chan func(), 256)})
-	tt := newTester(a)
-	a.save(s)
-	waitFor(t, a, tt, func() bool { return tt.HasText("下载中 50%（共 4.0 MB）") })
-	close(half)
-	waitFor(t, a, tt, func() bool { return tt.HasText("已存到 下载/抖音-作者-9.mp4") })
-	if tt.HasText("下载中 50%（共 4.0 MB）") {
-		t.Fatal("the progress stayed beside the outcome")
-	}
-	if b, err := os.ReadFile(filepath.Join(dir, "抖音-作者-9.mp4")); err != nil || len(b) != len(body) {
-		t.Fatalf("saved %d bytes: %v", len(b), err)
 	}
 }

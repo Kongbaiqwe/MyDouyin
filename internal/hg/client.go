@@ -1115,14 +1115,22 @@ func mapFilterRows(rows []model.FilterRow, genre string) []FilterRow {
 	out := make([]FilterRow, 0, len(rows))
 	for _, row := range rows {
 		opts := make([]FilterOption, 0, len(row.Options)+1)
-		if len(row.Options) > 0 && row.Options[0].Value != "" {
+		if len(row.Options) > 0 {
 			name := row.Name
 			if !strings.HasPrefix(name, "全部") {
 				name = "全部" + name
 			}
 			opts = append(opts, FilterOption{Name: name})
 		}
+		hasNoChoice := false
 		for _, opt := range row.Options {
+			if opt.Value == "" {
+				if !hasNoChoice && opt.Name != "" {
+					opts[0].Name = opt.Name
+					hasNoChoice = true
+				}
+				continue
+			}
 			opts = append(opts, FilterOption{Name: opt.Name, Value: opt.Value})
 		}
 		for i := range opts {

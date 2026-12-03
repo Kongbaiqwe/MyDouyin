@@ -5,11 +5,52 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestShareRecipientUsesUniqueAvatar(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required to execute the share panel JavaScript fixture")
+	}
+	const fixture = `
+const assert = require("node:assert/strict");
+const leaves = (row, text) => row.labels.filter(label => label.text === text);
+const makeRow = (name, avatar) => {
+  const button = { text: "分享" };
+  const row = { labels: [{ text: name }, button] };
+  const img = { src: "https://cdn.example/aweme-avatar/" + avatar + "~small.jpeg",
+                parentElement: row, getBoundingClientRect: () => ({ width: 40 }) };
+  row.querySelectorAll = () => [img];
+  return { button, img, row };
+};
+const namesake = makeRow("当前昵称", "other");
+const target = makeRow("旧昵称", "target");
+const duplicate = makeRow("另一个人", "target");
+const panel = { querySelectorAll: tag => tag === "img" ? images : [] };
+for (const entry of [namesake, target, duplicate]) entry.row.parentElement = panel;
+let images = [namesake.img, target.img];
+assert.equal(recipientButton(panel, "target"), target.button);
+assert.equal(recipientButton(panel, ""), "not listed");
+images = [namesake.img];
+assert.equal(recipientButton(panel, "target"), "not listed");
+images = [namesake.img, target.img, duplicate.img];
+assert.equal(recipientButton(panel, "target"), "ambiguous");
+target.row.labels = [];
+target.row.parentElement = { parentElement: panel, labels: [namesake.button], querySelectorAll: () => [target.img, namesake.img] };
+images = [namesake.img, target.img];
+assert.equal(recipientButton(panel, "target"), "not listed");
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(shareRecipientJS + fixture)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("share recipient fixture: %v\n%s", err, out)
+	}
+}
 
 // fakeWeb answers each Eval with the next of replies, and keeps the scripts.
 type fakeWeb struct {

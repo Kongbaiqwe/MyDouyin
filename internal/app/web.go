@@ -466,6 +466,9 @@ func (a *app) startLogin() {
 			err = a.c.Logout()
 		}
 		a.post(func() {
+			if action == startupLoginSignedIn || action == startupLoginLoggedOut {
+				a.resetShareFriends()
+			}
 			if a.isTikTok() {
 				if a.dySnap == nil {
 					a.dySnap = &platformSnapshot{}
@@ -839,6 +842,7 @@ func (a *app) finishLogin(gen int, confirmed bool) {
 			a.toast = "登录没保存：" + err.Error()
 			return
 		}
+		a.resetShareFriends()
 		a.signedIn = true
 		a.toast = "已登录"
 		a.loadAccount()
@@ -850,11 +854,11 @@ func (a *app) finishLogin(gen int, confirmed bool) {
 // what the account showed.
 func (a *app) logout() {
 	a.signedIn = false
+	a.resetShareFriends()
 	if a.isMine(a.pages[0]) {
 		a.root(a.picks)
 	}
-	a.me, a.follows, a.shareFriends, a.mine, a.later, a.stacks = dy.User{}, nil, nil, nil, nil, nil
-	a.shareOrder = nil
+	a.me, a.follows, a.mine, a.later, a.stacks = dy.User{}, nil, nil, nil, nil
 	a.followState, a.followBusy = nil, nil
 	a.watched = nil // the account's, not the next one's
 	if a.watchTimer != nil {

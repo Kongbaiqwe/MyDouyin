@@ -161,7 +161,6 @@ func (al PhotoAlbum) MusicGain() float64 {
 type Photo struct {
 	URL         string // WebP, the first of url_list
 	FallbackURL string // the JPEG of url_list, for a WebP that does not decode
-	DownloadURL string // watermark-free download: watermark_free_download_url_list, else the JPEG of url_list
 	W, H        int
 	// LiveVideoURL is a 实况 (live photo) picture's short clip, if it has
 	// one: an H.264 MP4 of 1.4–3 s whose sound track is silent (26 clips
@@ -911,9 +910,8 @@ type aweme struct {
 	} `json:"cell_room"` // a live room, in place of a video
 	Type   int `json:"aweme_type"`
 	Images []struct {
-		addr                    // url_list: WebP, WebP, JPEG (2026-12-02, 470 of 470)
-		CleanDownload []string  `json:"watermark_free_download_url_list"`
-		Video         *struct { // a 实况 picture's clip
+		addr            // url_list: WebP, WebP, JPEG (2026-12-02, 470 of 470)
+		Video *struct { // a 实况 picture's clip
 			PlayAddr addr `json:"play_addr"`
 			Duration int  `json:"duration"`
 			Gears    []struct {
@@ -1086,7 +1084,6 @@ func (a aweme) album() *PhotoAlbum {
 		}
 		// download_url_list carries Douyin's watermark (~tplv-dy-water-v10);
 		// url_list's JPEG is watermark-free at full resolution.
-		p.DownloadURL = firstNonEmpty(append(slices.Clone(im.CleanDownload), p.FallbackURL, p.URL)...)
 		// A 实况 picture is one with a clip: live_photo_type, 1 on most, is
 		// missing on some (clip_type 3), which tells nothing more.
 		if im.Video != nil {
@@ -2334,10 +2331,8 @@ func (c *Client) Image(u string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
 
-// Download saves a video to dst, telling progress, when not nil, how much
-// of total (-1 unknown) it has. The CDN refuses a request without the
-// Referer.
-func (c *Client) Download(u, dst string, progress func(done, total int64)) error {
+// Download saves a video to dst for media diagnostics. The CDN requires the Referer.
+func (c *Client) Download(u, dst string) error {
 	req, err := http.NewRequest("GET", u, nil)
 	if err != nil {
 		return err
@@ -2363,7 +2358,7 @@ func (c *Client) Download(u, dst string, progress func(done, total int64)) error
 	if err != nil {
 		return err
 	}
-	_, err = CopyProgress(f, resp.Body, resp.ContentLength, progress)
+	_, err = io.Copy(f, resp.Body)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -2372,24 +2367,4 @@ func (c *Client) Download(u, dst string, progress func(done, total int64)) error
 		return err
 	}
 	return os.Rename(dst+".part", dst)
-}
-
-// CopyProgress copies src to dst as io.Copy does, telling progress, when not
-// nil, how much of total it has copied after each write.
-func CopyProgress(dst io.Writer, src io.Reader, total int64, progress func(done, total int64)) (int64, error) {
-	if progress == nil {
-		return io.Copy(dst, src)
-	}
-	return io.Copy(io.MultiWriter(dst, &progressWriter{total: total, progress: progress}), src)
-}
-
-type progressWriter struct {
-	done, total int64
-	progress    func(done, total int64)
-}
-
-func (w *progressWriter) Write(p []byte) (int, error) {
-	w.done += int64(len(p))
-	w.progress(w.done, w.total)
-	return len(p), nil
 }

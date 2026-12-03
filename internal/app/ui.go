@@ -351,10 +351,6 @@ func (a *app) view(c *ui.Context) {
 		c.Toast(a.toast)
 		a.toast = ""
 	}
-	for _, t := range a.saveToasts {
-		c.AddToast(t)
-	}
-	a.saveToasts = nil
 	if a.isShortVideo() && a.pip != nil { // 小窗 follows what this window plays
 		a.pip.Invalidate()
 	}
@@ -2435,7 +2431,7 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 // sharePanel opens beside the rail's 分享, as Douyin's: a search, the
 // friends Douyin's panel offers, each with a button that sends them the video in a
 // direct message (through the app's page, some seconds on), and below, copying
-// its link, saving it, and opening it on the web.
+// its link and opening it on the web.
 func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 	ui.PopoverBase(c.Key("share-panel"), anchor, &a.shareOpen, func(panel ui.Element) {
 		panel.AttachTo(anchor, ui.AnchorStart, ui.AnchorEnd).Margin(0, 10, 0, 0).Width(340).Height(440).Padding(12, 0, 0, 0).
@@ -2522,12 +2518,6 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 						ui.Icon(c, ic).Size(16, 16).TextColor(vid.text)
 					})
 				}
-				if b := square("download", iconDownload, onOff(s.v.IsAlbum(), "保存全部图片", "下载")); !canSave(s) {
-					b.Disabled(true).Opacity(0.4)
-				} else if b.Clicked() {
-					a.shareOpen = false
-					a.save(s)
-				}
 				if square("web", iconGlobe, "在浏览器中打开").Clicked() {
 					a.shareOpen = false
 					if err := mygo.Shell.OpenExternal(videoURL(s.v)); err != nil {
@@ -2539,54 +2529,13 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 	})
 }
 
-// canSave reports whether s can be saved to Downloads now: a video once
-// opened, a 图文 post at once, neither while a save is on its way.
-func canSave(s *slot) bool {
-	return (s.vp != nil || s.v.IsAlbum()) && s.saved != "保存中…"
-}
-
-// moreMenu drops from the rail's 更多: saving the video to Downloads,
-// copying its link, and opening it on the web.
+// moreMenu offers the post's link and opens it on the web.
 func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 	ui.PopoverBase(c.Key("more-menu"), anchor, &a.moreOpen, func(panel ui.Element) {
 		panel.AttachTo(anchor, ui.AnchorStart, ui.AnchorEnd).Margin(0, 8, 0, 0).Padding(5).Gap(1).Width(200).
 			Radius(12).Background(ui.Hex("#2b2b2e")).Border(0.5, ui.RGBA(255, 255, 255, 0.14)).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
 			Role(ui.RoleMenu).FocusGroup(ui.Vertical).Label("更多").
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.96}, Exit: &ui.Motion{Scale: 0.98}})
-		label, ic := onOff(s.v.IsAlbum(), "保存全部图片到「下载」", "下载到「下载」文件夹"), iconDownload
-		if s.v.Live != nil { // a stream has no file to keep
-			label = ""
-		}
-		switch {
-		case s.saved == "保存中…":
-			label = "保存中…"
-		case strings.HasPrefix(s.saved, "已存到"):
-			label, ic = "已下载", iconCheck
-		}
-		if label != "" {
-			if b := menuItem(c, ic, label); !canSave(s) {
-				b.Disabled(true).Opacity(0.4)
-			} else if b.Clicked() {
-				a.moreOpen = false
-				a.save(s)
-			}
-		}
-		if len(s.photos()) > 1 {
-			if b := menuItem(c, iconDownload, "保存当前图片"); !canSave(s) {
-				b.Disabled(true).Opacity(0.4)
-			} else if b.Clicked() {
-				a.moreOpen = false
-				a.savePhotos(s, false)
-			}
-		}
-		if ph, _ := s.photoAt(); ph.IsLive() {
-			if b := menuItem(c, iconLivePhoto, "保存实况视频"); !canSave(s) {
-				b.Disabled(true).Opacity(0.4)
-			} else if b.Clicked() {
-				a.moreOpen = false
-				a.saveLiveClip(s)
-			}
-		}
 		if menuItem(c, iconLink, "复制链接").Clicked() {
 			a.moreOpen = false
 			a.copyLink(s.v)

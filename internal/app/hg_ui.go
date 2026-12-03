@@ -710,9 +710,6 @@ func (a *app) hgBrowseFilters(c *ui.Context, h *hgApp) {
 					selectedVal = h.filterGenre
 				}
 				ui.Row(c.Key("frow:" + row.Key)).Gap(10).AlignItems(ui.Center).Children(func() {
-					if row.Name != "" {
-						ui.Text(c, row.Name).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Width(46).SingleLine()
-					}
 					ui.ScrollHorizontal(c.Key("fopts:"+row.Key)).Grow(1).Height(30+barGutter).Padding(0, 0, barGutter, 0).Gap(6).AlignItems(ui.Center).Children(func() {
 						if !slices.ContainsFunc(row.Options, func(opt hg.FilterOption) bool { return opt.Value == "" }) && a.hgPill(c, "fopt-reset:"+row.Key, "全部", selectedVal == "") {
 							a.hgSelectFilterOption(row.Key, "")

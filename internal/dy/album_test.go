@@ -71,7 +71,7 @@ func TestVideosAlbum(t *testing.T) {
 			t.Errorf("%s: album %+v", tc.name, *al)
 		}
 		p := al.Photos[0]
-		if !strings.Contains(p.URL, ".webp?x=1") || !strings.Contains(p.FallbackURL, ".jpeg?x=3") || p.DownloadURL != p.FallbackURL || p.W == 0 || p.H == 0 {
+		if !strings.Contains(p.URL, ".webp?x=1") || !strings.Contains(p.FallbackURL, ".jpeg?x=3") || p.W == 0 || p.H == 0 {
 			t.Errorf("%s: photo %+v", tc.name, p)
 		}
 		// Without video.cover the first picture stands for it.
@@ -84,12 +84,11 @@ func TestVideosAlbum(t *testing.T) {
 	}
 }
 
-// A 实况 picture keeps its clip; one without stays a still. When Douyin
-// gives watermark_free_download_url_list, DownloadURL prefers it over url_list.
+// A 实况 picture keeps its clip; one without stays a still.
 func TestVideosAlbumLivePhoto(t *testing.T) {
 	var list []aweme
 	item := `{"aweme_id":"5","aweme_type":68,"images":[` +
-		albumImage("f", 1080, 1920, `"watermark_free_download_url_list":["https://p3-pc-sign.douyinpic.com/f-clean.jpeg"],"video":{"duration":2500,"play_addr":{"url_list":["https://v26.douyinvod.com/live.mp4"]}}`) + `,` +
+		albumImage("f", 1080, 1920, `"video":{"duration":2500,"play_addr":{"url_list":["https://v26.douyinvod.com/live.mp4"]}}`) + `,` +
 		albumImage("g", 1080, 1920, `"video":null`) + `]}`
 	if err := json.Unmarshal([]byte("["+item+"]"), &list); err != nil {
 		t.Fatal(err)
@@ -97,9 +96,6 @@ func TestVideosAlbumLivePhoto(t *testing.T) {
 	ps := videos(list)[0].Album.Photos
 	if ps[0].LiveVideoURL != "https://v26.douyinvod.com/live.mp4" || ps[0].LiveDuration != 2500*time.Millisecond || ps[1].LiveVideoURL != "" {
 		t.Fatalf("photos %+v", ps)
-	}
-	if ps[0].DownloadURL != "https://p3-pc-sign.douyinpic.com/f-clean.jpeg" || ps[1].DownloadURL != ps[1].FallbackURL {
-		t.Fatalf("downloads %q, %q", ps[0].DownloadURL, ps[1].DownloadURL)
 	}
 }
 

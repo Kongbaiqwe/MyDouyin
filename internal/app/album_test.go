@@ -7,8 +7,6 @@ import (
 	"image"
 	"image/png"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,7 +18,6 @@ import (
 
 	"douyin/internal/dy"
 	"douyin/internal/media"
-	"douyin/internal/testutil"
 )
 
 // fakeMusic is a 图文 post's music that plays nothing, keeping what it was told.
@@ -441,52 +438,6 @@ func TestAlbumLink(t *testing.T) {
 	}
 }
 
-// 保存全部图片 puts every picture in Downloads/抖音-<author>-<id>/; 保存当前
-// 图片 the one shown.
-func TestSaveAlbumPhotos(t *testing.T) {
-	a, tt, _ := newAlbumApp(t, albumVideo("p", 3, ""))
-	home := testutil.PersistentTempDir(t) // after fakeDouyin's own HOME
-	useDownloads(t, filepath.Join(home, "Downloads"))
-	s := a.cur().list[0]
-	dir := filepath.Join(home, "Downloads", "抖音-作者-p")
-	a.save(s)
-	waitFor(t, a, tt, func() bool { return strings.HasPrefix(s.saved, "已存到") })
-	names := func() []string {
-		es, _ := os.ReadDir(dir)
-		var ns []string
-		for _, e := range es {
-			ns = append(ns, e.Name())
-		}
-		return ns
-	}
-	if got := names(); !slices.Equal(got, []string{"01.jpeg", "02.jpeg", "03.jpeg"}) {
-		t.Fatalf("saved %q (%s)", got, s.saved)
-	}
-	if err := testutil.RemovePersistentDir(dir, t.Name(), t.Logf); err != nil {
-		t.Fatal(err)
-	}
-	tt.Key(0, ui.KeyRight)
-	s.saved = ""
-	a.savePhotos(s, false)
-	waitFor(t, a, tt, func() bool { return strings.HasPrefix(s.saved, "已存到") })
-	if got := names(); !slices.Equal(got, []string{"02.jpeg"}) {
-		t.Fatalf("saved the one shown as %q", got)
-	}
-	if err := testutil.RemovePersistentDir(dir, t.Name(), t.Logf); err != nil {
-		t.Fatal(err)
-	}
-	s.v.Album.Photos[1].DownloadURL = "https://x.test/missing/1.jpeg"
-	s.v.Album.Photos[1].FallbackURL = "https://x.test/missing/1.jpeg"
-	s.saved = ""
-	a.savePhotos(s, false)
-	waitFor(t, a, tt, func() bool { return strings.HasPrefix(s.saved, "已存到") })
-	if got := names(); !slices.Equal(got, []string{"02.webp"}) {
-		t.Fatalf("fallback saved as %q, want [02.webp]", got)
-	}
-}
-
-// Hovering the album nav buttons pins the stage HUD; 查看原图 pauses and opens
-// the viewer at photoEdge with photo labels instead of comment labels.
 func TestAlbumNavPinsHUDAndPhotoViewer(t *testing.T) {
 	a, tt, fm := newAlbumApp(t, albumVideo("p", 3, "https://x.test/m.mp3"))
 	tt.Move(500, 300)
@@ -985,38 +936,6 @@ func TestLivePhotoCards(t *testing.T) {
 		if got := lengthLabel(tc.v); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.v.ID, got, tc.want)
 		}
-	}
-}
-
-// 更多's 保存实况视频, on a 实况 picture alone, puts its clip beside the
-// picture in Downloads/抖音-<author>-<id>/.
-func TestSaveLiveClip(t *testing.T) {
-	o := &clipOpener{}
-	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 3, "", map[int]time.Duration{1: 2 * time.Second}))
-	home := testutil.PersistentTempDir(t)
-	useDownloads(t, filepath.Join(home, "Downloads"))
-	s := a.cur().list[0]
-	if err := tt.Click("更多"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if tt.HasText("保存实况视频") {
-		t.Fatal("保存实况视频 on a still picture")
-	}
-	a.moreOpen = false
-	tt.Key(0, ui.KeyRight)
-	tt.Frame()
-	if err := tt.Click("更多"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("保存实况视频"); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, a, tt, func() bool { return strings.HasPrefix(s.saved, "已存到") })
-	got, err := os.ReadFile(filepath.Join(home, "Downloads", "抖音-作者-p", "02.mp4"))
-	if err != nil || len(got) == 0 || s.saved != "已存到 下载/抖音-作者-p/02.mp4" {
-		t.Fatalf("saved %q: %d bytes, %v", s.saved, len(got), err)
 	}
 }
 

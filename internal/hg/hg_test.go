@@ -1079,7 +1079,7 @@ func TestMapFilterRowsLeadsWithNoChoice(t *testing.T) {
 	got := mapFilterRows([]model.FilterRow{
 		{Key: "genre", Name: "全部体裁", Options: []model.FilterOption{{Name: "真人剧", Value: "short_play"}, {Name: "漫剧", Value: "comic_series"}}},
 		{Key: "category_dim_theme", Name: "全部主题", Options: []model.FilterOption{{Name: "动作", Value: "cate_9165"}}},
-		{Key: "theme", Name: "题材", Options: []model.FilterOption{{Name: "全部题材", Value: ""}, {Name: "古装", Value: "ancient"}}},
+		{Key: "theme", Name: "题材", Options: []model.FilterOption{{Name: "古装", Value: "ancient"}, {Name: "全部题材", Value: ""}}},
 	}, "comic_series")
 	want := []FilterRow{
 		{Key: "genre", Name: "全部体裁", Options: []FilterOption{{Name: "全部体裁"}, {Name: "真人剧", Value: "short_play"}, {Name: "漫剧", Value: "comic_series", Selected: true}}},
