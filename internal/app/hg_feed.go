@@ -36,7 +36,9 @@ type hgFeedState struct {
 	index, shown, offset               int
 	cursor                             string
 	hasMore, loading, advance, stopped bool
+	advanceFromSkip                    bool
 	err                                hg.ErrorInfo
+	advanceEpoch                       uint64
 	failures                           int
 	emptyPages                         int
 	lastNav                            time.Time
@@ -57,11 +59,12 @@ type hgFeedState struct {
 }
 
 type hgFeedDiscover struct {
-	feed   *hgFeedState
-	cursor string
-	cancel context.CancelFunc
-	detach func() bool
-	reuse  func(hg.Page[hg.Series], time.Duration, error) bool
+	feed         *hgFeedState
+	cursor       string
+	cancel       context.CancelFunc
+	detach       func() bool
+	reuse        func(hg.Page[hg.Series], time.Duration, error) bool
+	advanceEpoch uint64
 }
 
 type hgFeedPagePrefetch struct {
@@ -234,7 +237,9 @@ func hgResetFeed(f *hgFeedState, channel string) {
 	f.index, f.shown, f.offset = -1, -1, 0
 	f.cursor = ""
 	f.hasMore, f.loading, f.advance, f.stopped = true, false, true, false
+	f.advanceFromSkip = false
 	f.err = hg.ErrorInfo{}
+	f.advanceEpoch = 0
 	f.failures, f.emptyPages = 0, 0
 	f.lastNav = time.Time{}
 	f.manualGeneration = 0
@@ -368,6 +373,7 @@ func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
 		}
 		if request := old.discover; request != nil && request.cursor == cursor {
 			f.loading = true
+			request.advanceEpoch = f.advanceEpoch
 			request.reuse = func(page hg.Page[hg.Series], latency time.Duration, err error) bool {
 				if f.ctx.Err() != nil || old.refresh != f || a.hg.top() != old.page {
 					return false
@@ -393,7 +399,7 @@ func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
 	f.loading = true
 	svc := h.svc
 	parent, cancelRequest := context.WithCancel(context.WithoutCancel(f.ctx))
-	request := &hgFeedDiscover{feed: f, cursor: cursor, cancel: cancelRequest, detach: context.AfterFunc(f.ctx, cancelRequest)}
+	request := &hgFeedDiscover{feed: f, cursor: cursor, cancel: cancelRequest, detach: context.AfterFunc(f.ctx, cancelRequest), advanceEpoch: f.advanceEpoch}
 	f.discover = request
 	channel := f.channel
 	stage := old == nil && cursor != "" && (len(f.prefetch) > 0 || len(f.items)-f.index-1 >= hgFeedLowWater)
@@ -417,6 +423,11 @@ func (a *app) hgFetchFeed(f, old *hgFeedState, detach func() bool) {
 			f.discover = nil
 			f.loading = false
 			f.prefetching = false
+			if old == nil && err != nil && request.advanceEpoch != f.advanceEpoch {
+				hgTracef("stage=feed-live-error-stale channel=%s elapsed=%s cursor=%q err=%v",
+					f.channel, hgTraceDur(f.traceStart), request.cursor, err)
+				return
+			}
 			if request.reuse != nil && request.reuse(page, discoverDur, err) {
 				return
 			}
@@ -531,6 +542,7 @@ func (a *app) hgApplyFeedPage(f, old *hgFeedState, detach func() bool, cursor st
 					old.discover = nil
 					request.feed = f
 					request.reuse = nil
+					request.advanceEpoch = f.advanceEpoch
 					request.detach = context.AfterFunc(f.ctx, request.cancel)
 					f.discover, f.loading, f.prefetching = request, true, old.prefetching
 				}
@@ -729,7 +741,11 @@ func (a *app) hgAdvanceQueuedFeed(f *hgFeedState) bool {
 		if hp.hgFeedHasSeason(f.items[next].ID) {
 			continue
 		}
+		if f.advanceFromSkip {
+			f.advanceEpoch++
+		}
 		f.advance = false
+		f.advanceFromSkip = false
 		a.hgShowFeedSeries(f, next, 1, hp.viewing)
 		return true
 	}
@@ -751,6 +767,7 @@ func (a *app) hgContinueFeed(f *hgFeedState) {
 			return
 		}
 		f.advance = false
+		f.advanceFromSkip = false
 		f.manualGeneration = 0
 		a.toast = "频道已无更多短剧"
 	}
@@ -834,6 +851,7 @@ func (a *app) hgStepSeries(delta int) {
 	}
 	f.lastNav = time.Now()
 	f.advance = false
+	f.advanceFromSkip = false
 	f.failures = 0
 	f.manualGeneration = f.generation
 	if next < len(f.items) {
@@ -841,6 +859,7 @@ func (a *app) hgStepSeries(delta int) {
 		a.hgShowFeedSeries(f, next, delta, false)
 	} else {
 		f.advance = true
+		f.advanceFromSkip = false
 		a.hgContinueFeed(f)
 	}
 }
@@ -871,6 +890,7 @@ func (a *app) hgEnterViewing(hp *hgPlayer) {
 		f.refresh = nil
 	}
 	f.advance = false
+	f.advanceFromSkip = false
 	a.hg.forYouOpen = false
 	hp.viewing = true
 	hp.drawerOpen = false
@@ -891,6 +911,7 @@ func (a *app) hgExitViewing() bool {
 	hp.drawerOpen = false
 	hp.qualityOpen, hp.speedOpen, hp.volumeOpen, hp.dmSettingsOpen = false, false, false, false
 	hp.feed.advance = false
+	hp.feed.advanceFromSkip = false
 	hp.feed.lastNav = time.Time{}
 	hp.hud = hgStageHUD{}
 	if a.theater || a.fullScreen() {
@@ -917,6 +938,7 @@ func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int, skipUnavailable 
 			f.retained--
 		}
 		f.advance = delta > 0
+		f.advanceFromSkip = f.advance
 		a.post(func() {
 			if a.hgActiveFeed() == f {
 				a.hgContinueFeed(f)
@@ -1106,6 +1128,7 @@ func (a *app) hgConsumeForeground(hp *hgPlayer, result hgForegroundResult) {
 	if (hp.viewing && !hp.skipUnavailable) || info.Kind != hg.ErrKindContentUnavailable || f.failures >= hgFeedMaxFailures {
 		f.stopped = true
 		f.advance = false
+		f.advanceFromSkip = false
 		f.manualGeneration = 0
 		f.clearWarm()
 		hp.errInfo = info
@@ -1114,6 +1137,7 @@ func (a *app) hgConsumeForeground(hp *hgPlayer, result hgForegroundResult) {
 	hp.errInfo = info
 	a.toast = "已跳过：" + hp.series.Title + " · " + info.Message
 	f.advance = true
+	f.advanceFromSkip = false
 	a.hgContinueFeed(f)
 }
 
@@ -1138,7 +1162,7 @@ func (a *app) hgRetryFeed() {
 		a.hgFetchPlayerSeasons(hp)
 		return
 	}
-	f.stopped, f.advance, f.failures = false, false, 0
+	f.stopped, f.advance, f.failures, f.advanceFromSkip = false, false, 0, false
 	a.hgRetryPlayback()
 }
 
@@ -1183,5 +1207,6 @@ func (a *app) hgFinishFeedSeason(hp *hgPlayer) {
 		}
 	}
 	f.advance = true
+	f.advanceFromSkip = false
 	a.hgContinueFeed(f)
 }

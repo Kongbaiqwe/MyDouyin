@@ -318,6 +318,122 @@ func TestHGFeedRound3PageErrorDoesNotBlockPreferenceSkip(t *testing.T) {
 	}
 }
 
+func TestHGFeedRound4QueuedAdvanceBeforePageErrorDoesNotWriteError(t *testing.T) {
+	fail := make(chan struct{})
+	blocked := "\u52a8\u4f5c"
+	a := newHGFeedTest(t, &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(ctx context.Context, _, _ string) (hg.Page[hg.Series], error) {
+			select {
+			case <-fail:
+				return hg.Page[hg.Series]{}, errors.New("offline")
+			case <-ctx.Done():
+				return hg.Page[hg.Series]{}, ctx.Err()
+			}
+		},
+		episodesFn: hgFeedHoldEpisodes,
+	}})
+	a.hg.discoverList("channel").items = []hg.Series{{ID: "A"}, {ID: "B", Category: blocked}, {ID: "C"}}
+	a.hgEnsureFeed("channel")
+	f := a.hgActiveFeed()
+	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "A" && f.loading })
+	hgFeedDrainPosted(a)
+	prefs := a.hgUIPreferences()
+	prefs.Disliked = []string{blocked}
+	if !a.hgUIWritePreferences(prefs) {
+		t.Fatal(a.toast)
+	}
+	a.hgStepSeries(1)
+	if !f.advance || !slices.Equal(hgFeedIDs(f.items), []string{"A", "C"}) {
+		t.Fatalf("preference skip did not leave A, C with an advance pending: %v advance=%v", hgFeedIDs(f.items), f.advance)
+	}
+	hgFeedRunPostedUntil(t, a, func() bool { return a.hg.player.series.ID == "C" })
+	if a.hg.player.series.ID != "C" || f.err.Kind != hg.ErrKindNone {
+		t.Fatalf("queued advance did not reach C cleanly: series=%s error=%d", a.hg.player.series.ID, f.err.Kind)
+	}
+	hgFeedDrainPosted(a)
+	close(fail)
+	hgFeedRunPostedUntil(t, a, func() bool { return !f.loading })
+	t.Logf("series=%s advance=%v error=%d queued=%v", a.hg.player.series.ID, f.advance, f.err.Kind, hgFeedIDs(f.items))
+	if a.hg.player.series.ID != "C" || f.advance || f.err.Kind != hg.ErrKindNone || !slices.Equal(hgFeedIDs(f.items), []string{"A", "C"}) {
+		t.Fatal("late page error overwrote the consumed queued advance")
+	}
+}
+
+func TestHGFeedRound4LateNetworkErrorAfterQueuedAdvanceDoesNotWriteError(t *testing.T) {
+	started, fail := make(chan struct{}), make(chan struct{})
+	blocked := "\u52a8\u4f5c"
+	var requests atomic.Int32
+	a := newHGFeedTest(t, &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(ctx context.Context, _, _ string) (hg.Page[hg.Series], error) {
+			if requests.Add(1) == 1 {
+				close(started)
+			}
+			select {
+			case <-fail:
+				return hg.Page[hg.Series]{}, context.DeadlineExceeded
+			case <-ctx.Done():
+				return hg.Page[hg.Series]{}, ctx.Err()
+			}
+		},
+		episodesFn: hgFeedHoldEpisodes,
+	}})
+	a.hg.discoverList("channel").items = []hg.Series{{ID: "A"}, {ID: "B", Category: blocked}, {ID: "C"}}
+	a.hgEnsureFeed("channel")
+	f := a.hgActiveFeed()
+	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "A" && f.loading })
+	hgFeedDrainPosted(a)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("discover request did not start")
+	}
+	prefs := a.hgUIPreferences()
+	prefs.Disliked = []string{blocked}
+	if !a.hgUIWritePreferences(prefs) {
+		t.Fatal(a.toast)
+	}
+	a.hgStepSeries(1)
+	if !f.advance || !slices.Equal(hgFeedIDs(f.items), []string{"A", "C"}) {
+		t.Fatalf("preference skip did not leave A, C with an advance pending: %v advance=%v", hgFeedIDs(f.items), f.advance)
+	}
+	hgFeedRunPostedUntil(t, a, func() bool { return a.hg.player.series.ID == "C" })
+	if a.hg.player.series.ID != "C" || f.err.Kind != hg.ErrKindNone {
+		t.Fatalf("queued advance did not reach C cleanly: series=%s error=%d", a.hg.player.series.ID, f.err.Kind)
+	}
+	hgFeedDrainPosted(a)
+	close(fail)
+	hgFeedRunPostedUntil(t, a, func() bool { return !f.loading })
+	t.Logf("series=%s advance=%v error=%d queued=%v requests=%d", a.hg.player.series.ID, f.advance, f.err.Kind, hgFeedIDs(f.items), requests.Load())
+	if a.hg.player.series.ID != "C" || f.advance || f.err.Kind != hg.ErrKindNone || !slices.Equal(hgFeedIDs(f.items), []string{"A", "C"}) {
+		t.Fatal("late network error overwrote the consumed queued advance")
+	}
+}
+
+func hgFeedRunPostedUntil(t *testing.T, a *app, done func() bool) {
+	t.Helper()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	for !done() {
+		select {
+		case apply := <-a.posted:
+			apply()
+		case <-timer.C:
+			t.Fatal("timed out waiting for posted callback state")
+		}
+	}
+}
+
+func hgFeedDrainPosted(a *app) {
+	for {
+		select {
+		case apply := <-a.posted:
+			apply()
+		default:
+			return
+		}
+	}
+}
+
 func TestHGFeedRound3RefreshTransfersInFlightSuccessor(t *testing.T) {
 	t.Run("staged_page_playable", func(t *testing.T) { hgFeedRound3RefreshSuccessor(t, false) })
 	t.Run("staged_page_filtered", func(t *testing.T) { hgFeedRound3RefreshSuccessor(t, true) })
