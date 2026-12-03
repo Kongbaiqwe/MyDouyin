@@ -10,6 +10,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/media"
+	"douyin/internal/testutil"
 )
 
 // TestLiveBiliDASHPlayback proves BOTH cross-platform zero-FFmpeg DASH bridges
@@ -23,7 +24,7 @@ func TestLiveBiliDASHPlayback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	c := bili.New(bili.Config{ProfileDir: t.TempDir(), Direct: true})
+	c := bili.New(bili.Config{ProfileDir: testutil.PersistentTempDir(t), Direct: true})
 	pop, _, err := c.Popular(ctx, 1)
 	if err != nil || len(pop) == 0 {
 		t.Fatalf("Popular failed: %v", err)
@@ -112,7 +113,7 @@ func TestLiveBiliLiveHLS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	c := bili.New(bili.Config{ProfileDir: t.TempDir(), Direct: true})
+	c := bili.New(bili.Config{ProfileDir: testutil.PersistentTempDir(t), Direct: true})
 	rooms, _, err := c.LiveRecommend(ctx, 1)
 	if err != nil || len(rooms) == 0 {
 		t.Fatalf("LiveRecommend: %v", err)
@@ -152,7 +153,7 @@ func TestLivePGCFanren(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	c := bili.New(bili.Config{ProfileDir: t.TempDir(), Direct: true})
+	c := bili.New(bili.Config{ProfileDir: testutil.PersistentTempDir(t), Direct: true})
 	pb, err := c.PGCPlayURL(ctx, 733316, 1022370693, -1)
 	if err != nil {
 		t.Fatalf("PGCPlayURL: %v", err)

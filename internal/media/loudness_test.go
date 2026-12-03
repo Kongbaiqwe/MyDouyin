@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 const testRate = 48000
@@ -249,7 +251,7 @@ func TestLoudnessEBUR128Live(t *testing.T) {
 	if err != nil {
 		t.Skip("ffmpeg not on PATH")
 	}
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	for _, c := range []struct {
 		name string
 		dbfs float64

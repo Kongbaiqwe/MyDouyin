@@ -43,7 +43,7 @@ func reply(text string) string {
 // A write goes through the page, once it signs; the page's renewed cookies
 // become the client's. Douyin's 用户未登录 is not tried again.
 func TestWriteThroughWeb(t *testing.T) {
-	t.Setenv("HOME", t.TempDir()) // cookies.json is the user's
+	usePersistentTestConfig(t)
 	c := &Client{}
 	if err := c.SetLiked("1", true); !errors.Is(err, errNoWeb) {
 		t.Fatalf("without a page: %v", err)
@@ -136,7 +136,7 @@ func TestInteractiveWritePreemptsWatched(t *testing.T) {
 }
 
 func TestSaveCookiesSkipsUnchangedWrite(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	usePersistentTestConfig(t)
 	c := &Client{}
 	cs := []Cookie{{Name: "sessionid", Value: "abc"}, {Name: "ttwid", Value: "xyz"}}
 	if err := c.SaveCookies(cs); err != nil {
@@ -163,7 +163,7 @@ func TestSaveCookiesSkipsUnchangedWrite(t *testing.T) {
 }
 
 func TestSetFollowedThroughWeb(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	usePersistentTestConfig(t)
 	c := &Client{}
 	w := &fakeWeb{
 		replies: []string{

@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"douyin/internal/media"
 	"douyin/internal/sign"
+	"douyin/internal/testutil"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -73,7 +74,7 @@ func TestLiveFeed(t *testing.T) {
 			v = x
 		}
 	}
-	dst := t.TempDir() + "/v.mp4"
+	dst := testutil.PersistentTempDir(t) + "/v.mp4"
 	if err := c.Download(v.PlayURL, dst); err != nil {
 		t.Fatal(err)
 	}
@@ -557,8 +558,7 @@ func (v verifyRT) RoundTrip(*http.Request) (*http.Response, error) {
 // fail it (#34). Once the page passed, the page is asked from then on, the
 // client not.
 func TestVerifyHeldBack(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir) // the guard material and cookies are the user's
+	usePersistentTestConfig(t)
 	n := 0
 	c := &Client{http: &http.Client{Transport: verifyRT{&n}}, signer: sign.New(ua)}
 	c.login.Store(&login{cookie: "sessionid=s"})
@@ -612,6 +612,14 @@ func TestSearchHeldBack(t *testing.T) {
 	}
 	if want, _ := json.Marshal(SearchVerifyPath("猫")); !strings.Contains(w.scripts[0], strings.Trim(string(want), `"`)) {
 		t.Fatalf("page asked %q", w.scripts[0])
+	}
+}
+
+func usePersistentTestConfig(t *testing.T) {
+	t.Helper()
+	dir := testutil.PersistentTempDir(t)
+	for _, key := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME"} {
+		t.Setenv(key, dir)
 	}
 }
 
@@ -729,7 +737,7 @@ func TestCheckLogin(t *testing.T) {
 }
 
 func TestRepliesRecoverAfterCooldownAndReset(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	usePersistentTestConfig(t)
 	now := time.Unix(1_700_000_000, 0)
 	directCalls := 0
 	holdBack := true
@@ -803,7 +811,7 @@ func TestPageGetCaptchaFlagReturnsVerify(t *testing.T) {
 }
 
 func TestRepliesEmptyDirectFallsBackToPage(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	usePersistentTestConfig(t)
 	directCalls := 0
 	c := &Client{
 		http: &http.Client{Transport: funcRT(func(r *http.Request) (*http.Response, error) {

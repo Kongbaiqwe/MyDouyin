@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 // writeToneWAV writes secs of a 440 Hz stereo tone, 16-bit 44.1 kHz.
@@ -77,7 +79,7 @@ func watchLoop(m *Music, d time.Duration) (furthest time.Duration, wrapped bool)
 // Music with no picture opens without waiting for a picture size, plays,
 // loops over its part, and closes.
 func TestMusicOpenLoopClose(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	writeToneWAV(t, filepath.Join(dir, "tone.wav"), 2)
 	srv := musicServer(t, dir)
 
@@ -123,7 +125,7 @@ func TestMusicExtensionlessM4ALoops(t *testing.T) {
 	if _, err := exec.LookPath("afconvert"); err != nil {
 		t.Skip("afconvert not found")
 	}
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	wav := filepath.Join(dir, "tone.wav")
 	writeToneWAV(t, wav, 1)
 	if out, err := exec.Command("afconvert", "-f", "m4af", "-d", "aac", wav, filepath.Join(dir, "music")).CombinedOutput(); err != nil {
@@ -148,7 +150,7 @@ func TestMusicExtensionlessM4ALoops(t *testing.T) {
 // Without the Referer the CDN refuses it: OpenMusic says so rather than
 // waiting the whole of its bound.
 func TestMusicRefusedFails(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	writeToneWAV(t, filepath.Join(dir, "tone.wav"), 1)
 	srv := musicServer(t, dir)
 	start := time.Now()

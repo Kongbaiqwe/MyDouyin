@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/ebitengine/purego/objc"
+
+	"douyin/internal/testutil"
 )
 
 // liveEdgeServer serves a live HLS room as Douyin's CDN does (#41): a window
@@ -39,7 +41,7 @@ func newLiveEdgeServer(t *testing.T, fps string, gop int, hlsTime string) *liveE
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	args := []string{"-v", "error", "-y",
 		"-f", "lavfi", "-i", "testsrc2=size=128x72:rate=" + fps,
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",

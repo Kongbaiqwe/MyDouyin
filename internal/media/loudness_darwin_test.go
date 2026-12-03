@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/ebitengine/purego/objc"
+
+	"douyin/internal/testutil"
 )
 
 // The tests play at volume 0.0001, unmuted: the tap only runs on audio
@@ -109,7 +111,7 @@ func tapGain(t *testing.T, st *tapState) float64 {
 // A progressive MP4's tap levels a loud and a quiet tone to the target,
 // while the player keeps the user's volume.
 func TestLoudnessTapLevelsMP4(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	makeTone(t, dir, "loud", 0.5, false)
 	makeTone(t, dir, "quiet", 0.0631, false)
 	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
@@ -167,7 +169,7 @@ func TestLoudnessTapLevelsMP4(t *testing.T) {
 
 // Opening, toggling and closing levelled players leaves no tap behind.
 func TestLoudnessTapCyclesLeakNothing(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	makeTone(t, dir, "tone", 0.25, false)
 	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
 	defer srv.Close()
@@ -204,7 +206,7 @@ func TestLoudnessTapCyclesLeakNothing(t *testing.T) {
 // On HLS, where AVPlayer runs no tap, the proxy's segments set the player's
 // volume: a loud and a quiet tone end up far apart, soon after they start.
 func TestLoudnessHLSProbeLevelsVolume(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	makeTone(t, dir, "loud", 0.5, true)
 	makeTone(t, dir, "quiet", 0.0631, true)
 	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
@@ -244,7 +246,7 @@ func TestLoudnessHLSProbeLevelsVolume(t *testing.T) {
 // segmentLoudness measures the AAC in the head of a TS segment as
 // BS.1770 measures the tone.
 func TestSegmentLoudnessMeasuresTS(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	for _, amp := range []float64{0.5, 0.0631} {
 		name := fmt.Sprintf("a%g", amp)
 		makeTone(t, dir, name, amp, true)
@@ -316,7 +318,7 @@ func TestLoudnessSkipsTapOnDolbyAndSurround(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	streams := []struct {
 		name  string
 		audio []string

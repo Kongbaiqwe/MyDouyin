@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"douyin/internal/testutil"
 	"encoding/json"
 	"errors"
 	"os"
@@ -156,7 +157,7 @@ func TestForgetSearch(t *testing.T) {
 // after shows again. Clear("") does every source, and the clear survives a
 // restart.
 func TestClearHidesUpToNow(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "hub.json")
+	path := filepath.Join(testutil.PersistentTempDir(t), "hub.json")
 	l, _ := OpenLog(path)
 	now := at(10)
 	l.now = func() time.Time { return now }
@@ -182,6 +183,11 @@ func TestClearHidesUpToNow(t *testing.T) {
 	if got := ids(again.Visible(server)); got != "new b2" {
 		t.Fatalf("visible after reopen = %q", got)
 	}
+	t.Cleanup(func() {
+		if err := again.Flush(); err != nil {
+			t.Error(err)
+		}
+	})
 	again.now = func() time.Time { return at(12) }
 	again.Clear("")
 	if got := len(again.Recent(0)); got != 0 {
@@ -201,7 +207,7 @@ func ids(items []Item) string {
 }
 
 func TestLogPersists(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "hub.json")
+	path := filepath.Join(testutil.PersistentTempDir(t), "hub.json")
 	l, err := OpenLog(path)
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +231,7 @@ func TestLogPersists(t *testing.T) {
 }
 
 func TestLegacySourcesHiddenButPreserved(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "hub.json")
+	path := filepath.Join(testutil.PersistentTempDir(t), "hub.json")
 	data := []byte(`{"version":1,"watched":[
 		{"src":"tiktok","id":"kept","at":"2026-11-30T10:00:00Z"},
 		{"src":"renren","id":"rr","at":"2026-11-30T10:01:00Z"},
