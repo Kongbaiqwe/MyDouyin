@@ -12,11 +12,14 @@ import (
 )
 
 const (
-	hgFeedBackBuffer  = 12
-	hgFeedLowWater    = 3
-	hgFeedMaxEmpty    = 3
-	hgFeedMaxFailures = 3
-	hgFeedWarmTTL     = 2 * time.Minute
+	hgFeedBackBuffer   = 12
+	hgFeedPageItems    = 6
+	hgFeedLowWater     = 2 * hgFeedPageItems
+	hgFeedPrewarmAhead = 3
+	hgFeedNavDebounce  = 200 * time.Millisecond
+	hgFeedMaxEmpty     = 3
+	hgFeedMaxFailures  = 3
+	hgFeedWarmTTL      = 2 * time.Minute
 )
 
 type hgFeedState struct {
@@ -36,7 +39,7 @@ type hgFeedState struct {
 	emptyPages                         int
 	lastNav                            time.Time
 	manualGeneration                   uint64
-	warm                               *hgFeedWarm
+	warms                              []*hgFeedWarm
 	reasons                            map[string]string
 	traceStart                         time.Time
 	traceShown                         bool
@@ -56,13 +59,83 @@ type hgFeedWarm struct {
 }
 
 func (f *hgFeedState) clearWarm() {
-	if f.warm != nil {
-		f.warm.cancel()
-		if f.warm.timer != nil {
-			f.warm.timer.Stop()
-		}
-		f.warm = nil
+	for _, warm := range f.warms {
+		stopHGFeedWarm(warm)
 	}
+	f.warms = nil
+}
+
+func stopHGFeedWarm(warm *hgFeedWarm) {
+	if warm == nil {
+		return
+	}
+	warm.cancel()
+	if warm.timer != nil {
+		warm.timer.Stop()
+	}
+}
+
+func (f *hgFeedState) ownsWarm(warm *hgFeedWarm) bool {
+	if f == nil || warm == nil {
+		return false
+	}
+	for _, owned := range f.warms {
+		if owned == warm {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *hgFeedState) warmFor(series, quality string) *hgFeedWarm {
+	for _, warm := range f.warms {
+		if warm.series == series && warm.quality == quality {
+			return warm
+		}
+	}
+	return nil
+}
+
+func (f *hgFeedState) takeWarm(series, quality string) *hgFeedWarm {
+	for i, warm := range f.warms {
+		if warm.series != series || warm.quality != quality {
+			continue
+		}
+		f.warms = append(f.warms[:i], f.warms[i+1:]...)
+		if len(warm.episodes) == 0 || warm.expires.IsZero() || !time.Now().Before(warm.expires) {
+			stopHGFeedWarm(warm)
+			return nil
+		}
+		if warm.timer != nil {
+			warm.timer.Stop()
+		}
+		return warm
+	}
+	return nil
+}
+
+func (f *hgFeedState) keepWarms(series map[string]bool, quality string) {
+	kept := f.warms[:0]
+	for _, warm := range f.warms {
+		if !series[warm.series] || warm.quality != quality {
+			stopHGFeedWarm(warm)
+			continue
+		}
+		kept = append(kept, warm)
+	}
+	f.warms = kept
+}
+
+func (f *hgFeedState) dropWarm(series string) {
+	kept := f.warms[:0]
+	for _, warm := range f.warms {
+		if warm.series == series {
+			stopHGFeedWarm(warm)
+			continue
+		}
+		kept = append(kept, warm)
+	}
+	f.warms = kept
 }
 
 func (a *app) hgActiveFeed() *hgFeedState {
@@ -499,7 +572,7 @@ func (a *app) hgContinueFeed(f *hgFeedState) {
 
 func (a *app) hgStepSeries(delta int) {
 	f := a.hgActiveFeed()
-	if f == nil || delta == 0 || a.hg.top() != f.page || time.Since(f.lastNav) < 400*time.Millisecond {
+	if f == nil || delta == 0 || a.hg.top() != f.page || time.Since(f.lastNav) < hgFeedNavDebounce {
 		return
 	}
 	next := f.index + 1
@@ -625,8 +698,7 @@ func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int, skipUnavailable 
 		f.retained = max(0, f.retained-drop)
 	}
 	quality := outgoing.quality
-	warm := f.warm
-	f.clearWarm()
+	warm := f.takeWarm(series.ID, quality)
 	a.hgReleaseActivePlayer()
 	hp := a.hgInitPlayer(f.page, series, nil, 0, quality, f)
 	hp.viewing = outgoing.viewing
@@ -636,7 +708,7 @@ func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int, skipUnavailable 
 	}
 	hgTracef("stage=feed-player-init elapsed=%s series=%s", hgTraceDur(f.traceStart), series.ID)
 	hp.drawerInit = true
-	if warm != nil && warm.series == series.ID && warm.quality == quality && time.Now().Before(warm.expires) {
+	if warm != nil {
 		hp.episodes = warm.episodes
 		hp.epIdx = hgFeedResumeIndex(h, series.ID, warm.episodes)
 		if ep, ok := hp.currentEpisode(); ok && warm.episode == ep.ID && warm.playback != nil && !hg.IsExpired(*warm.playback, time.Now()) {
@@ -660,21 +732,36 @@ func hgFeedResumeIndex(h *hgApp, series string, eps []hg.Episode) int {
 }
 
 func (a *app) hgPrewarmFeed(f *hgFeedState) {
-	if f.refresh != nil || f.stopped || f.err.Kind != hg.ErrKindNone || f.index < 0 || f.index+1 >= len(f.items) || a.hg.top() != f.page || a.hg.player.feedWatch == 0 || a.hg.svc == nil {
+	if f.refresh != nil || f.stopped || f.err.Kind != hg.ErrKindNone || f.index < 0 || f.index+1 >= len(f.items) ||
+		a.hg.top() != f.page || a.hg.player == nil || a.hg.svc == nil {
 		return
 	}
 	h := a.hg
-	series, quality, svc := f.items[f.index+1], h.player.quality, h.svc
-	if f.warm != nil && f.warm.series == series.ID && f.warm.quality == quality {
-		return
+	quality, svc := h.player.quality, h.svc
+	desired := make(map[string]bool, hgFeedPrewarmAhead)
+	nextSeries := make([]hg.Series, 0, hgFeedPrewarmAhead)
+	for next := f.index + 1; next < len(f.items) && len(nextSeries) < hgFeedPrewarmAhead; next++ {
+		candidate := f.items[next]
+		if candidate.ID == "" || candidate.IsUpcoming() || desired[candidate.ID] {
+			continue
+		}
+		desired[candidate.ID] = true
+		nextSeries = append(nextSeries, candidate)
 	}
-	f.clearWarm()
-	if series.IsUpcoming() {
-		return
+	f.keepWarms(desired, quality)
+	for _, candidate := range nextSeries {
+		if f.warmFor(candidate.ID, quality) != nil {
+			continue
+		}
+		a.startHGFeedWarm(f, candidate, quality, svc)
 	}
+}
+
+func (a *app) startHGFeedWarm(f *hgFeedState, series hg.Series, quality string, svc hg.Service) {
+	h := a.hg
 	ctx, cancel := context.WithTimeout(f.ctx, hgRequestTimeout)
 	warm := &hgFeedWarm{series: series.ID, quality: quality, cancel: cancel}
-	f.warm = warm
+	f.warms = append(f.warms, warm)
 	progress, _ := hgMergedProgress(h, series.ID)
 	go func() {
 		defer cancel()
@@ -696,7 +783,7 @@ func (a *app) hgPrewarmFeed(f *hgFeedState) {
 		hgTracef("stage=feed-warm series=%s episode=%s list=%s resolve=%s total=%s err=%v",
 			series.ID, ep.ID, listDur, resolveDur, hgTraceDur(start), err)
 		a.post(func() {
-			if a.hgActiveFeed() != f || f.warm != warm {
+			if a.hgActiveFeed() != f || !f.ownsWarm(warm) {
 				return
 			}
 			warm.episodes, warm.episode, warm.expires = eps, ep.ID, time.Now().Add(hgFeedWarmTTL)
@@ -705,8 +792,8 @@ func (a *app) hgPrewarmFeed(f *hgFeedState) {
 			}
 			warm.timer = time.AfterFunc(hgFeedWarmTTL, func() {
 				a.post(func() {
-					if a.hgActiveFeed() == f && f.warm == warm {
-						f.clearWarm()
+					if a.hgActiveFeed() == f && f.ownsWarm(warm) {
+						f.dropWarm(warm.series)
 					}
 				})
 			})

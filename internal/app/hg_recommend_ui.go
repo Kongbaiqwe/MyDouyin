@@ -104,6 +104,12 @@ func (a *app) hgDiscoverView(c *ui.Context, h *hgApp) {
 				})
 				if f.refresh != nil {
 					ui.Text(c, "正在刷新…").FontSize(12).TextColor(pal.muted).SingleLine()
+				} else if f.loading {
+					label := "正在预载后续…"
+					if f.index+1 >= len(f.items) {
+						label = "正在加载下一部…"
+					}
+					ui.Text(c, label).FontSize(12).TextColor(pal.muted).SingleLine()
 				}
 				if a.hgPill(c, "hg-feed-for-you", "猜你喜欢", h.forYouOpen) {
 					h.forYouOpen = !h.forYouOpen
@@ -146,8 +152,12 @@ func (a *app) hgDiscoverView(c *ui.Context, h *hgApp) {
 				})
 				return
 			}
-			if f.advance && f.loading {
-				ui.Text(c, "正在载入下一部…").Padding(2, 12).FontSize(12).TextColor(pal.muted)
+			if f.loading {
+				label := "正在预载后续…"
+				if f.index+1 >= len(f.items) {
+					label = "正在加载下一部…"
+				}
+				ui.Text(c, label).Padding(2, 12).FontSize(12).TextColor(pal.muted)
 			} else if !f.hasMore && f.index+1 >= len(f.items) {
 				ui.Text(c, "本频道没有更多了").Padding(2, 12).FontSize(12).TextColor(pal.muted)
 			}

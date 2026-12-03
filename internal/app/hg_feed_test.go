@@ -586,29 +586,31 @@ func TestHGFeedWarmTransfersOnceAndClosesOnExit(t *testing.T) {
 	hgFeedWait(t, a, func() bool { return a.hg.player.pl.vp != nil })
 	f := a.hgActiveFeed()
 	a.hgTick(a.hg.player, 500*time.Millisecond, time.Minute)
-	hgFeedWait(t, a, func() bool { return f.warm != nil && f.warm.playback != nil })
+	quality := a.hg.player.quality
+	hgFeedWait(t, a, func() bool {
+		warm := f.warmFor("second", quality)
+		return warm != nil && warm.playback != nil
+	})
 	a.hgStepSeries(1)
 	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "second" && a.hg.player.pl.vp != nil })
-	svc.pmu.Lock()
-	got := slices.Clone(svc.resolveCalls)
-	svc.pmu.Unlock()
-	if !slices.Equal(got, []string{"first-1", "second-1"}) || f.warm != nil {
-		t.Fatalf("warm entry not consumed once: %v", got)
+	if svc.resolveCount("first-1") != 1 || svc.resolveCount("second-1") != 1 || f.warmFor("second", quality) != nil {
+		t.Fatalf("warm entry not consumed once: first=%d second=%d", svc.resolveCount("first-1"), svc.resolveCount("second-1"))
 	}
 	a.hgTick(a.hg.player, 500*time.Millisecond, time.Minute)
-	hgFeedWait(t, a, func() bool { return f.warm != nil && f.warm.playback != nil })
-	f.warm.expires = time.Now().Add(-time.Second)
+	var third *hgFeedWarm
+	hgFeedWait(t, a, func() bool {
+		third = f.warmFor("third", quality)
+		return third != nil && third.playback != nil
+	})
+	third.expires = time.Now().Add(-time.Second)
 	f.lastNav = time.Time{}
 	a.hgStepSeries(1)
 	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "third" && a.hg.player.pl.vp != nil })
-	svc.pmu.Lock()
-	got = slices.Clone(svc.resolveCalls)
-	svc.pmu.Unlock()
-	if !slices.Equal(got, []string{"first-1", "second-1", "third-1", "third-1"}) {
-		t.Fatalf("expired candidate did not cold-start: %v", got)
+	if got := svc.resolveCount("third-1"); got != 2 {
+		t.Fatalf("expired candidate resolve count=%d, want cold-start after the preread", got)
 	}
 	a.hgStopPlayer()
-	if f.warm != nil || f.ctx.Err() != context.Canceled {
+	if len(f.warms) != 0 || f.ctx.Err() != context.Canceled {
 		t.Fatal("leaving the feed retained prewarm")
 	}
 }

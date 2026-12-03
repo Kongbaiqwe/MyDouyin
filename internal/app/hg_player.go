@@ -2013,8 +2013,12 @@ func (a *app) hgStageCounter(c *ui.Context, hp *hgPlayer, showHUD bool, right fl
 			switch {
 			case f.refresh != nil:
 				ui.Text(c, "正在刷新…").FontSize(11).TextColor(vid.muted).PassThrough()
-			case f.advance && f.loading:
-				ui.Text(c, "正在载入下一部…").FontSize(11).TextColor(vid.muted).PassThrough()
+			case f.loading:
+				label := "正在预载后续…"
+				if f.index+1 >= len(f.items) {
+					label = "正在加载下一部…"
+				}
+				ui.Text(c, label).FontSize(11).TextColor(vid.muted).PassThrough()
 			case !f.hasMore && f.index+1 >= len(f.items):
 				ui.Text(c, "本频道没有更多了").FontSize(11).TextColor(vid.muted).PassThrough()
 			}
@@ -2211,9 +2215,7 @@ func (a *app) hgPruneBlockedQueue(f *hgFeedState) {
 		if i < f.retained {
 			f.retained--
 		}
-		if f.warm != nil && f.warm.series == id {
-			f.clearWarm()
-		}
+		f.dropWarm(id)
 		changed = true
 	}
 	if changed {
