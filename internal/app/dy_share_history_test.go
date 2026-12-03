@@ -7,12 +7,13 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/testutil"
 )
 
 func TestShareHistoryRanking(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	const day = 24 * time.Hour
-	file := filepath.Join(t.TempDir(), "Douyin", "dy-share-history.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "Douyin", "dy-share-history.json")
 	history := loadShareHistory(file)
 	for _, event := range []shareEvent{
 		{ID: "frequent", At: now.Add(-14 * day)}, {ID: "frequent", At: now.Add(-14 * day)},

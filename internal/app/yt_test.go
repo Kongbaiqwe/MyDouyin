@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/media"
+	"douyin/internal/testutil"
 	"douyin/internal/yt"
 )
 
@@ -370,7 +371,7 @@ func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
 			}, nil
 		},
 	}
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	settingsPath := filepath.Join(dir, "settings.json")
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},
@@ -481,7 +482,7 @@ func TestYTDirectVideoURLOpensSABRPlayerWithSubtitlesAndChapters(t *testing.T) {
 		},
 	}
 
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},
 		posted:       make(chan func(), 128),
@@ -723,7 +724,7 @@ func TestYTLiveIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	c := yt.New(yt.Config{ProfileDir: t.TempDir()})
+	c := yt.New(yt.Config{ProfileDir: testutil.PersistentTempDir(t)})
 
 	home, err := c.Home(ctx, "")
 	if err != nil || len(home.Items) == 0 {
@@ -852,7 +853,7 @@ func TestYTWatchBelowStageScrollAndStageHeight(t *testing.T) {
 		},
 	}
 
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},
 		posted:       make(chan func(), 128),
@@ -954,7 +955,7 @@ func TestYTProgressBarClickSeeks(t *testing.T) {
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},
 		posted:       make(chan func(), 128),
-		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
+		settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 		volume:       1,
 		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
@@ -997,7 +998,7 @@ func TestYTHomeCardsTakeAvatarsAfterShowing(t *testing.T) {
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},
 		posted:       make(chan func(), 128),
-		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
+		settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 		newYTService: func(yt.Config) yt.Service { return svc },
 	})
 	tt := newTester(a)
@@ -1034,7 +1035,7 @@ func TestYTSignInRefusalOffersVerify(t *testing.T) {
 			a := withRoots(&app{
 				pages:        []*page{stub("推荐", 1)},
 				posted:       make(chan func(), 128),
-				settingsFile: filepath.Join(t.TempDir(), "settings.json"),
+				settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 				volume:       1,
 				speed:        1,
 				newYTService: func(yt.Config) yt.Service { return svc },
@@ -1070,7 +1071,7 @@ func TestYTSeekShowsSpinnerUntilVideoPlaysOn(t *testing.T) {
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},
 		posted:       make(chan func(), 128),
-		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
+		settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 		volume:       1,
 		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
@@ -1145,7 +1146,7 @@ func TestYTWatchStartsStreamBeforeDetailArrives(t *testing.T) {
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},
 		posted:       make(chan func(), 128),
-		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
+		settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 		volume:       1,
 		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
@@ -1177,7 +1178,7 @@ func TestYTWatchStartsStreamBeforeDetailArrives(t *testing.T) {
 }
 
 func TestYTWebJSCacheSigningSeedAndIdlePolicy(t *testing.T) {
-	cacheDir := t.TempDir()
+	cacheDir := testutil.PersistentTempDir(t)
 	var fetches int
 	svc := &stubYTService{
 		fetchTextFn: func(_ context.Context, rawURL string) (string, error) {
@@ -1279,7 +1280,7 @@ func TestYTHoverPrefetchDebouncesConsumesOnceAndPreconnects(t *testing.T) {
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},
 		posted:       make(chan func(), 128),
-		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
+		settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 		volume:       1,
 		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },

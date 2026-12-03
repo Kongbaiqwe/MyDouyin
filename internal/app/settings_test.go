@@ -14,6 +14,7 @@ import (
 	"douyin/internal/bili"
 	"douyin/internal/dy"
 	"douyin/internal/hg"
+	"douyin/internal/testutil"
 	"douyin/internal/tiktok"
 	"douyin/internal/yt"
 )
@@ -38,7 +39,7 @@ func BenchmarkSaveUnchangedSettings(b *testing.B) {
 // switch, and are written once changed, as the bar's changes are; the next
 // launch reads them back.
 func TestSettings(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	if err := os.WriteFile(file, []byte(`{"autoUpdate":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +106,7 @@ func TestSettings(t *testing.T) {
 // ⌘⇧] makes the window see-through for watching over other work (#15),
 // pinning it, up to 70%; ⌘⇧[ takes it back; the next launch has it again.
 func TestSeeThroughKeys(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
 	tt := newTester(a)
@@ -132,7 +133,7 @@ func TestSeeThroughKeys(t *testing.T) {
 // The pin button's context menu picks a 透明度 and pins the window; 不透明
 // takes it back. The settings' slider sets it without pinning.
 func TestSeeThroughMenuAndSlider(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
 	tt := newTester(a)
@@ -199,7 +200,7 @@ func TestSeeThroughMenuAndSlider(t *testing.T) {
 // Changing only the bar's playback speed must save it for the next launch,
 // including returning to normal speed after choosing 2x.
 func TestPlaybackSpeedSettings(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	a := &app{}
 	a.loadSettings(file)
 	for _, speed := range speeds {
@@ -214,7 +215,7 @@ func TestPlaybackSpeedSettings(t *testing.T) {
 }
 
 func TestPlaybackSpeedPerMode(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	newApp := func() *app {
 		a := withRoots(&app{
 			pages:          []*page{stub("推荐", 0)},
@@ -278,7 +279,7 @@ func TestPlaybackSpeedPerMode(t *testing.T) {
 // 调速步进 is chosen in 设置 → 播放 and kept for the next launch; a speed the
 // keys set between the presets shows in 全局倍速 as it is.
 func TestSpeedStepSetting(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
 	if a.playSpeedStep() != 0.25 {
@@ -318,7 +319,7 @@ func TestSpeedStepSetting(t *testing.T) {
 // without closing 设置. Only the changed keys are saved, read back on the next
 // launch, until 恢复默认.
 func TestKeyBindingSettings(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	if err := os.WriteFile(file, []byte(`{"keyBindings":{"fullscreen":"Bogus+H","theater":"T","gone":"K"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +413,7 @@ func TestLoadPlaybackSpeed(t *testing.T) {
 		{"double", `{"mode":"hongguo","playbackSpeed":1.5,"playbackSpeeds":{"hongguo":2}}`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			file := filepath.Join(t.TempDir(), "settings.json")
+			file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 			if err := os.WriteFile(file, []byte(tc.json), 0o600); err != nil {
 				t.Fatal(err)
 			}

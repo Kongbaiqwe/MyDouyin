@@ -8,11 +8,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 func TestWatchMainThreadWritesStacksOnlyWhileItStalls(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	file := filepath.Join(t.TempDir(), "main-thread-stall.txt")
+	file := filepath.Join(testutil.PersistentTempDir(t), "main-thread-stall.txt")
 	var stuck atomic.Bool
 	post := func(fn func()) {
 		if !stuck.Load() {

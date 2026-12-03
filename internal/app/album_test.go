@@ -20,6 +20,7 @@ import (
 
 	"douyin/internal/dy"
 	"douyin/internal/media"
+	"douyin/internal/testutil"
 )
 
 // fakeMusic is a 图文 post's music that plays nothing, keeping what it was told.
@@ -444,7 +445,7 @@ func TestAlbumLink(t *testing.T) {
 // 图片 the one shown.
 func TestSaveAlbumPhotos(t *testing.T) {
 	a, tt, _ := newAlbumApp(t, albumVideo("p", 3, ""))
-	home := t.TempDir() // after fakeDouyin's own HOME
+	home := testutil.PersistentTempDir(t) // after fakeDouyin's own HOME
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	s := a.cur().list[0]
@@ -462,7 +463,9 @@ func TestSaveAlbumPhotos(t *testing.T) {
 	if got := names(); !slices.Equal(got, []string{"01.jpeg", "02.jpeg", "03.jpeg"}) {
 		t.Fatalf("saved %q (%s)", got, s.saved)
 	}
-	os.RemoveAll(dir)
+	if err := testutil.RemovePersistentDir(dir, t.Name(), t.Logf); err != nil {
+		t.Fatal(err)
+	}
 	tt.Key(0, ui.KeyRight)
 	s.saved = ""
 	a.savePhotos(s, false)
@@ -470,7 +473,9 @@ func TestSaveAlbumPhotos(t *testing.T) {
 	if got := names(); !slices.Equal(got, []string{"02.jpeg"}) {
 		t.Fatalf("saved the one shown as %q", got)
 	}
-	os.RemoveAll(dir)
+	if err := testutil.RemovePersistentDir(dir, t.Name(), t.Logf); err != nil {
+		t.Fatal(err)
+	}
 	s.v.Album.Photos[1].DownloadURL = "https://x.test/missing/1.jpeg"
 	s.v.Album.Photos[1].FallbackURL = "https://x.test/missing/1.jpeg"
 	s.saved = ""
@@ -971,7 +976,7 @@ func TestLivePhotoCards(t *testing.T) {
 func TestSaveLiveClip(t *testing.T) {
 	o := &clipOpener{}
 	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 3, "", map[int]time.Duration{1: 2 * time.Second}))
-	home := t.TempDir()
+	home := testutil.PersistentTempDir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	s := a.cur().list[0]

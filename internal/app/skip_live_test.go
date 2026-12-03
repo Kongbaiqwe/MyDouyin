@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/testutil"
 )
 
 func testLiveVideo(id, author string) dy.Video {
@@ -49,7 +50,7 @@ func waitPosted(t *testing.T, a *app, ok func() bool) {
 // Toggling "跳过直播开关" in 设置 -> 播放 persists to settings.json and reloads
 // on next launch; a legacy settings.json without skipLive defaults to false.
 func TestSkipLiveSettingsPersistence(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 
 	legacyFile := filepath.Join(dir, "legacy.json")
 	if err := os.WriteFile(legacyFile, []byte(`{"autoNext":true}`), 0o600); err != nil {
@@ -173,7 +174,7 @@ func TestSkipLiveFeedFilteringAndLiveTabUnaffected(t *testing.T) {
 // The mixed-feed preview's skip button advances immediately, clears the old
 // comment sheet, and saves the setting. The dedicated live tab has no skip button.
 func TestSkipLivePreviewAndImmediateSkip(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	feed := stub("推荐", 2)
 	feed.list[0].v = testLiveVideo("live-cur", "主播A")
 	feed.list[1].v = testNormalVideo("v-next", "下一条普通视频")

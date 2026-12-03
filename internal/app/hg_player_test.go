@@ -1640,7 +1640,7 @@ func TestLiveHongguoCENCPlayback(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	c, err := hg.New(hg.Config{ProfileDir: t.TempDir(), Direct: true})
+	c, err := hg.New(hg.Config{ProfileDir: testutil.PersistentTempDir(t), Direct: true})
 	if err != nil {
 		t.Fatal(err)
 	}

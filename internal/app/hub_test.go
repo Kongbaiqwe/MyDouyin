@@ -14,6 +14,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/hub"
+	"douyin/internal/testutil"
 	"douyin/internal/tiktok"
 	"douyin/internal/yt"
 
@@ -25,7 +26,7 @@ func newHubApp(t *testing.T) *app {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("APPDATA", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
 	a.openHubLog()

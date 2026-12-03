@@ -92,7 +92,7 @@ func TestNewNoNetworkAndProfilePaths(t *testing.T) {
 }
 
 func TestResolvePlaybackFallsBackToRemoteSigner(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	var signerCalls atomic.Int32
 	var apiLocalHits atomic.Int32
 	var apiRemoteHits atomic.Int32
@@ -762,7 +762,7 @@ func TestUpcomingSeriesAndSeasonsBoundary(t *testing.T) {
 	}
 	c.sdk, err = sdk.NewClient(sdk.Options{
 		Transport:      newDirectTransport(),
-		ProfileStore:   filestore.New(filepath.Join(t.TempDir(), defaultProfileFile)),
+		ProfileStore:   filestore.New(filepath.Join(testutil.PersistentTempDir(t), defaultProfileFile)),
 		APIOrigin:      apiSrv.URL,
 		RegisterOrigin: apiSrv.URL,
 		DeviceResets:   sdk.Int(0),
@@ -853,7 +853,7 @@ func TestMediaClientRespectsDirectAndReconfigure(t *testing.T) {
 }
 
 func TestResolvePlaybackRemoteFallbackSurvivesSlowLocalTimeout(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	stop := make(chan struct{})
 	signerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -927,7 +927,7 @@ func TestResolvePlaybackRemoteFallbackSurvivesSlowLocalTimeout(t *testing.T) {
 }
 
 func TestCorruptedDeviceProfileAutoRecovers(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	profilePath := filepath.Join(dir, defaultProfileFile)
 	if err := os.WriteFile(profilePath, []byte(`{"device_id": broken`), 0o600); err != nil {
 		t.Fatal(err)
@@ -976,7 +976,7 @@ func TestCorruptedDeviceProfileAutoRecovers(t *testing.T) {
 }
 
 func TestHistoryStoreRecordProgressAsyncDoesNotBlockAndCoalesces(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "hongguo-history.json")
+	path := filepath.Join(testutil.PersistentTempDir(t), "hongguo-history.json")
 	store, err := NewHistoryStore(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1042,7 +1042,7 @@ func TestHistoryStoreRecordProgressAsyncDoesNotBlockAndCoalesces(t *testing.T) {
 // A write the disk refuses (antivirus, a full disk) keeps the progress owed
 // to disk: the next Flush writes it instead of finding nothing to do.
 func TestHistoryStoreFailedWriteIsRetriedByFlush(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "hongguo-history.json")
+	path := filepath.Join(testutil.PersistentTempDir(t), "hongguo-history.json")
 	store, err := NewHistoryStore(path)
 	if err != nil {
 		t.Fatal(err)

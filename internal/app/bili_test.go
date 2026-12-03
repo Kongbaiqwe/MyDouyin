@@ -15,6 +15,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/media"
+	"douyin/internal/testutil"
 )
 
 type stubBiliService struct {
@@ -682,7 +683,7 @@ func (o *biliOpenedPlayers) at(i int) *fakeHGVideoPlayer {
 
 func newBiliTestApp(t *testing.T, svc bili.Service) (*app, *ui.Tester, *biliOpenedPlayers) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	opened := &biliOpenedPlayers{}
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},
@@ -719,7 +720,7 @@ func TestBiliModeSwitchLazyInitAndPersistence(t *testing.T) {
 			return []bili.Video{{AID: 1, BVID: "BV1aa411c7m1", CID: 11, Title: "B站推荐视频"}}, nil
 		},
 	}
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	settingsPath := filepath.Join(dir, "settings.json")
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},

@@ -13,6 +13,7 @@ import (
 
 	"douyin/internal/dy"
 	"douyin/internal/hg"
+	"douyin/internal/testutil"
 	"douyin/internal/tiktok"
 
 	"github.com/egoist/mygo/ui"
@@ -93,7 +94,7 @@ func TestDouyinWithoutSnapshotDefaultsToRecommendation(t *testing.T) {
 
 func TestSettingsPersistPlatformProxyAndRegion(t *testing.T) {
 
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	a := &app{settingsFile: file, mode: modeTikTok}
 	if err := a.applyProxySetting("socks5://127.0.0.1:1080"); err != nil {
 		t.Fatalf("applyProxySetting: %v", err)
@@ -336,9 +337,9 @@ func TestTikTokAutoLoginRestoresSession(t *testing.T) {
 
 	// Use an isolated config dir so SaveCookies/ReloadCookies never touch user
 	// cookies: HOME is macOS's, APPDATA Windows', XDG_CONFIG_HOME Linux's.
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("APPDATA", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", testutil.PersistentTempDir(t))
+	t.Setenv("APPDATA", testutil.PersistentTempDir(t))
+	t.Setenv("XDG_CONFIG_HOME", testutil.PersistentTempDir(t))
 
 	ttClient, err := tiktok.New()
 	if err != nil {
@@ -408,9 +409,9 @@ func TestTikTokFollowPageShowsAccountsFollowed(t *testing.T) {
 // followed as it is entered, each at most once in accountCooldown and with
 // 我的's tabs kept; a follow made here fetches 关注's list at once.
 func TestTikTokAccountRefreshes(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("APPDATA", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", testutil.PersistentTempDir(t))
+	t.Setenv("APPDATA", testutil.PersistentTempDir(t))
+	t.Setenv("XDG_CONFIG_HOME", testutil.PersistentTempDir(t))
 	var following, details, lists atomic.Int32
 	following.Store(4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

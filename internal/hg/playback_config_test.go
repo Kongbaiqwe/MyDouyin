@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 func generateTestEd25519Keypair(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey, string) {
@@ -356,7 +358,7 @@ func TestPlaybackConfigStoreStartupDiskCache(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	diskPath := filepath.Join(t.TempDir(), playbackConfigFile)
+	diskPath := filepath.Join(testutil.PersistentTempDir(t), playbackConfigFile)
 	if err := os.WriteFile(diskPath, signed, 0o600); err != nil {
 		t.Fatalf("WriteFile cache: %v", err)
 	}
@@ -375,7 +377,7 @@ func TestPlaybackConfigStoreStartupDiskCache(t *testing.T) {
 		t.Fatal("Current() returned aliased Routes slice")
 	}
 
-	tamperedPath := filepath.Join(t.TempDir(), playbackConfigFile)
+	tamperedPath := filepath.Join(testutil.PersistentTempDir(t), playbackConfigFile)
 	tampered := append([]byte(nil), signed...)
 	tampered[len(tampered)-4] ^= 0x01
 	if err := os.WriteFile(tamperedPath, tampered, 0o600); err != nil {
@@ -444,7 +446,7 @@ func TestPlaybackConfigStoreRefreshCooldownAndFallback(t *testing.T) {
 		clockMu.Unlock()
 	}
 
-	diskPath := filepath.Join(t.TempDir(), playbackConfigFile)
+	diskPath := filepath.Join(testutil.PersistentTempDir(t), playbackConfigFile)
 	store := newPlaybackConfigStore(srv.URL, pubB64, diskPath, srv.Client())
 	store.now = func() time.Time {
 		clockMu.Lock()
@@ -558,7 +560,7 @@ func TestPlaybackConfigStoreMaybeRefreshAsync(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	diskPath := filepath.Join(t.TempDir(), playbackConfigFile)
+	diskPath := filepath.Join(testutil.PersistentTempDir(t), playbackConfigFile)
 	store := newPlaybackConfigStore(srv.URL, pubB64, diskPath, srv.Client())
 	store.MaybeRefreshAsync()
 	store.MaybeRefreshAsync()

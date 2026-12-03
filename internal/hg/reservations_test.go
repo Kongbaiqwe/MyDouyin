@@ -7,10 +7,12 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 func TestReservationStore(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "profile")
+	dir := filepath.Join(testutil.PersistentTempDir(t), "profile")
 	path := filepath.Join(dir, "hongguo-reservations.json")
 	s, err := NewReservationStore(path)
 	if err != nil {

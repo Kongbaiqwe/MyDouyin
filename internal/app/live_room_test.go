@@ -12,6 +12,7 @@ import (
 
 	"douyin/internal/dy"
 	"douyin/internal/media"
+	"douyin/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -410,7 +411,7 @@ func TestLiveRoomRefreshFailoverEndedAndRetry(t *testing.T) {
 }
 
 func TestLiveQualitySettingsPersistence(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
 	a.setQuality("720P")

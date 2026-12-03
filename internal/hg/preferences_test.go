@@ -4,10 +4,12 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 func TestFeedLearningClearPreservesPreferencesAndProgress(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	prefs, err := ReadFeedPreferences(dir)
 	if err != nil || prefs.Strength != "light" || prefs.Bias != "balanced" || !prefs.AutoPlay || prefs.RecommendOff {
 		t.Fatalf("defaults: %+v, error %v", prefs, err)

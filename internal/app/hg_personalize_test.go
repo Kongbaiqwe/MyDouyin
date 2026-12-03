@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"douyin/internal/hg"
+	"douyin/internal/testutil"
 )
 
 func BenchmarkHGFeedRank(b *testing.B) {
@@ -57,7 +58,7 @@ func TestHGLearnedGenresUseFeedLearning(t *testing.T) {
 }
 
 func TestHGLearnedGenresPersistAcrossRestart(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	path := filepath.Join(dir, "hongguo-history.json")
 	store, err := hg.NewHistoryStore(path)
 	if err != nil {

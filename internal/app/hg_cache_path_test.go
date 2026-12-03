@@ -6,13 +6,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"douyin/internal/testutil"
 )
 
 // newHGCacheTestApp lays out the two default system folders and returns an
 // app loaded from settings.json in the profile one.
 func newHGCacheTestApp(t *testing.T) (*app, string, string, string) {
 	t.Helper()
-	root := t.TempDir()
+	root := testutil.PersistentTempDir(t)
 	profile := filepath.Join(root, "roaming", "Douyin")
 	cache := filepath.Join(root, "local", "Douyin")
 	for _, dir := range []string{profile, cache} {
@@ -208,7 +210,7 @@ func TestHGChangeDataDirSettingsFailureRollsBack(t *testing.T) {
 // A recorded folder that no longer exists falls back to the default pair of
 // system folders, and the setting is kept so it can recover if it returns.
 func TestHGCacheDirFallsBackWhenCustomFolderIsGone(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PersistentTempDir(t)
 	profile := filepath.Join(root, "roaming", "Douyin")
 	cache := filepath.Join(root, "local", "Douyin")
 	for _, dir := range []string{profile, cache} {

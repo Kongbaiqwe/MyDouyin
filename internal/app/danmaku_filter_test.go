@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/testutil"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -137,7 +138,7 @@ func TestDanmakuMergeLive(t *testing.T) {
 // blocked word with Enter, removes it with its chip, turns merging off, and
 // the next launch reads both back.
 func TestDanmakuFilterSettings(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	p := stub("推荐", 1)
 	p.list[0].v = dy.Video{ID: "v", Duration: time.Minute}
 	ready(t, p.list[0])

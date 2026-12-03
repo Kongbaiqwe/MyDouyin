@@ -13,12 +13,13 @@ import (
 	"time"
 
 	"douyin/internal/hg"
+	"douyin/internal/testutil"
 	"github.com/beilunyang/openhongguo/sdk"
 )
 
 func newHGFeedTest(t *testing.T, svc *playerStubHGService) *app {
 	t.Helper()
-	a := &app{hg: &hgApp{svc: svc}, posted: make(chan func(), 128), settingsFile: filepath.Join(t.TempDir(), "settings.json"), dmOff: true}
+	a := &app{hg: &hgApp{svc: svc}, posted: make(chan func(), 128), settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"), dmOff: true}
 	t.Cleanup(a.hgStopPlayer)
 	return a
 }
@@ -64,7 +65,7 @@ func TestHGFeedRestoresPositionThenRefreshesFromEmptyCursor(t *testing.T) {
 		},
 	}}
 	a := newHGFeedTest(t, svc)
-	a.cacheDir = t.TempDir()
+	a.cacheDir = testutil.PersistentTempDir(t)
 	a.hg.root = hgRootDiscover
 	a.hg.discoverList(channel).appendUnique([]hg.Series{{ID: "cached-head"}})
 	path := filepath.Join(a.cacheDir, "hg-feed-position.json")

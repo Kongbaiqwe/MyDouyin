@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/hg"
+	"douyin/internal/testutil"
 )
 
 func TestHGRecommendationRestoresSnapshotReasons(t *testing.T) {
@@ -30,7 +31,7 @@ func TestHGRecommendationRestoresSnapshotReasons(t *testing.T) {
 				return nil, ctx.Err()
 			}
 			a := newHGFeedTest(t, svc)
-			a.cacheDir = t.TempDir()
+			a.cacheDir = testutil.PersistentTempDir(t)
 			prefs := hg.DefaultFeedPreferences()
 			prefs.Strength, prefs.RecommendOff = test.strength, test.recommendOff
 			if err := hg.WriteFeedPreferences(a.hgDir(), prefs); err != nil {

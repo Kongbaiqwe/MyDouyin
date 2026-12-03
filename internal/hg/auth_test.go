@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 var testPNG = []byte("\x89PNG\r\n\x1a\nfake-qr")
@@ -55,7 +57,7 @@ func newTestAccount(t *testing.T) (*AccountService, *accountFixture) {
 	}))
 	t.Cleanup(srv.Close)
 	s := &AccountService{
-		sessionPath:    filepath.Join(t.TempDir(), sessionFileName),
+		sessionPath:    filepath.Join(testutil.PersistentTempDir(t), sessionFileName),
 		apiBase:        srv.URL,
 		passport:       srv.URL,
 		transport:      srv.Client().Transport,

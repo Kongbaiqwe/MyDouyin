@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"douyin/internal/testutil"
+
 	"github.com/beilunyang/openhongguo/sdk"
 )
 
@@ -113,7 +115,7 @@ func TestResolvePlaybackFallsBackToVideoTabOnEmpty200(t *testing.T) {
 	defer apiSrv.Close()
 
 	c := newHermeticPlaybackClient(t, Config{
-		ProfileDir:        t.TempDir(),
+		ProfileDir:        testutil.PersistentTempDir(t),
 		Direct:            true,
 		PlaybackConfigURL: "-",
 	}, apiSrv.URL)
@@ -221,7 +223,7 @@ func TestResolvePlaybackFallsBackToLegacyWithArgusOnEmpty200(t *testing.T) {
 	defer apiSrv.Close()
 
 	c := newHermeticPlaybackClient(t, Config{
-		ProfileDir:        t.TempDir(),
+		ProfileDir:        testutil.PersistentTempDir(t),
 		Direct:            true,
 		PlaybackConfigURL: "-",
 	}, apiSrv.URL)
@@ -354,7 +356,7 @@ func TestResolvePlaybackRefreshesSignedR2ConfigOnEmpty200(t *testing.T) {
 	}))
 	defer apiSrv.Close()
 
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	c := newHermeticPlaybackClient(t, Config{
 		ProfileDir:              dir,
 		Direct:                  true,
@@ -437,7 +439,7 @@ func TestResolvePlaybackGatewayErrorAndClassify(t *testing.T) {
 	defer apiSrv.Close()
 
 	c := newHermeticPlaybackClient(t, Config{
-		ProfileDir:        t.TempDir(),
+		ProfileDir:        testutil.PersistentTempDir(t),
 		Direct:            true,
 		PlaybackConfigURL: "-",
 	}, apiSrv.URL)

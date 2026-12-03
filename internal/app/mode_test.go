@@ -17,6 +17,7 @@ import (
 
 	"douyin/internal/dy"
 	"douyin/internal/hg"
+	"douyin/internal/testutil"
 )
 
 type fakeHGService struct {
@@ -216,7 +217,7 @@ func TestBrandMenuEscapeAndOutsideClick(t *testing.T) {
 }
 
 func TestSettingsModeAndHGRoundTrip(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 	file := filepath.Join(dir, "settings.json")
 
 	// Backward compatibility: legacy settings.json without mode or hgDirect.
@@ -265,7 +266,7 @@ func TestStoredModeCompatibility(t *testing.T) {
 		{`"renren"`, modeDouyin}, {`"rrtv"`, modeDouyin}, {`"rrsp"`, modeDouyin},
 		{`"tvbox"`, modeDouyin}, {`"tv"`, modeDouyin}, {`"  MyTV  "`, modeDouyin},
 	}
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	for _, tc := range cases {
 		t.Run(tc.raw, func(t *testing.T) {
 			if err := os.WriteFile(file, []byte(`{"mode":`+tc.raw+`,"volume":0.6,"autoNext":true}`), 0o600); err != nil {

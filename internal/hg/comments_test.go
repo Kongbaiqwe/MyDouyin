@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"douyin/internal/testutil"
 )
 
 func TestSM3StandardVector(t *testing.T) {
@@ -176,7 +178,7 @@ func TestLiveHongguoComments(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 
-	c, err := New(Config{ProfileDir: t.TempDir(), Direct: true})
+	c, err := New(Config{ProfileDir: testutil.PersistentTempDir(t), Direct: true})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

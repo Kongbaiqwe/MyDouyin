@@ -11,6 +11,7 @@ import (
 	"douyin/internal/bili"
 	"douyin/internal/dy"
 	"douyin/internal/media"
+	"douyin/internal/testutil"
 	"douyin/internal/yt"
 )
 
@@ -24,7 +25,7 @@ func resetLoudnessNorm(t *testing.T) {
 // streams it opens at once, and is kept in settings.json across launches.
 func TestLoudnessNormSettingsPersistence(t *testing.T) {
 	resetLoudnessNorm(t)
-	dir := t.TempDir()
+	dir := testutil.PersistentTempDir(t)
 
 	legacyFile := filepath.Join(dir, "legacy.json")
 	if err := os.WriteFile(legacyFile, []byte(`{"autoNext":true}`), 0o600); err != nil {
@@ -136,7 +137,7 @@ func TestLoudnessYTVideoOptions(t *testing.T) {
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},
 		posted:       make(chan func(), 128),
-		settingsFile: filepath.Join(t.TempDir(), "settings.json"),
+		settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 		volume:       1,
 		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },

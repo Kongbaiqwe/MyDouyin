@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 
+	"douyin/internal/testutil"
+
 	"github.com/beilunyang/openhongguo/adapters/memstore"
 	"github.com/beilunyang/openhongguo/sdk"
 )
@@ -203,7 +205,7 @@ func TestResolvePlaybackFallsBackForNonComicContent(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("V5 under 1001 after the SDK's 101000", func(t *testing.T) {
-		c, calls := newPlaybackTestClient(t, t.TempDir(), func(p playbackCall) string {
+		c, calls := newPlaybackTestClient(t, testutil.PersistentTempDir(t), func(p playbackCall) string {
 			if p.Key == "1001" {
 				return pugcV5Answer(t)
 			}
@@ -237,7 +239,7 @@ func TestResolvePlaybackFallsBackForNonComicContent(t *testing.T) {
 	})
 
 	t.Run("legacy video_id_type 1 when V5 fails", func(t *testing.T) {
-		c, calls := newPlaybackTestClient(t, t.TempDir(), func(p playbackCall) string {
+		c, calls := newPlaybackTestClient(t, testutil.PersistentTempDir(t), func(p playbackCall) string {
 			if p.IDType == 1 {
 				return dynamicLegacyAnswer(t)
 			}
@@ -264,7 +266,7 @@ func TestResolvePlaybackFallsBackForNonComicContent(t *testing.T) {
 	})
 
 	t.Run("original error when every route fails", func(t *testing.T) {
-		c, calls := newPlaybackTestClient(t, t.TempDir(), func(playbackCall) string { return "" })
+		c, calls := newPlaybackTestClient(t, testutil.PersistentTempDir(t), func(playbackCall) string { return "" })
 		if _, err := c.ResolvePlayback(ctx, pugcEpisode); !errors.Is(err, sdk.ErrContentUnavailable) {
 			t.Fatalf("err = %v, want ErrContentUnavailable", err)
 		}
@@ -274,7 +276,7 @@ func TestResolvePlaybackFallsBackForNonComicContent(t *testing.T) {
 	})
 
 	t.Run("a comic the SDK resolves costs no extra request", func(t *testing.T) {
-		c, calls := newPlaybackTestClient(t, t.TempDir(), func(p playbackCall) string {
+		c, calls := newPlaybackTestClient(t, testutil.PersistentTempDir(t), func(p playbackCall) string {
 			if p.Key == "1004" {
 				return `{"code":0,"data":{"video_model":"{\"video_id\":\"v1\",\"video_list\":[{\"main_url\":\"https://cdn.example/comic.mp4\",\"video_meta\":{\"definition\":\"720p\",\"codec_type\":\"bytevc1\"}}]}"}}`
 			}
@@ -290,7 +292,7 @@ func TestResolvePlaybackFallsBackForNonComicContent(t *testing.T) {
 	})
 
 	t.Run("a PUGC episode listed earlier skips 1004", func(t *testing.T) {
-		c, calls := newPlaybackTestClient(t, t.TempDir(), func(p playbackCall) string {
+		c, calls := newPlaybackTestClient(t, testutil.PersistentTempDir(t), func(p playbackCall) string {
 			if p.Key == "1001" {
 				return pugcV5Answer(t)
 			}

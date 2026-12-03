@@ -19,6 +19,7 @@ import (
 
 	"douyin/internal/dy"
 	"douyin/internal/media"
+	"douyin/internal/testutil"
 )
 
 // stub is a page that loads nothing: its list is done and its slots count as loading.
@@ -170,7 +171,7 @@ func TestCloseToTray(t *testing.T) {
 // ⌘= and ⌘- step 界面大小 up and down, ⌘0 puts it back, and the view lays
 // out in the zoomed size; the choice is kept across a restart (#37).
 func TestUIScale(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 3)}, settingsFile: file})
 	tt := newTester(a)
 	tt.SetSize(1400, 900) // room for the regular layout at 125%
@@ -1384,7 +1385,7 @@ func TestSharePanel(t *testing.T) {
 	ready(t, p.list[0])
 	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8),
 		follows: []dy.User{{ID: "a", Name: "甲", Remark: "同事"}, {ID: "b", Name: "乙 丙", Remark: "同事 Alice"}}})
-	file := filepath.Join(t.TempDir(), "dy-share-history.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "dy-share-history.json")
 	a.shareHistory = loadShareHistory(file)
 	answer := make(chan error)
 	var sent []string
@@ -2117,7 +2118,7 @@ func TestHistoryLoadsAnew(t *testing.T) {
 // What waits to be told when the app quits is told after the next launch,
 // once the account it was watched on is back; not to another account.
 func TestWatchedKeptOverQuit(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "settings.json")
+	file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 	launch := func(account string) *app {
 		a := &app{signedIn: true, me: dy.User{ID: account}, settingsFile: file, posted: make(chan func(), 64)}
 		a.sendWatched = func(id, uid string, _ int) error { return nil }

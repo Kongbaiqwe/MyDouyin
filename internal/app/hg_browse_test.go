@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/hg"
+	"douyin/internal/testutil"
 )
 
 type stubHGService struct {
@@ -268,7 +269,7 @@ func (s *stubHGService) Reconfigure(hg.Config) error                   { return 
 
 func newHGTestApp(t *testing.T, svc hg.Service) (*app, *ui.Tester) {
 	t.Helper()
-	return newHGTestAppInDir(t.TempDir(), svc)
+	return newHGTestAppInDir(testutil.PersistentTempDir(t), svc)
 }
 
 func newHGTestAppInDir(dir string, svc hg.Service) (*app, *ui.Tester) {

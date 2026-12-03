@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/hg"
+	"douyin/internal/testutil"
 )
 
 func TestHGRecommendationRootDoesNotExposeSearchOrOrbit(t *testing.T) {
@@ -149,7 +150,7 @@ func TestWindowButtonsThemeFollowsSavedThemeAndImmersion(t *testing.T) {
 		{"light", false, mygo.ThemeLight}, {"dark", false, mygo.ThemeDark},
 		{"light", true, mygo.ThemeDark}, {"light", false, mygo.ThemeLight},
 	} {
-		file := filepath.Join(t.TempDir(), "settings.json")
+		file := filepath.Join(testutil.PersistentTempDir(t), "settings.json")
 		if err := os.WriteFile(file, []byte(`{"theme":"`+tc.saved+`"}`), 0600); err != nil {
 			t.Fatal(err)
 		}

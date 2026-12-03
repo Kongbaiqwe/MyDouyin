@@ -15,7 +15,7 @@ import (
 )
 
 func BenchmarkHGPreferenceSettings(b *testing.B) {
-	dir := b.TempDir()
+	dir := testutil.PersistentTempDir(b)
 	a := withRoots(&app{
 		pages:        []*page{stub("推荐", 1)},
 		settingsFile: filepath.Join(dir, "settings.json"),
