@@ -234,6 +234,51 @@ func (a *app) toggleDescTranslation(s *slot) {
 	}()
 }
 
+// commentTrans is a TikTok comment's translation: on its way (busy), or
+// come and shown in place of the text until 原文 is clicked.
+type commentTrans struct {
+	text       string
+	show, busy bool
+}
+
+// toggleCommentTranslation translates cm's text, or switches between the
+// translation and the original once it has come (#51).
+func (a *app) toggleCommentTranslation(sh *sheet, cm dy.Comment) {
+	t := sh.trans[cm.ID]
+	switch {
+	case t != nil && t.busy:
+		return
+	case t != nil && t.text != "":
+		t.show = !t.show
+		return
+	}
+	fn := a.translateText
+	if fn == nil && a.tt != nil {
+		fn = a.tt.TranslateText
+	}
+	if fn == nil {
+		a.toast = "翻译服务暂不可用"
+		return
+	}
+	if sh.trans == nil {
+		sh.trans = map[string]*commentTrans{}
+	}
+	t = &commentTrans{busy: true}
+	sh.trans[cm.ID] = t
+	text, target := cm.Text, a.subtitleTranslateTarget()
+	go func() {
+		translated, err := fn(text, target)
+		a.post(func() {
+			t.busy = false
+			if err != nil {
+				a.toast = "翻译失败：" + err.Error()
+				return
+			}
+			t.text, t.show = translated, true
+		})
+	}()
+}
+
 // subtitleOverlay renders the active WebVTT cue above the bottom caption/controls safe zone.
 func (a *app) subtitleOverlay(c *ui.Context, s *slot, at time.Duration, bottomInset, stageH float32) {
 	cues := a.activeSubtitleCues(s)

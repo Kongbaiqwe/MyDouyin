@@ -71,13 +71,17 @@ func (a *app) installHEVC(onInstalled func()) {
 func codecMissing(err error) bool { return err != nil && hg.ClassifyError(err).CanInstallCodec }
 
 // hevcFixMessage words a missing-decoder error, msg before an install, for
-// where the install stands.
-func (a *app) hevcFixMessage(msg string) string {
+// where the install stands; code is Media Foundation's HRESULT, 0 if unknown.
+func (a *app) hevcFixMessage(msg string, code uint32) string {
 	switch a.hevc.state {
 	case hevcFixInstalling:
 		return fmt.Sprintf("正在从微软服务器下载并安装免费的 HEVC 视频扩展… %d%%", a.hevc.percent)
 	case hevcFixInstalled:
-		return "HEVC 视频扩展已经装好，但这集还是解不了。先重启 MyDouyin 再试；还不行的话，可能是显卡不支持 HEVC 硬件解码"
+		reason := ""
+		if code != 0 {
+			reason = fmt.Sprintf("（错误码 %#x）", code)
+		}
+		return "HEVC 视频扩展已经装好，但 Windows 还是解不了这集" + reason + "。先重启 MyDouyin 再试；还不行的话，请把错误码和显卡型号发到 GitHub issue，我们来看"
 	case hevcFixFailed:
 		return "自动安装没成功（多半是连不上微软的下载服务器），已打开微软商店。可以在商店点「获取」，或检查网络后再点「一键安装」"
 	}

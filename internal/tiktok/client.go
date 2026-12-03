@@ -1457,7 +1457,8 @@ func (c *Client) Image(u string) ([]byte, error) {
 
 // Download saves a video to dst through the configured proxy, with the
 // headers the player sends: without tt_chain_token the CDN answers 403.
-func (c *Client) Download(u, dst string) error {
+// progress, when not nil, is told how much of total (-1 unknown) it has.
+func (c *Client) Download(u, dst string, progress func(done, total int64)) error {
 	req, err := http.NewRequest(http.MethodGet, u, nil)
 	if err != nil {
 		return err
@@ -1480,7 +1481,7 @@ func (c *Client) Download(u, dst string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(f, resp.Body)
+	_, err = dy.CopyProgress(f, resp.Body, resp.ContentLength, progress)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

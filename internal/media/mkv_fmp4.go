@@ -965,6 +965,7 @@ func selectMKVTracks(tracks []mkvTrack) (video mkvTrack, audio *mkvTrack, err er
 					continue
 				}
 				tr.mp4Codec = "hvc1"
+				lowerHEVCLevel(tr.codecPrivate, int(tr.width), int(tr.height))
 				if tr.dovi != nil {
 					// Profile 5 is Dolby Vision alone; profile 8 has a base
 					// layer any HEVC decoder plays. Others (7's enhancement

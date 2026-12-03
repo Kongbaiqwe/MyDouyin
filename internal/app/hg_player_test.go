@@ -1827,6 +1827,17 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 	if a.hevc.state != hevcFixInstalled {
 		t.Fatalf("hevc state = %v, want installed", a.hevc.state)
 	}
+
+	// Installed and still refused (#52): the banner keeps the HRESULT.
+	mu.Lock()
+	vp4 := (*opened)[3].player
+	mu.Unlock()
+	vp4.setErr(errors.New("video: Media Foundation could not play the video (error 4, 0xc00d36b4)"))
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("HEVC 视频扩展已经装好，但 Windows 还是解不了这集（错误码 0xc00d36b4）。先重启 MyDouyin 再试；还不行的话，请把错误码和显卡型号发到 GitHub issue，我们来看") {
+		t.Fatalf("installed banner lacks the error code: %q", tt.Texts())
+	}
 }
 
 // In 网页全屏 a vertical drama's window can be as narrow as the video (#12):

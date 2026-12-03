@@ -52,7 +52,7 @@ func TestCDNStart(t *testing.T) {
 	vp.Close()
 	start = time.Now()
 	dst := filepath.Join(dir, "cdn.mp4")
-	if err := c.Download(v.PlayURL, dst); err != nil {
+	if err := c.Download(v.PlayURL, dst, nil); err != nil {
 		t.Fatal(err)
 	}
 	full := time.Since(start)

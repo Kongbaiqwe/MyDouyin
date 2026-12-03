@@ -1376,26 +1376,35 @@ func waitFor(t *testing.T, a *app, tt *ui.Tester, ok func() bool) {
 	t.Fatal("timed out")
 }
 
-// 分享 opens a panel of the accounts followed, which its search narrows,
-// typing a space without pausing; a 分享 sends the video to one, showing
-// 发送中… then 已分享; one that fails goes back to 分享 and says why.
+// 分享 opens a panel of whom Douyin's share panel offers, not everyone
+// followed (#53), which its search narrows, typing a space without pausing;
+// a 分享 sends the video to one, showing 发送中… then 已分享; one that fails
+// goes back to 分享 and says why.
 func TestSharePanel(t *testing.T) {
 	p := stub("推荐", 1)
 	p.list[0].v = dy.Video{ID: "42", Author: "作者"}
 	ready(t, p.list[0])
 	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8),
-		follows: []dy.User{{ID: "a", Name: "甲", Remark: "同事"}, {ID: "b", Name: "乙 丙", Remark: "同事 Alice"}}})
+		follows: []dy.User{{ID: "b", Name: "乙 丙", Remark: "同事 Alice"}, {ID: "z", Name: "只关注没聊过"}}})
 	file := filepath.Join(testutil.PersistentTempDir(t), "dy-share-history.json")
 	a.shareHistory = loadShareHistory(file)
+	a.friendsToShare = func() ([]dy.User, error) {
+		return []dy.User{{ID: "a", Name: "甲", Remark: "同事"}, {ID: "b", Name: "乙 丙"}}, nil
+	}
 	answer := make(chan error)
 	var sent []string
-	a.sendShare = func(v dy.Video, name string) error { sent = append(sent, v.ID+" "+name); return <-answer }
+	a.sendShare = func(v dy.Video, u dy.User) error { sent = append(sent, v.ID+" "+u.Name); return <-answer }
 	tt := newTester(a)
 	if err := tt.Click("分享"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("甲") || !tt.HasText("乙 丙") || !tt.HasText("分享给朋友") {
+	if !tt.HasText("载入中…") {
+		t.Fatalf("before the friends come: %q", tt.Texts())
+	}
+	waitFor(t, a, tt, func() bool { return len(a.shareFriends) == 2 })
+	tt.Frame()
+	if tt.HasText("只关注没聊过") || !tt.HasText("甲") || !tt.HasText("乙 丙") || !tt.HasText("分享给朋友") {
 		t.Fatalf("panel shows %q", tt.Texts())
 	}
 	a.shareOpen = false
@@ -2811,5 +2820,41 @@ func TestAccountCard(t *testing.T) {
 	}
 	if a.cur() != a.mine["收藏"] {
 		t.Fatalf("press on 我的收藏 opened %q", a.cur().title)
+	}
+}
+
+// useDownloads has saves go to dir, off the user's Downloads.
+func useDownloads(t *testing.T, dir string) {
+	old := downloadsDir
+	downloadsDir = func() (string, error) { return dir, nil }
+	t.Cleanup(func() { downloadsDir = old })
+}
+
+// 下载 tells in a toast how far the video is, the toast then saying where
+// it went (#57).
+func TestSaveVideoShowsProgress(t *testing.T) {
+	body := strings.Repeat("v", 4<<20)
+	half := make(chan struct{})
+	c, _ := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		io.WriteString(w, body[:len(body)/2])
+		w.(http.Flusher).Flush()
+		<-half
+		io.WriteString(w, body[len(body)/2:])
+	})
+	dir := t.TempDir()
+	useDownloads(t, dir)
+	s := &slot{v: dy.Video{ID: "9", Author: "作者", PlayURL: "https://x.test/v.mp4"}}
+	a := withRoots(&app{pages: []*page{{title: "推荐", done: true, list: []*slot{s}}}, c: c, posted: make(chan func(), 256)})
+	tt := newTester(a)
+	a.save(s)
+	waitFor(t, a, tt, func() bool { return tt.HasText("下载中 50%（共 4.0 MB）") })
+	close(half)
+	waitFor(t, a, tt, func() bool { return tt.HasText("已存到 下载/抖音-作者-9.mp4") })
+	if tt.HasText("下载中 50%（共 4.0 MB）") {
+		t.Fatal("the progress stayed beside the outcome")
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "抖音-作者-9.mp4")); err != nil || len(b) != len(body) {
+		t.Fatalf("saved %d bytes: %v", len(b), err)
 	}
 }

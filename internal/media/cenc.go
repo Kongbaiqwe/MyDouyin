@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -626,11 +627,11 @@ func (p *cencPlan) parseTrak(ctx context.Context, moovBuf []byte, moovOffset uin
 		return 0, err
 	}
 	var (
-		trackID   uint32
-		mdiaBox   *mp4Box
-		trakSenc  *mp4Box
-		trakSaio  *mp4Box
-		trakSaiz  *mp4Box
+		trackID  uint32
+		mdiaBox  *mp4Box
+		trakSenc *mp4Box
+		trakSaio *mp4Box
+		trakSaiz *mp4Box
 	)
 	for i := range children {
 		b := children[i]
@@ -925,11 +926,25 @@ func (p *cencPlan) parseStsd(moovBuf []byte, moovOffset uint64, stsd mp4Box) ([]
 			return nil, err
 		}
 		infos[i] = encInfo
-		// Patch encv/enca -> original format (avc1/hvc1/mp4a/...) and sinf -> free.
+		// Patch encv/enca -> original format (avc1/hvc1/mp4a/...), an HEVC
+		// level above what the picture needs -> one it does (hevc_level.go)
+		// and sinf -> free, in file order, as applyBytePatches searches them.
 		fmtCopy := make([]byte, 4)
 		copy(fmtCopy, origFmt[:])
 		p.patches = append(p.patches, bytePatch{offset: entry.offset + 4, data: fmtCopy})
-		p.patches = append(p.patches, makeFreePatches(*sinfBox)...)
+		for _, c := range children {
+			switch {
+			case c.typ == fourCC("hvcC") && len(ePayload) >= 28:
+				orig := c.payload(moovBuf, moovOffset)
+				cfg := bytes.Clone(orig)
+				lowerHEVCLevel(cfg, int(binary.BigEndian.Uint16(ePayload[24:])), int(binary.BigEndian.Uint16(ePayload[26:])))
+				if !bytes.Equal(cfg, orig) {
+					p.patches = append(p.patches, bytePatch{offset: c.payloadOffset(), data: cfg})
+				}
+			case c.offset == sinfBox.offset:
+				p.patches = append(p.patches, makeFreePatches(*sinfBox)...)
+			}
+		}
 	}
 	return infos, nil
 }

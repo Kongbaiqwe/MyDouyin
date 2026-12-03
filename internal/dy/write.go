@@ -495,12 +495,35 @@ func (c *Client) SendDanmaku(id, uid string, at time.Duration, text string) erro
 	return c.post("/aweme/v1/web/danmaku/post_v2/", q.Encode(), "", form)
 }
 
-// ShareTo sends the video with the given ID to someone in a direct message,
-// as the web page's share panel does: the panel lists the user's friends
-// and finds others by name. With dry it goes as far as the message leaving
-// and stops it there, which tests the way without sending anything. A 图文
-// post shares from its own page, /note/.
-func (c *Client) ShareTo(v Video, name string, dry bool) error {
+// ShareFriends lists whom the web page's share panel offers, in its order
+// (im/spotlight/relation): some of the accounts the user follows, not all,
+// and no one else, for the panel shares to no one it does not list (#53).
+func (c *Client) ShareFriends() ([]User, error) {
+	var r struct {
+		status
+		List []struct {
+			SecUID   string `json:"sec_uid"`
+			Nickname string
+			Remark   string `json:"remark_name"`
+			Avatar   addr   `json:"avatar_thumb"`
+		} `json:"followings"`
+	}
+	q := "count=50&with_fstatus=1&max_time=0&min_time=0&source_type=1&need_remove_share_panel=true&need_sorted_info=true"
+	if err := c.getJSON("/aweme/v1/web/im/spotlight/relation/", q, &r); err != nil {
+		return nil, err
+	}
+	out := make([]User, len(r.List))
+	for i, u := range r.List {
+		out[i] = User{ID: u.SecUID, Name: u.Nickname, Remark: u.Remark, Avatar: u.Avatar.first()}
+	}
+	return out, nil
+}
+
+// ShareTo sends the video with the given ID to one of ShareFriends in a
+// direct message, as the web page's share panel does. With dry it goes as
+// far as the message leaving and stops it there, which tests the way
+// without sending anything. A 图文 post shares from its own page, /note/.
+func (c *Client) ShareTo(v Video, to User, dry bool) error {
 	writeGate.lock(true)
 	defer writeGate.unlock()
 	if c.web == nil {
@@ -512,8 +535,8 @@ func (c *Client) ShareTo(v Video, name string, dry bool) error {
 		return err
 	}
 	defer c.web.Load(context.Background(), "", false) // hidden again, where it is
-	args, _ := json.Marshal([]any{name, dry})
-	b, err := c.web.Eval(ctx, "const [name, dry] = "+string(args)+";\n"+shareJS)
+	args, _ := json.Marshal([]any{to.Name, to.Avatar, dry})
+	b, err := c.web.Eval(ctx, "const [name, avatar, dry] = "+string(args)+";\n"+shareJS)
 	if err != nil {
 		return err
 	}
@@ -535,11 +558,14 @@ func (c *Client) ShareTo(v Video, name string, dry bool) error {
 }
 
 // shareJS, in the video's page, opens its share panel as hovering the share
-// button does, finds the friend's row (by the panel's search if it is not
-// listed), clicks its 分享 and reads what the message's sending (imapi
+// button does, finds the friend's row, scrolling the list on for rows it has
+// not drawn yet, clicks its 分享 and reads what the message's sending (imapi
 // /v1/message/send, protobuf) answered: status is field 3, its message
 // field 4. Names compare without spaces and with full-width bars as plain
-// ones: the page shows "斑斓Lab｜AIGC" for the API's "斑斓Lab | AIGC".
+// ones: the page shows "斑斓Lab｜AIGC" for the API's "斑斓Lab | AIGC". A row
+// whose name the page keeps from before a rename ("李守洲（11.27广州线下" for
+// "李守洲（1.15杭州线下") is found by its avatar's file instead. The panel's
+// search is no way to a row: it finds no one, not even the first listed (#53).
 const shareJS = `
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const decode = (b) => {
@@ -556,15 +582,26 @@ const decode = (b) => {
 const norm = (s) => s.replace(/\s+/g, "").replace(/｜/g, "|");
 const leaves = (root, text) => [...root.querySelectorAll("*")].filter(e => e.children.length === 0 && norm(e.textContent) === norm(text) && e.getBoundingClientRect().width > 0);
 const panelOf = () => { let p = leaves(document, "分享给朋友")[0]; while (p && !p.querySelector("input")) p = p.parentElement; return p; };
+const avatarFile = (src) => (String(src).match(/aweme-avatar\/([^~.\/?]+)/) || [])[1];
 const rowButton = () => {
   const panel = panelOf();
   if (!panel) return "no panel";
-  for (const n of leaves(panel, name)) {
+  const file = avatarFile(avatar);
+  const pics = file ? [...panel.querySelectorAll("img")].filter(img => avatarFile(img.src) === file) : [];
+  for (const n of [...leaves(panel, name), ...pics]) {
     let row = n;
     while (row && row !== panel && leaves(row, "分享").length === 0) row = row.parentElement;
     if (row && row !== panel && leaves(row, "分享").length === 1) return leaves(row, "分享")[0];
   }
   return "not listed";
+};
+const scrollOn = () => {
+  const panel = panelOf();
+  const list = panel && [...panel.querySelectorAll("*")].find(e => e.scrollHeight > e.clientHeight + 10 && /auto|scroll/.test(getComputedStyle(e).overflowY));
+  if (!list) return false;
+  const top = list.scrollTop;
+  list.scrollTop += list.clientHeight;
+  return list.scrollTop !== top;
 };
 // The message leaves by fetch or XMLHttpRequest, which the page's own
 // scripts wrapped as it loaded: these wrap theirs, to see it, or stop it.
@@ -598,16 +635,15 @@ if (!icon) return { reply: "视频页没载入分享按钮" };
 document.querySelectorAll("video").forEach(v => { v.muted = true; v.pause(); });
 const hover = (e) => { for (const t of ["pointerover", "pointerenter", "mouseover", "mouseenter", "mousemove"]) e.dispatchEvent(new MouseEvent(t, { bubbles: t !== "mouseenter" && t !== "pointerenter", cancelable: true, view: window })); };
 hover(icon);
-let btn = "";
-for (let i = 0; i < 10 && !(btn instanceof Element); i++) { await sleep(500); btn = rowButton(); if (btn === "no panel" && i == 3) icon.click(); if (btn === "not listed") break; }
-if (btn === "not listed") {
-  const input = panelOf().querySelector("input");
-  input.focus();
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, name);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  for (let i = 0; i < 10 && !(btn instanceof Element); i++) { await sleep(500); btn = rowButton(); }
+let btn = "", stuck = 0, seen = false;
+for (let i = 0; i < 40 && !(btn instanceof Element); i++) {
+  await sleep(500);
+  btn = rowButton();
+  seen = seen || btn !== "no panel";
+  if (btn === "no panel") i == 3 ? icon.click() : hover(icon); // open it, or again where it closed
+  if (btn === "not listed" && !scrollOn() && ++stuck > 3) break; // the list's end, once no more rows come
 }
-if (!(btn instanceof Element)) return { reply: btn === "no panel" ? "分享面板没打开" : "分享面板里找不到「" + name + "」" };
+if (!(btn instanceof Element)) return { reply: !seen ? "分享面板没打开" : "抖音的分享面板里没有「" + name + "」" };
 btn.click();
 for (let i = 0; i < 200 && window.__mdShare === undefined; i++) await sleep(100);
 return window.__mdShare || { reply: "等了 20 秒没见到发送" };

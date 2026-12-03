@@ -1071,3 +1071,22 @@ func TestHistoryStoreFailedWriteIsRetriedByFlush(t *testing.T) {
 		t.Fatalf("reloaded position = %v (ok=%v), want 42s after the failed write", entry.Position, ok)
 	}
 }
+
+// 红果's 分类 rows come named by their no-choice, "全部主题", with no option
+// for it: it goes first, chosen, so a choice can be taken back (#55); a row
+// that has one keeps it, and the 体裁 row marks the genre asked for.
+func TestMapFilterRowsLeadsWithNoChoice(t *testing.T) {
+	got := mapFilterRows([]model.FilterRow{
+		{Key: "genre", Name: "全部体裁", Options: []model.FilterOption{{Name: "真人剧", Value: "short_play"}, {Name: "漫剧", Value: "comic_series"}}},
+		{Key: "category_dim_theme", Name: "全部主题", Options: []model.FilterOption{{Name: "动作", Value: "cate_9165"}}},
+		{Key: "theme", Name: "题材", Options: []model.FilterOption{{Name: "全部题材", Value: ""}, {Name: "古装", Value: "ancient"}}},
+	}, "comic_series")
+	want := []FilterRow{
+		{Key: "genre", Name: "全部体裁", Options: []FilterOption{{Name: "全部体裁"}, {Name: "真人剧", Value: "short_play"}, {Name: "漫剧", Value: "comic_series", Selected: true}}},
+		{Key: "category_dim_theme", Name: "全部主题", Options: []FilterOption{{Name: "全部主题", Selected: true}, {Name: "动作", Value: "cate_9165"}}},
+		{Key: "theme", Name: "题材", Options: []FilterOption{{Name: "全部题材", Selected: true}, {Name: "古装", Value: "ancient"}}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+}

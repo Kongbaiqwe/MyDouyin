@@ -486,7 +486,7 @@ func (a *app) hgErrorBanner(c *ui.Context, key string, info hg.ErrorInfo, onRetr
 	}
 	msg := info.Message
 	if info.CanInstallCodec {
-		msg = a.hevcFixMessage(info.Message)
+		msg = a.hevcFixMessage(info.Message, info.Code)
 	}
 	ui.Row(c.Key("hg-err:"+key)).Padding(14, 16).Gap(12).Radius(12).AlignItems(ui.Center).
 		Background(pal.raised).Border(1, pal.accent.Alpha(0.32)).Children(func() {

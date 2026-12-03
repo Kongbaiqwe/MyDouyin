@@ -6,6 +6,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -480,7 +481,7 @@ func buildSyntheticFragmentedMP4(t *testing.T, key []byte, withSIDX bool, useSAI
 
 	makeVisualEntry := func(typ string, extra []byte) []byte {
 		body := make([]byte, 78+len(extra))
-		binary.BigEndian.PutUint16(body[6:8], 1)   // data_ref_idx
+		binary.BigEndian.PutUint16(body[6:8], 1) // data_ref_idx
 		binary.BigEndian.PutUint16(body[24:26], 160)
 		binary.BigEndian.PutUint16(body[26:28], 90)
 		copy(body[78:], extra)
@@ -653,11 +654,11 @@ func buildSyntheticFragmentedMP4(t *testing.T, key []byte, withSIDX bool, useSAI
 	var sidxBox []byte
 	if withSIDX {
 		var body bytes.Buffer
-		body.Write(binary.BigEndian.AppendUint32(nil, 1))     // reference_ID
-		body.Write(binary.BigEndian.AppendUint32(nil, 1000))  // timescale
-		body.Write(binary.BigEndian.AppendUint32(nil, 0))     // earliest_presentation_time
-		body.Write(binary.BigEndian.AppendUint32(nil, 0))     // first_offset
-		body.Write([]byte{0, 0, 0, 2})                        // reserved + reference_count = 2
+		body.Write(binary.BigEndian.AppendUint32(nil, 1))    // reference_ID
+		body.Write(binary.BigEndian.AppendUint32(nil, 1000)) // timescale
+		body.Write(binary.BigEndian.AppendUint32(nil, 0))    // earliest_presentation_time
+		body.Write(binary.BigEndian.AppendUint32(nil, 0))    // first_offset
+		body.Write([]byte{0, 0, 0, 2})                       // reserved + reference_count = 2
 		for _, sz := range []int{len(encF0), len(encF1)} {
 			body.Write(binary.BigEndian.AppendUint32(nil, uint32(sz)))
 			body.Write(binary.BigEndian.AppendUint32(nil, 1000)) // subsegment_duration
@@ -993,10 +994,32 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 		return fb
 	}
 
-	makeVis := func(typ string, extra []byte) []byte {
-		body := make([]byte, 78+len(extra))
-		copy(body[78:], extra)
+	makeVis := func(typ string, extra ...[]byte) []byte {
+		body := make([]byte, 78)
+		binary.BigEndian.PutUint16(body[24:], 1920)
+		binary.BigEndian.PutUint16(body[26:], 1080)
+		for _, e := range extra {
+			body = append(body, e...)
+		}
 		return makeBox(typ, body)
+	}
+	// 红果's parameter sets (#52): 1080p HEVC that declares Level 6.2
+	// (0xba) in its hvcC, VPS and SPS. Served, it declares 5.1 (153).
+	vps, _ := hex.DecodeString("40010c02ffff016000000300000300000300000300ba00008824416048")
+	sps, _ := hex.DecodeString("420103016000000300000300000300000300ba0000a003c08010e596209105c9224413342111111111847f13872feffd7f367e5ffafe650f92feffd7f367e5ffafe3384020e6a020202080000003008000000f04")
+	pps, _ := hex.DecodeString("4401c1253c0ec9")
+	hvcC := func(level byte) []byte {
+		cfg, _ := hex.DecodeString("010160000000000000000000baf000fcfdf8f800001703")
+		cfg[12] = level
+		for _, a := range []struct {
+			typ byte
+			nal []byte
+		}{{32, vps}, {33, sps}, {34, pps}} {
+			nal := bytes.Replace(a.nal, []byte{0xba}, []byte{level}, 1)
+			cfg = append(cfg, 0x80|a.typ, 0, 1, byte(len(nal)>>8), byte(len(nal)))
+			cfg = append(cfg, nal...)
+		}
+		return makeBox("hvcC", cfg)
 	}
 	makeAud := func(typ string, extra []byte) []byte {
 		body := make([]byte, 28+len(extra))
@@ -1008,10 +1031,10 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 		var body bytes.Buffer
 		body.Write(makeFullBox("mvhd", 0, 0, make([]byte, 96)))
 		if expected {
-			body.Write(makeTrak(1, makeVis("hvc1", toFree(vSinf)), makeStsz(vSamples, vSize), makeStsc(vSamples), makeStco(vOff), toFree(vSenc)))
+			body.Write(makeTrak(1, makeVis("hvc1", hvcC(153), toFree(vSinf)), makeStsz(vSamples, vSize), makeStsc(vSamples), makeStco(vOff), toFree(vSenc)))
 			body.Write(makeTrak(2, makeAud("mp4a", toFree(aSinf)), makeStsz(aSamples, aSize), makeStsc(aSamples), makeStco(aOff), toFree(aSenc)))
 		} else {
-			body.Write(makeTrak(1, makeVis("encv", vSinf), makeStsz(vSamples, vSize), makeStsc(vSamples), makeStco(vOff), vSenc))
+			body.Write(makeTrak(1, makeVis("encv", hvcC(0xba), vSinf), makeStsz(vSamples, vSize), makeStsc(vSamples), makeStco(vOff), vSenc))
 			body.Write(makeTrak(2, makeAud("enca", aSinf), makeStsz(aSamples, aSize), makeStsc(aSamples), makeStco(aOff), aSenc))
 		}
 		body.Write(makeTrak(3, makeAud("mp4a", nil), makeStsz(cSamples, cSize), makeStsc(cSamples), makeStco(cOff), nil))

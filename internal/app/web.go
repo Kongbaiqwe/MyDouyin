@@ -853,7 +853,7 @@ func (a *app) logout() {
 	if a.isMine(a.pages[0]) {
 		a.root(a.picks)
 	}
-	a.me, a.follows, a.mine, a.later, a.stacks = dy.User{}, nil, nil, nil, nil
+	a.me, a.follows, a.shareFriends, a.mine, a.later, a.stacks = dy.User{}, nil, nil, nil, nil, nil
 	a.shareOrder = nil
 	a.followState, a.followBusy = nil, nil
 	a.watched = nil // the account's, not the next one's

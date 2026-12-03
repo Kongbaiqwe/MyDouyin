@@ -1215,7 +1215,9 @@ func buildHVCC(vps, sps, pps []byte, spsInfo hevcSPSInfo) []byte {
 		_ = binary.Write(&buf, binary.BigEndian, uint16(len(a.data)))
 		buf.Write(a.data)
 	}
-	return buildMP4Box("hvcC", buf.Bytes())
+	cfg := buf.Bytes()
+	lowerHEVCLevel(cfg, int(spsInfo.width), int(spsInfo.height))
+	return buildMP4Box("hvcC", cfg)
 }
 
 func buildESDS(asc [2]byte) []byte {

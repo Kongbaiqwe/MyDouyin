@@ -1531,7 +1531,7 @@ func (a *app) ytControlsBar(c *ui.Context, yp *ytPlayer, at, dur time.Duration, 
 			sp := a.playSpeed()
 			sLbl := "倍速"
 			if math.Abs(sp-1) > 0.01 {
-				sLbl = fmt.Sprintf("%.2gx", sp)
+				sLbl = fmt.Sprintf("%gx", sp)
 			}
 			if ytHudPill(c, "yt-sp-btn", sLbl, yp.speedOpen) {
 				yp.speedOpen = !yp.speedOpen
@@ -1626,7 +1626,7 @@ func (a *app) ytStagePopovers(c *ui.Context, yp *ytPlayer) bool {
 		pop.Children(func() {
 			for _, sp := range speeds {
 				on := math.Abs(a.playSpeed()-sp) < 0.01
-				lbl := fmt.Sprintf("%.2gx", sp)
+				lbl := fmt.Sprintf("%gx", sp)
 				btn := ui.ButtonBase(c.Key("ytsp:" + lbl)).Height(28).PaddingX(10).Radius(6).Center().FocusRing(false).Label(lbl)
 				if on {
 					btn.Background(pal.accent.Alpha(0.25))

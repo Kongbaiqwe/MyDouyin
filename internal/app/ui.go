@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -350,6 +351,10 @@ func (a *app) view(c *ui.Context) {
 		c.Toast(a.toast)
 		a.toast = ""
 	}
+	for _, t := range a.saveToasts {
+		c.AddToast(t)
+	}
+	a.saveToasts = nil
 	if a.isShortVideo() && a.pip != nil { // 小窗 follows what this window plays
 		a.pip.Invalidate()
 	}
@@ -2222,7 +2227,7 @@ func (a *app) qualityMenu(c *ui.Context, s *slot) {
 	})
 }
 
-// speedMenu chooses the speed, as Douyin's: 2x down to 0.75x.
+// speedMenu chooses the speed: 3x down to 0.75x.
 func (a *app) speedMenu(c *ui.Context) {
 	speed := a.playSpeed()
 	label := "倍速"
@@ -2404,6 +2409,9 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 			if share.Clicked() {
 				a.shareOpen, a.shareQuery = !a.shareOpen, ""
 				a.shareOrder = nil
+				if a.shareOpen {
+					a.loadShareFriends()
+				}
 			}
 			a.sharePanel(c, share, s)
 		}
@@ -2425,7 +2433,7 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 }
 
 // sharePanel opens beside the rail's 分享, as Douyin's: a search, the
-// accounts followed, each with a button that sends them the video in a
+// friends Douyin's panel offers, each with a button that sends them the video in a
 // direct message (through the app's page, some seconds on), and below, copying
 // its link, saving it, and opening it on the web.
 func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
@@ -2444,7 +2452,17 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 				q := strings.ToLower(strings.TrimSpace(a.shareQuery))
 				shown := 0
 				if a.shareOrder == nil {
-					a.shareOrder = a.shareHistory.rank(a.follows, time.Now())
+					remarks := make(map[string]string, len(a.follows))
+					for _, u := range a.follows {
+						remarks[u.ID] = u.Remark
+					}
+					friends := slices.Clone(a.shareFriends)
+					for i := range friends {
+						if friends[i].Remark == "" {
+							friends[i].Remark = remarks[friends[i].ID]
+						}
+					}
+					a.shareOrder = a.shareHistory.rank(friends, time.Now())
 				}
 				for _, u := range a.shareOrder {
 					if q != "" && !strings.Contains(strings.ToLower(u.Name), q) && !strings.Contains(strings.ToLower(u.Remark), q) {
@@ -2476,8 +2494,14 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 				}
 				if shown == 0 {
 					text := "没有搜索到朋友"
-					if len(a.follows) == 0 {
-						text = "还没有关注的人"
+					switch {
+					case len(a.shareFriends) > 0:
+					case a.shareLoading:
+						text = "载入中…"
+					case a.shareMsg != "":
+						text = a.shareMsg
+					default:
+						text = "抖音的分享列表里还没有人"
 					}
 					ui.Text(c, text).FontSize(12.5).TextColor(vid.faint).Margin(16, 16)
 				}
@@ -2921,13 +2945,34 @@ func (a *app) commentText(c *ui.Context, sh *sheet, cm dy.Comment, size float32,
 			}
 		})
 	}
-	a.commentBody(c, sh, cm, size)
+	tr := sh.trans[cm.ID]
+	body := cm
+	if tr != nil && tr.show {
+		body.Text, body.Links = tr.text, nil
+	}
+	a.commentBody(c, sh, body, size)
 	meta := ago(cm.Time, time.Now())
 	if cm.Place != "" {
 		meta += " · " + cm.Place
 	}
 	ui.Row(c.Key("meta")).Gap(4).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, meta).FontSize(cmSmall).TextColor(pal.faint).Grow(1).SingleLine()
+		if a.isTikTok() && strings.TrimSpace(cm.Text) != "" && !tiktok.IsMostlyChinese(cm.Text) {
+			label := "翻译"
+			switch {
+			case tr != nil && tr.busy:
+				label = "翻译中…"
+			case tr != nil && tr.show:
+				label = "原文"
+			}
+			tb := ui.ButtonBase(c.Key("translate:" + cm.ID)).PaddingX(6).Height(26).Radius(6).Center().FocusRing(false).Label(label)
+			tb.Children(func() {
+				ui.Text(c, label).FontSize(cmSmall).TextColor(onOff(tb.Hovered(), pal.text, pal.faint))
+			})
+			if tb.Clicked() {
+				a.toggleCommentTranslation(sh, cm)
+			}
+		}
 		if rootID != "" {
 			rb := ui.ButtonBase(c.Key("reply:" + cm.ID)).PaddingX(6).Height(26).Radius(6).Center().FocusRing(false).Label("回复")
 			rb.Children(func() {

@@ -169,8 +169,9 @@ func (s *slot) at() time.Duration {
 	return s.resume
 }
 
-// speeds are the choices of the speed menu, fastest first, as Douyin's.
-var speeds = []float64{2, 1.5, 1.25, 1, 0.75}
+// speeds are the choices of the speed menu, fastest first: Douyin's, with
+// 1.75x between them and 2.5x and 3x above them (#50).
+var speeds = []float64{3, 2.5, 2, 1.75, 1.5, 1.25, 1, 0.75}
 
 const (
 	ahead               = 2 // fetch another page before reaching the end of the list
@@ -287,6 +288,10 @@ type app struct {
 	follows   []dy.User // the accounts it follows, atop 关注
 	followMsg string    // why they did not load
 
+	// saveToasts are a download's progress and outcome, each changing the
+	// toast of its ID in place, for the view to add (#57).
+	saveToasts []ui.Toast
+
 	dySync, ttSync accountSync    // when each platform's account and follows were last fetched (platform.go)
 	relations      relationDialog // the 关注 / 粉丝 lists, opened from the counts (orbit.go)
 
@@ -402,16 +407,22 @@ type app struct {
 
 	posted chan func() // what post runs, in a test without a window
 
-	// The rail's share panel: open, its search, and how sending a video to an
+	// The rail's share panel: open, its search, whom Douyin's panel offers
+	// (loaded as it opens, or why not), and how sending a video to an
 	// account went, by video and account ID: "sending", "done".
 	shareOpen    bool
 	shareQuery   string
 	shareBox     ui.Handle
-	shared       map[string]string
 	shareHistory shareHistory
 	shareOrder   []dy.User
-	// sendShare sends a video to an account by name; a test puts its own.
-	sendShare func(v dy.Video, name string) error
+	shareFriends []dy.User
+	shareLoading bool
+	shareMsg     string
+	shared       map[string]string
+	// friendsToShare and sendShare are dy's ShareFriends and ShareTo; a test
+	// puts its own.
+	friendsToShare func() ([]dy.User, error)
+	sendShare      func(v dy.Video, u dy.User) error
 
 	// setLiked, setSaved, and setFollowed write to Douyin; a test puts its own.
 	// setSaved takes the item's dy.Video.AwemeType, 68 for a 图文 post.
@@ -856,6 +867,27 @@ func (a *app) applyLoginRecheck(what string, st loginCheck) {
 	a.openLogin()
 }
 
+// loadShareFriends asks again whom Douyin's share panel offers, as the
+// panel opens: they change as the user messages people (#53).
+func (a *app) loadShareFriends() {
+	if a.friendsToShare == nil || a.shareLoading {
+		return
+	}
+	a.shareLoading = true
+	go func() {
+		us, err := a.friendsToShare()
+		a.post(func() {
+			a.shareLoading = false
+			if err != nil {
+				a.shareMsg = "朋友列表没载入：" + err.Error()
+				return
+			}
+			a.shareFriends, a.shareMsg = us, ""
+			a.shareOrder = nil
+		})
+	}()
+}
+
 // shareTo sends v to u in a direct message, the panel's button showing how
 // it goes; one that fails can be tried again, and says why.
 func (a *app) shareTo(v dy.Video, u dy.User) {
@@ -868,7 +900,7 @@ func (a *app) shareTo(v dy.Video, u dy.User) {
 	key := v.ID + "|" + u.ID
 	a.shared[key] = "sending"
 	go func() {
-		err := a.sendShare(v, u.Name)
+		err := a.sendShare(v, u)
 		sentAt := time.Now()
 		a.post(func() {
 			if err != nil {
@@ -1303,9 +1335,10 @@ type sheet struct {
 	list     ui.ListState
 	rows     []commentRow
 
-	threads map[string]*thread // the replies of comments, by comment ID, once asked for
-	liking  map[string]bool    // the comments, by ID, whose like is on its way
-	draft   commentDraft       // the comment being composed at the bottom of the panel
+	threads map[string]*thread       // the replies of comments, by comment ID, once asked for
+	liking  map[string]bool          // the comments, by ID, whose like is on its way
+	trans   map[string]*commentTrans // TikTok comments' translations, by comment ID, once asked for (#51)
+	draft   commentDraft             // the comment being composed at the bottom of the panel
 
 	// tab is the tab asked for, which the tabs mark at once. While fading,
 	// from is still on screen until it has faded out (commentPanel).
@@ -1632,6 +1665,13 @@ func (a *app) feedPager(sh *sheet, t sheetTab, start int64) dy.Pager[dy.Video] {
 	return nil
 }
 
+// ttPostsHeldBack is what an author's videos say when TikTok answers them
+// empty, as it does a device it has flagged: its own web page shows the
+// profile with no videos and no captcha to pass, past five minutes and a
+// new ttwid, while For You and the comments still load (#60, 2026-12-03).
+// Nothing the app asks gets them, so it says so, not TikTok's raw reply.
+const ttPostsHeldBack = "TikTok 暂时不让这台设备看 TA 的作品（TikTok 网页上也一样），稍后再试"
+
 // moreFeed loads the next page of tab t's videos, through the page playing
 // them once there is one.
 func (a *app) moreFeed(sh *sheet, t sheetTab) {
@@ -1661,6 +1701,9 @@ func (a *app) moreFeed(sh *sheet, t sheetTab) {
 			}
 			if err != nil {
 				f.msg = err.Error()
+				if errors.Is(err, tiktok.ErrVerify) {
+					f.msg = ttPostsHeldBack
+				}
 				if p != nil {
 					p.msg = f.msg
 				}
@@ -2099,6 +2142,8 @@ func (a *app) more(p *page) {
 			if err != nil {
 				p.msg = err.Error()
 				switch {
+				case errors.Is(err, tiktok.ErrVerify) && p.authorID != "":
+					p.msg = ttPostsHeldBack
 				case !errors.Is(err, dy.ErrVerify) || p.verifyPath == "":
 				case p.verified: // passed, and held back still: asking again would only flash the verification
 					p.msg, p.verified = "验证过了，抖音仍没给结果，稍后再搜一次", false
@@ -2546,36 +2591,59 @@ func (a *app) prepare(s *slot) {
 }
 
 // save downloads the video at the chosen quality to Downloads, through the
-// platform's own client: streaming does not retain a full file.
+// platform's own client: streaming does not retain a full file. A toast
+// tells how far it is, then what it came to.
 func (a *app) save(s *slot) {
 	if s.v.IsAlbum() {
 		a.savePhotos(s, true)
 		return
 	}
-	home, err := os.UserHomeDir()
+	dir, err := downloadsDir()
 	if err != nil {
 		s.saved = "下载失败：" + err.Error()
 		return
 	}
 	s.saved = "保存中…"
 	u := videoQuality(s.v, a.quality).URL
-	dst := filepath.Join(home, "Downloads", fileName("抖音", s.v))
+	dst := filepath.Join(dir, fileName("抖音", s.v))
 	download := a.c.Download
 	if a.isTikTok() && a.tt != nil {
-		dst = filepath.Join(home, "Downloads", fileName("TikTok", s.v))
+		dst = filepath.Join(dir, fileName("TikTok", s.v))
 		download = a.tt.Download
 	}
+	id := "save:" + dst
+	a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: "下载中…", Timeout: -1})
 	go func() {
-		err := download(u, dst)
+		shown := ""
+		err := download(u, dst, func(done, total int64) {
+			if title := downloadProgress(done, total); title != shown {
+				shown = title
+				a.post(func() {
+					if s.saved == "保存中…" {
+						a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: title, Timeout: -1})
+					}
+				})
+			}
+		})
 		a.post(func() {
 			if err != nil {
 				s.saved = "下载失败：" + err.Error()
 			} else {
 				s.saved = "已存到 下载/" + filepath.Base(dst)
 			}
-			a.toast = s.saved
+			a.saveToasts = append(a.saveToasts, ui.Toast{ID: id, Title: s.saved})
 		})
 	}()
+}
+
+// downloadProgress is what a download's toast says: the share done, by
+// whole percents so that it changes a hundred times at most, and the size.
+func downloadProgress(done, total int64) string {
+	const mb = 1 << 20
+	if total <= 0 {
+		return fmt.Sprintf("下载中 %.0f MB", float64(done)/mb)
+	}
+	return fmt.Sprintf("下载中 %d%%（共 %.1f MB）", done*100/total, float64(total)/mb)
 }
 
 // fileName is a video's name in Downloads: its platform, author and id,
@@ -3405,7 +3473,8 @@ func Run() error {
 	a.setFollowed = c.SetFollowed
 	a.publishComment, a.uploadCommentImage = c.PublishComment, c.UploadCommentImage
 	a.replies = c.Replies
-	a.sendShare = func(v dy.Video, name string) error { return c.ShareTo(v, name, false) }
+	a.friendsToShare = c.ShareFriends
+	a.sendShare = func(v dy.Video, u dy.User) error { return c.ShareTo(v, u, false) }
 	a.setLater = c.SetWatchLater
 	a.sendWatched = c.Watched
 	a.sendDanmaku = func(id string, at time.Duration, text string) error {
@@ -3466,8 +3535,11 @@ func Run() error {
 			Content:              ui.View(a.view),
 		})
 		hgTracef("stage=window-new-after")
-		stopUpdates := a.watchUpdates()
+		// loadSettings ran before the window, when applyThemeSource could not
+		// reach the native parts: without this, Windows' caption buttons are
+		// drawn for the system's appearance, black on a dark page (#57, #59).
 		a.applyThemeSource()
+		stopUpdates := a.watchUpdates()
 		stopReleases := a.hgWatchReleases()
 		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
 		a.applyBossKey()

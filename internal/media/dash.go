@@ -301,6 +301,7 @@ func (p *dashPlan) initTrack(ctx context.Context, ts *dashTrackState, parseInit 
 		// into the clear sample entry and sinf/pssh into free, in place.
 		plan.transformChunk(ts.cacheData, uint64(ts.cacheStart))
 	}
+	lowerInitHEVCLevel(initBytes)
 	ts.initBytes = initBytes
 
 	sidx, err := ParseSIDX(indexBytes, uint64(ts.indexStart))

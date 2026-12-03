@@ -1108,22 +1108,29 @@ func mapShortRank(page *model.ShortRanking) ShortRankPage {
 	}
 }
 
+// mapFilterRows maps 红果's 分类 rows, each led by its no-choice: 红果 names
+// a row by it, "全部主题", and lists no option for it, so one goes first,
+// or a choice once made could not be taken back (#55).
 func mapFilterRows(rows []model.FilterRow, genre string) []FilterRow {
 	out := make([]FilterRow, 0, len(rows))
 	for _, row := range rows {
-		opts := make([]FilterOption, 0, len(row.Options))
-		for i, opt := range row.Options {
-			selected := false
-			if row.Key == "genre" {
-				selected = opt.Value == genre
-			} else if i == 0 && opt.Value == "" {
-				selected = true
+		opts := make([]FilterOption, 0, len(row.Options)+1)
+		if len(row.Options) > 0 && row.Options[0].Value != "" {
+			name := row.Name
+			if !strings.HasPrefix(name, "全部") {
+				name = "全部" + name
 			}
-			opts = append(opts, FilterOption{
-				Name:     opt.Name,
-				Value:    opt.Value,
-				Selected: selected,
-			})
+			opts = append(opts, FilterOption{Name: name})
+		}
+		for _, opt := range row.Options {
+			opts = append(opts, FilterOption{Name: opt.Name, Value: opt.Value})
+		}
+		for i := range opts {
+			if row.Key == "genre" {
+				opts[i].Selected = opts[i].Value == genre
+			} else {
+				opts[i].Selected = i == 0 && opts[i].Value == ""
+			}
 		}
 		out = append(out, FilterRow{
 			Key:     row.Key,

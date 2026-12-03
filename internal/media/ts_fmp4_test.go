@@ -520,3 +520,57 @@ func TestTSHEVCColourFromVUIReachesInit(t *testing.T) {
 		}
 	}
 }
+
+// HEVC that declares Level 6.2 (#52) declares 5.1 in the init Media
+// Foundation reads, when its picture is no larger than 1080p; a larger one
+// keeps what it declares.
+func TestTSHEVCLevelDeclaredForPicture(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found in PATH")
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		size string
+		want byte
+	}{
+		{"1920x1080", 153},
+		{"2560x1440", 186},
+	} {
+		out := filepath.Join(dir, "v.ts")
+		args := []string{"-y", "-f", "lavfi", "-i", "testsrc2=size=" + tc.size + ":rate=25:duration=0.2", "-c:v", "libx265", "-preset", "ultrafast",
+			"-x265-params", "log-level=error:level-idc=6.2", "-f", "mpegts", out}
+		if b, err := exec.Command(ffmpegPath, args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: ffmpeg: %v\n%s", tc.size, err, b)
+		}
+		data, _ := os.ReadFile(out)
+		plan, hasHEVC, err := probeTSHasHEVC(data[:min(len(data), tsProbeMaxBytes)])
+		if err != nil || !hasHEVC {
+			t.Fatalf("%s: probe: hevc=%v err=%v", tc.size, hasHEVC, err)
+		}
+		i := bytes.Index(plan.initMP4, []byte("hvcC"))
+		if i < 4 {
+			t.Fatalf("%s: no hvcC in init", tc.size)
+		}
+		cfg := plan.initMP4[i+4 : i-4+int(binary.BigEndian.Uint32(plan.initMP4[i-4:]))]
+		levels := []byte{cfg[12]}
+		for p, n := 23, int(cfg[22]); n > 0; n-- {
+			typ, size := cfg[p]&0x3f, int(binary.BigEndian.Uint16(cfg[p+3:]))
+			nal := cfg[p+5 : p+5+size]
+			switch typ {
+			case 32:
+				levels = append(levels, removeEmulationPrevention(nal[2:])[4+11])
+			case 33:
+				info, err := parseHEVCSPS(nal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				levels = append(levels, info.levelIDC)
+			}
+			p += 5 + size
+		}
+		if !bytes.Equal(levels, []byte{tc.want, tc.want, tc.want}) {
+			t.Fatalf("%s: hvcC, VPS, SPS levels = %v, want %d", tc.size, levels, tc.want)
+		}
+	}
+}
