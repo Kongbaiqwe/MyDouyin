@@ -1454,7 +1454,7 @@ func TestSharePanel(t *testing.T) {
 // Seeking a video's decoder ends what it decodes, as a loop's end does, and
 // its Rewind then goes on from there, its clock with it.
 func TestPacedSeek(t *testing.T) {
-	f, err := media.Open("../../testdata/silent.mp4")
+	f, err := media.Open("../../cmd/drama-preview/clips/1.mp4")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1466,7 +1466,9 @@ func TestPacedSeek(t *testing.T) {
 	var speed atomic.Uint64
 	dec := &paced{VideoDecoder: vd, speed: &speed}
 	defer dec.Close()
-	dec.Next()
+	if _, err := dec.Next(); err != nil {
+		t.Fatal(err)
+	}
 	dec.seek(1500 * time.Millisecond)
 	if _, err := dec.Next(); err != io.EOF {
 		t.Fatalf("seeking, Next gave %v", err)
@@ -1479,8 +1481,10 @@ func TestPacedSeek(t *testing.T) {
 	}
 	n := 0
 	for {
-		if _, err := dec.Next(); err != nil {
+		if _, err := dec.Next(); err == io.EOF {
 			break
+		} else if err != nil {
+			t.Fatal(err)
 		}
 		n++
 	}

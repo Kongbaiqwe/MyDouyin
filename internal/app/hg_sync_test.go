@@ -14,7 +14,7 @@ func TestHGProgressUploadKeepsPUGCAsSingleVideo(t *testing.T) {
 		t.Helper()
 		deadline := time.Now().Add(2 * time.Second)
 		for {
-			if ups, _, _ := acct.snapshot(); len(ups) >= n {
+			if ups, _, _ := acct.snapshot(); len(ups) == n && !a.hg.auth.upBusy {
 				return ups
 			}
 			if time.Now().After(deadline) {
@@ -33,6 +33,7 @@ func TestHGProgressUploadKeepsPUGCAsSingleVideo(t *testing.T) {
 	waitForUploads(1)
 	// Typed only by its episode listing.
 	a.hgSyncProgress(hg.Series{ID: "7300000000000000102"}, hg.Episode{ID: "7300000000000000102", Index: 1, ContentType: hg.ContentTypePUGC}, 10*time.Second, time.Minute, true)
+	waitForUploads(2)
 	// A drama stays a series.
 	a.hgSyncProgress(hg.Series{ID: "7300000000000000103"}, hg.Episode{ID: "7400000000000000103", Index: 2}, 10*time.Second, time.Minute, true)
 	ups := waitForUploads(3)

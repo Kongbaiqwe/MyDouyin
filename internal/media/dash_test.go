@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -405,6 +406,9 @@ func TestDASHProxyHLSv7AndMPEGTSFailover(t *testing.T) {
 
 	// 1. Test HLS v7 fMP4 mode (macOS path) + automatic CDN failover from /bad to /ok.
 	t.Run("HLSv7_fMP4", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows DASH uses MPEG-TS by default")
+		}
 		proxy := &streamProxy{routes: map[string]*proxyRoute{}, client: cdn.Client()}
 		masterURL, release, err := proxy.registerOptions(context.Background(), "", StreamOptions{
 			Headers: hdrs,
@@ -770,6 +774,17 @@ func TestDASHFindsRangesInShortFile(t *testing.T) {
 		Video: DASHTrack{URLs: []string{cdn.URL + "/v.m4s"}, Codecs: "avc1.64001f"},
 		Audio: &DASHTrack{URLs: []string{cdn.URL + "/a.m4s"}},
 	})
+	if runtime.GOOS == "windows" {
+		code, playlist := httpGetRange(t, base+"stream.m3u8", "")
+		if code != http.StatusOK || !bytes.Contains(playlist, []byte("\nseg_0.ts\n")) || !bytes.Contains(playlist, []byte("\nseg_1.ts\n")) {
+			t.Fatalf("short-file TS playlist: status %d\n%s", code, playlist)
+		}
+		code, segment := httpGetRange(t, base+"seg_0.ts", "")
+		if code != http.StatusOK || len(segment) == 0 || len(segment)%188 != 0 || segment[0] != 0x47 {
+			t.Fatalf("short-file TS segment: status %d, %d bytes", code, len(segment))
+		}
+		return
+	}
 
 	_, m3u8 := httpGetRange(t, base+"video.m3u8", "")
 	initR, segs := hlsByteRanges(t, string(m3u8))
@@ -816,6 +831,9 @@ func TestDASHDecryptsCENCTracks(t *testing.T) {
 	}
 
 	t.Run("HLSv7_fMP4", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows DASH uses MPEG-TS by default")
+		}
 		base := registerTestDASH(t, cdn, src(false))
 		_, master := httpGetRange(t, base+"stream.m3u8", "")
 		if !strings.Contains(string(master), `CODECS="hvc1.1.6.L120.90,mp4a.40.2"`) {

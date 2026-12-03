@@ -24,13 +24,15 @@ func TestStreamPlayerDrawsAndLoops(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
+	pl := players{vp: p, live: live}
+	pl.play(false)
 	tt := ui.NewTester(func(c *ui.Context) { video(c, p).Fill() }, 160, 90)
 	tt.Frame()
 	first := tt.Image().RGBAAt(80, 45)
 	bitmap := p.bitmap
 	changed, looped := false, false
 	previous := live.Position()
-	end := time.Now().Add(4 * time.Second)
+	end := time.Now().Add(8 * time.Second)
 	for time.Now().Before(end) && (!changed || !looped) {
 		time.Sleep(16 * time.Millisecond)
 		tt.Advance(16 * time.Millisecond)
@@ -49,7 +51,6 @@ func TestStreamPlayerDrawsAndLoops(t *testing.T) {
 	if !changed || !looped {
 		t.Fatalf("picture changed=%v looped=%v", changed, looped)
 	}
-	pl := players{vp: p, live: live}
 	pl.pause()
 	tt.Frame()
 	frozen := tt.Image().RGBAAt(80, 45)

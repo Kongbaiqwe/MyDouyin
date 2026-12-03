@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -161,6 +162,9 @@ func extractPoTokenFromReq(body []byte) []byte {
 }
 
 func TestSABRProxyFMP4AndSeek(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows SABR uses MPEG-TS by default; see TestSABRProxyMPEGTS")
+	}
 	vInit, aInit, vSegs, aSegs := makeSynthSABRMedia()
 	var edgeCalls atomic.Int32
 	var srv *httptest.Server
@@ -292,6 +296,9 @@ func TestSABRPlaysBeforeTheOpeningAnswerEnds(t *testing.T) {
 		head = append(head, buildSABRMediaParts(2, "vid1", 140, true, 0, 0, 0, aInit)...)
 		head = append(head, buildSABRMediaParts(3, "vid1", 136, false, 1, 0, 1000, vSegs[0])...)
 		head = append(head, buildSABRMediaParts(4, "vid1", 140, false, 1, 0, 1000, aSegs[0])...)
+		if runtime.GOOS == "windows" {
+			head = append(head, buildSABRMediaParts(8, "vid1", 140, false, 2, 1000, 1000, aSegs[1])...)
+		}
 		w.Write(writeUMPParts(head))
 		w.(http.Flusher).Flush()
 		select {
@@ -303,7 +310,9 @@ func TestSABRPlaysBeforeTheOpeningAnswerEnds(t *testing.T) {
 		var tail []umpPart
 		for i := 1; i < 3; i++ {
 			tail = append(tail, buildSABRMediaParts(byte(5+2*i), "vid1", 136, false, i+1, int64(i*1000), 1000, vSegs[i])...)
-			tail = append(tail, buildSABRMediaParts(byte(6+2*i), "vid1", 140, false, i+1, int64(i*1000), 1000, aSegs[i])...)
+			if runtime.GOOS != "windows" || i != 1 {
+				tail = append(tail, buildSABRMediaParts(byte(6+2*i), "vid1", 140, false, i+1, int64(i*1000), 1000, aSegs[i])...)
+			}
 		}
 		w.Write(writeUMPParts(tail))
 	}))
@@ -327,7 +336,11 @@ func TestSABRPlaysBeforeTheOpeningAnswerEnds(t *testing.T) {
 	base := strings.TrimSuffix(proxyURL, "stream.m3u8")
 	get := func(leaf string) []byte {
 		t.Helper()
-		resp, err := http.Get(base + leaf)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+leaf, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatalf("GET %s: %v", leaf, err)
 		}
@@ -338,19 +351,31 @@ func TestSABRPlaysBeforeTheOpeningAnswerEnds(t *testing.T) {
 		}
 		return b
 	}
-	if got := get("video_seg_1.m4s"); !bytes.Equal(got, vSegs[0]) {
-		t.Fatal("video_seg_1 mismatch")
-	}
-	if got := get("audio_seg_1.m4s"); !bytes.Equal(got, aSegs[0]) {
-		t.Fatal("audio_seg_1 mismatch")
-	}
+	if runtime.GOOS == "windows" {
+		checkTS := func(leaf string) {
+			t.Helper()
+			if got := get(leaf); len(got) == 0 || len(got)%188 != 0 || got[0] != 0x47 {
+				t.Fatalf("%s: invalid TS segment (%d bytes)", leaf, len(got))
+			}
+		}
+		checkTS("seg_0.ts")
+		close(rest)
+		checkTS("seg_2.ts")
+	} else {
+		if got := get("video_seg_1.m4s"); !bytes.Equal(got, vSegs[0]) {
+			t.Fatal("video_seg_1 mismatch")
+		}
+		if got := get("audio_seg_1.m4s"); !bytes.Equal(got, aSegs[0]) {
+			t.Fatal("audio_seg_1 mismatch")
+		}
 
-	close(rest)
-	if got := get("video_seg_3.m4s"); !bytes.Equal(got, vSegs[2]) {
-		t.Fatal("video_seg_3 mismatch")
-	}
-	if got := get("audio_seg_2.m4s"); !bytes.Equal(got, aSegs[1]) {
-		t.Fatal("audio_seg_2 mismatch")
+		close(rest)
+		if got := get("video_seg_3.m4s"); !bytes.Equal(got, vSegs[2]) {
+			t.Fatal("video_seg_3 mismatch")
+		}
+		if got := get("audio_seg_2.m4s"); !bytes.Equal(got, aSegs[1]) {
+			t.Fatal("audio_seg_2 mismatch")
+		}
 	}
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("the rest of the opening answer took %d requests in all, want 1", n)

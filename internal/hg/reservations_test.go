@@ -3,6 +3,7 @@ package hg
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -25,11 +26,11 @@ func TestReservationStore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("file %v, err %v; want 0600", fi.Mode(), err)
+	if fi, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
+		t.Fatalf("file %v, err %v; want 0600", fi, err)
 	}
-	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
-		t.Fatalf("dir %v, err %v; want 0700", fi.Mode(), err)
+	if fi, err := os.Stat(dir); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700) {
+		t.Fatalf("dir %v, err %v; want 0700", fi, err)
 	}
 
 	// Found out: told once, however often the check finds it after.
