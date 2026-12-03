@@ -62,7 +62,7 @@ func TestWriteThroughWeb(t *testing.T) {
 		t.Fatalf("cookies after: %q", got)
 	}
 	w.replies, w.scripts = []string{reply(`{"status_code":8,"status_msg":"用户未登录"}`)}, nil
-	if err := c.SetSaved("7", true); !errors.Is(err, ErrNeedLogin) || len(w.scripts) != 1 {
+	if err := c.SetSaved("7", 0, true); !errors.Is(err, ErrNeedLogin) || len(w.scripts) != 1 {
 		t.Fatalf("logged out: %v after %d tries", err, len(w.scripts))
 	}
 }
@@ -107,7 +107,7 @@ func TestInteractiveWritePreemptsWatched(t *testing.T) {
 	c.SetWeb(w)
 
 	done := make(chan error, 2)
-	go func() { done <- c.Watched("v1", "u1") }()
+	go func() { done <- c.Watched("v1", "u1", 0) }()
 	<-w.started // history/write holds the gate; aweme/stats will wait behind interactive writes
 
 	// Queue an interactive like while history/write is still in flight.

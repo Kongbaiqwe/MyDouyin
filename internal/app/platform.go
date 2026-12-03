@@ -466,7 +466,7 @@ func (a *app) swapVideoState(toTikTok bool) {
 		a.dySnap = snap
 		tt := a.tt
 		a.setLiked = tt.SetLiked
-		a.setSaved = tt.SetSaved
+		a.setSaved = func(id string, _ int, on bool) error { return tt.SetSaved(id, on) }
 		a.setFollowed = tt.SetFollowed
 		a.likeComment = tt.SetCommentLiked
 		a.publishComment = tt.PublishComment

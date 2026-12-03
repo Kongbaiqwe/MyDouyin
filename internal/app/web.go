@@ -191,11 +191,17 @@ const signPageTimeout = 6 * time.Second
 // exists yet it loads signPage first, falling back to full douyinHome if the
 // lightweight host cannot initialize ticket-guard signing.
 func (w *web) page(ctx context.Context) (*mygo.Page, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var p *mygo.Page
 	var err error
 	var startedSign bool
 	var wantFull bool
 	w.a.call(func() {
+		if err = ctx.Err(); err != nil {
+			return
+		}
 		if w.v == nil {
 			if err = w.open(""); err == nil {
 				w.signOnly = true
@@ -225,17 +231,25 @@ func (w *web) page(ctx context.Context) (*mygo.Page, error) {
 			case "ready":
 				return p, nil
 			case "fallback":
-				if startedSign {
+				if startedSign && ctx.Err() == nil {
 					startedSign = false
 					wantFull = true
-					w.a.call(func() { _ = w.open(douyinHome) })
+					w.a.call(func() {
+						if ctx.Err() == nil {
+							_ = w.open(douyinHome)
+						}
+					})
 				}
 			}
 		}
-		if startedSign && time.Now().After(fallbackAt) {
+		if startedSign && time.Now().After(fallbackAt) && ctx.Err() == nil {
 			startedSign = false
 			wantFull = true
-			w.a.call(func() { _ = w.open(douyinHome) })
+			w.a.call(func() {
+				if ctx.Err() == nil {
+					_ = w.open(douyinHome)
+				}
+			})
 		}
 		poll := 150 * time.Millisecond
 		if time.Since(startAt) < time.Second {
@@ -550,9 +564,8 @@ const vis = e => {
   return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility === "visible";
 };`
 
-// captchaStateJS counts a captcha the page holds even without a box: a page
-// not laid out (verify's held read) may give it none, and taking that for no
-// captcha would throw the held one away. The second verification has no
+// captchaStateJS counts a captcha the page holds even without a box, as
+// one whose frame has not loaded yet. The second verification has no
 // hidden state of its own, so only a shown one counts.
 const captchaStateJS = visibleJS + `
 const el = document.querySelector("` + captchaSelector + `");
@@ -927,50 +940,42 @@ func (a *app) loginPanel(c *ui.Context) {
 		})
 	})
 	if wasOpen && !a.loginOpen {
-		if a.login.stop != nil {
+		verifying := a.login.stop != nil
+		if verifying {
 			a.login.stop()
 		}
 		a.loginGen++
 		a.web.layout = false
 		a.login = login{}
-		a.web.touch()
+		if verifying { // a verification let go unpassed: its challenge goes with the page
+			a.web.destroy()
+		} else {
+			a.web.touch()
+		}
 	}
 }
 
-// verifyFor tells what Douyin held back for its verification: a read the
-// page may hold behind its captcha already (pageGet), or a write.
-type verifyFor uint8
-
-const (
-	verifyRead verifyFor = iota
-	// verifyWrite never shows the captcha a write left on the page: once
-	// passed, Douyin's scripts would send the held write themselves, and the
-	// user, told to send again, would post it twice.
-	verifyWrite
-)
-
 // verify shows Douyin's verification (dy.ErrVerify) over the window for the
 // user to pass, then the page asks path, a read Douyin held back, itself,
-// and retry runs once it has its answer. A read's captcha the page holds
-// already is the one shown: loading douyinHome instead would throw it away
-// and have Douyin give another, each counting toward the attempts it allows
-// (likely what its captcha's [5014][502] said, 2026-11-26). Otherwise the page
-// loads douyinHome and asks path there, and Douyin's scripts bring up the
-// captcha.
-func (a *app) verify(path string, retry func(), kind verifyFor) {
+// and retry runs once it has its answer. The page always loads douyinHome
+// in the panel and asks path there, and Douyin's scripts bring up the
+// captcha. A captcha the page holds already is never the one shown: it came
+// up while the page was hidden, as signPage at 0x0, and Douyin's captcha
+// keeps the size it was born with (page, document and browser all 0), which
+// it fails as [5014][502] however it is solved (#34). Nor would one a write
+// left be: once passed, Douyin's scripts would send the held write
+// themselves, and the user, told to send again, would post it twice.
+func (a *app) verify(path string, retry func()) {
 	if a.loginOpen {
 		if a.login.verify && a.login.stop != nil { // one verification open already: runs this too once passed
 			a.login.retry = append(a.login.retry, retry)
 		}
 		return
 	}
-	held := kind == verifyRead && a.web.v != nil // may hold the read's captcha
 	wasFull := a.web.v != nil && !a.web.signOnly
-	if !held {
-		if err := a.web.open(douyinHome); err != nil {
-			a.toast = "验证页打不开：" + err.Error()
-			return
-		}
+	if err := a.web.open(douyinHome); err != nil {
+		a.toast = "验证页打不开：" + err.Error()
+		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	a.loginOpen, a.web.layout = true, true
@@ -979,29 +984,7 @@ func (a *app) verify(path string, retry func(), kind verifyFor) {
 	gen := a.loginGen
 	go func() {
 		defer cancel()
-		loaded := !held // the page went to douyinHome, rather than keep a captcha
-		if held {
-			st := a.web.captchaState(ctx)
-			loaded = st != captchaShown && st != captchaHidden
-		}
-		if held && loaded { // no captcha held after all: Douyin's page asks instead
-			var err error
-			a.call(func() {
-				wasFull = a.web.v != nil && !a.web.signOnly
-				err = a.web.open(douyinHome)
-			})
-			if err != nil {
-				a.post(func() {
-					if a.loginGen == gen {
-						a.loginOpen, a.web.layout, a.login = false, false, login{}
-						a.loginGen++
-						a.toast = "验证页打不开：" + err.Error()
-					}
-				})
-				return
-			}
-		}
-		if loaded && wasFull {
+		if wasFull {
 			// Reloading douyinHome over a previous full page: wait past the old
 			// document's readyState === "complete" before polling for the new one.
 			select {
@@ -1024,12 +1007,13 @@ func (a *app) verify(path string, retry func(), kind verifyFor) {
 			retries := a.login.retry
 			a.loginOpen, a.web.layout, a.login = false, false, login{}
 			a.loginGen++
-			a.web.touch()
 			if passed {
+				a.web.touch()
 				for _, retry := range retries {
 					retry()
 				}
 			} else {
+				a.web.destroy() // not its failed challenge for the next try
 				a.toast = "验证没有完成"
 			}
 		})
@@ -1038,8 +1022,10 @@ func (a *app) verify(path string, retry func(), kind verifyFor) {
 
 // passVerification waits while the page's captcha is up, then has the page
 // ask path, which brings up a captcha again if Douyin wants one, and tells
-// whether Douyin gave the read. A captcha hidden past captchaLoadTimeout,
-// whose frame did not load, is told over the page (login.hint).
+// whether Douyin gave the read. The page asks only once the panel has laid
+// it out: Douyin's captcha takes the page's size when it comes up and keeps
+// it (#34). A captcha hidden past captchaLoadTimeout, whose frame did not
+// load, is told over the page (login.hint).
 func (a *app) passVerification(ctx context.Context, gen int, path string) bool {
 	q, _ := json.Marshal(path)
 	answer := make(chan bool, 1)
@@ -1051,7 +1037,8 @@ func (a *app) passVerification(ctx context.Context, gen int, path string) bool {
 		if !asked && st == captchaNone {
 			asked = true
 			go func() {
-				b, err := a.web.Eval(ctx, "const r = await fetch("+string(q)+`, { credentials: "include" });
+				b, err := a.web.Eval(ctx, `while (!(innerWidth > 0 && innerHeight > 0)) await new Promise(r => setTimeout(r, 100));
+const r = await fetch(`+string(q)+`, { credentials: "include" });
 return r.status === 200 && (await r.text()).length > 0;`)
 				answer <- err == nil && string(b) == "true"
 			}()
@@ -1111,8 +1098,8 @@ func (a *app) liveWriteCheck(id string) {
 	}{
 		{"like", func() error { return c.SetLiked(id, true) }, true, false},
 		{"unlike", func() error { return c.SetLiked(id, false) }, false, false},
-		{"save", func() error { return c.SetSaved(id, true) }, false, true},
-		{"unsave", func() error { return c.SetSaved(id, false) }, false, false},
+		{"save", func() error { return c.SetSaved(id, 0, true) }, false, true},
+		{"unsave", func() error { return c.SetSaved(id, 0, false) }, false, false},
 	} {
 		start := time.Now()
 		if err := s.do(); err != nil {

@@ -3,6 +3,7 @@
 package dy
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -13,7 +14,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,7 +43,8 @@ type Client struct {
 	imSeq        atomic.Int32 // the IM requests' sequence
 	refresh      atomic.Int32 // the feed's page, which two lists of it share
 	// replyPageUntil holds a UnixNano deadline while Replies routes through
-	// pageGet after Douyin held direct Go requests back for verification.
+	// pageGet, and reads Douyin holds back for verification go to the page:
+	// after the page passed it, or answered replies the client could not.
 	replyPageUntil atomic.Int64
 	replyCooldown  time.Duration
 	nowFunc        func() time.Time
@@ -62,16 +66,25 @@ func (c *Client) cooldown() time.Duration {
 	return replyPageCooldown
 }
 
-// KeepReplyPage routes Replies through pageGet for the cooldown window, e.g.
-// after Douyin held back direct Go requests or after completing page verification.
+// KeepReplyPage routes Replies through pageGet for the cooldown window, and
+// reads held back for verification to the page, e.g. after completing page
+// verification: Douyin keeps holding back the client's then, not the page's.
 func (c *Client) KeepReplyPage() {
 	c.replyPageUntil.Store(c.now().Add(c.cooldown()).UnixNano())
 }
 
+// onPage tells whether reads go through the page (KeepReplyPage). Out of
+// it, a read held back for verification is ErrVerify without asking the
+// page: its hidden view, 0x0, would bring up the captcha at that size,
+// which Douyin's captcha keeps and fails as [5014][502] (#34). The app's
+// verification asks it from a page laid out instead.
+func (c *Client) onPage() bool { return c.now().UnixNano() < c.replyPageUntil.Load() }
+
 // ResetReplyPage lets the next Replies call try the direct Go client again.
 func (c *Client) ResetReplyPage() { c.replyPageUntil.Store(0) }
 
-// Video is one entry of the recommend feed that has a playable video.
+// Video is one entry of a feed: a playable video, a live room (Live), or a
+// 图文 post (Album), which has pictures and maybe music in place of PlayURL.
 type Video struct {
 	ID, Desc, Author string
 	AuthorID         string // sec_uid, which Posts takes
@@ -93,6 +106,9 @@ type Video struct {
 
 	Liked, Saved bool // whether the user logged in has liked it and saved it (收藏)
 
+	AwemeType int         // Douyin's aweme_type: 0 a video, 68 (legacy 2) a 图文 post; the writes about it pass it on
+	Album     *PhotoAlbum // a 图文 post's pictures and music; nil for a video or a live room
+
 	Qualities      []Quality       // the definitions to choose from, finest first; PlayURL is Douyin's 智能 pick
 	PlayAlternates []string        `json:"PlayAlternates,omitempty"`
 	Subtitles      []SubtitleTrack // optional WebVTT caption tracks (e.g. TikTok subtitleInfos)
@@ -101,6 +117,65 @@ type Video struct {
 
 	Loudness media.LoudnessMeta // the integrated loudness and peak the service measured, if it gave them
 }
+
+// IsAlbum reports whether v is a 图文 post, its pictures in place of a video.
+func (v Video) IsAlbum() bool { return v.Album != nil && len(v.Album.Photos) > 0 }
+
+// HasLivePhoto reports whether v is a 图文 post with a 实况 picture.
+func (v Video) HasLivePhoto() bool {
+	return v.IsAlbum() && slices.ContainsFunc(v.Album.Photos, Photo.IsLive)
+}
+
+// PageURL is v's page on www.douyin.com: /note/ for a 图文 post, /video/ else.
+func (v Video) PageURL() string {
+	if v.IsAlbum() {
+		return "https://www.douyin.com/note/" + v.ID
+	}
+	return "https://www.douyin.com/video/" + v.ID
+}
+
+// PhotoAlbum is a 图文 post: its pictures, shown one after another, and the
+// music under them, if it has any.
+type PhotoAlbum struct {
+	Photos     []Photo
+	MusicURL   string        // "" for a silent post
+	MusicTitle string        // as Douyin names the music
+	MusicStart time.Duration // the part of the music the post plays, from image_album_music_info;
+	MusicEnd   time.Duration // MusicEnd 0 for all of it
+	// MusicVolume is image_album_music_info.volume, 1 to 100; 0 where
+	// Douyin gave none (a video's -1). Every 图文 post read on 2026-12-03
+	// had 100.
+	MusicVolume int
+}
+
+// MusicGain is the share of the player's volume the music plays at: all of
+// it unless Douyin turned the music down.
+func (al PhotoAlbum) MusicGain() float64 {
+	if al.MusicVolume > 0 && al.MusicVolume < 100 {
+		return float64(al.MusicVolume) / 100
+	}
+	return 1
+}
+
+// Photo is one picture of a 图文 post, its addresses on Douyin's CDN.
+type Photo struct {
+	URL         string // WebP, the first of url_list
+	FallbackURL string // the JPEG of url_list, for a WebP that does not decode
+	DownloadURL string // watermark-free download: watermark_free_download_url_list, else the JPEG of url_list
+	W, H        int
+	// LiveVideoURL is a 实况 (live photo) picture's short clip, if it has
+	// one: an H.264 MP4 of 1.4–3 s whose sound track is silent (26 clips
+	// measured on 2026-12-03), the post's music its sound.
+	LiveVideoURL string
+	LiveDuration time.Duration
+}
+
+// IsLive reports whether p is a 实况 picture, a clip to play over it.
+func (p Photo) IsLive() bool { return p.LiveVideoURL != "" }
+
+// silentMusic is the placeholder Douyin puts in video.play_addr of a 图文
+// post without music (2026-12-02): it is no music.
+const silentMusic = "images_no_sound_volume_audio_file"
 
 // SearchPrompt is a word Douyin suggests searching, with the label it shows before it.
 type SearchPrompt struct {
@@ -166,8 +241,11 @@ type LiveStream struct {
 	SDKKey    string // e.g. "origin", "uhd", "hd", "sd", "ld", "md"
 	URL       string // primary https HLS URL
 	BackupURL string // backup https HLS URL, if advertised
-	H264      bool
-	Level     int
+	// FLV and BackupFLV are the same variant as HTTP-FLV, which comes a few
+	// seconds nearer the live edge than the HLS (#41).
+	FLV, BackupFLV string
+	H264           bool
+	Level          int
 }
 
 // Live is a room broadcasting now: its stream as HLS, which AVFoundation
@@ -186,6 +264,7 @@ type Live struct {
 type rawStreamURL struct {
 	HLS            string            `json:"hls_pull_url"`
 	HLSMap         map[string]string `json:"hls_pull_url_map"`
+	FLVMap         map[string]string `json:"flv_pull_url"`
 	ResolutionName map[string]string `json:"resolution_name"`
 	SDK            struct {
 		Pull struct {
@@ -210,6 +289,17 @@ func httpsURL(u string) string {
 		return "https://" + u[len("http://"):]
 	}
 	return u
+}
+
+// liveStreamName is a live URL's file name less its extension: the stream
+// and its variant, which its HLS and FLV share.
+func liveStreamName(u string) string {
+	p, err := url.Parse(u)
+	if err != nil {
+		return ""
+	}
+	base := path.Base(p.Path)
+	return strings.TrimSuffix(base, path.Ext(base))
 }
 
 func liveKeyRank(key string) int {
@@ -278,6 +368,7 @@ func sdkParamsH264(paramsJSON string) bool {
 func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Quality, defaultQuality, hls, h264 string) {
 	type rawVariant struct {
 		HLS    string `json:"hls"`
+		FLV    string `json:"flv"`
 		Params string `json:"sdk_params"`
 	}
 	var sdk struct {
@@ -288,6 +379,17 @@ func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Qu
 	}
 	if stream.SDK.Pull.Data != "" {
 		_ = json.Unmarshal([]byte(stream.SDK.Pull.Data), &sdk)
+	}
+	// flvOf is the FLV of the variant whose HLS is hls, as flv_pull_url lists
+	// it: the same stream name, .flv for .m3u8.
+	flvOf := func(hls string) string {
+		name := liveStreamName(hls)
+		for _, u := range stream.FLVMap {
+			if name != "" && liveStreamName(u) == name {
+				return httpsURL(u)
+			}
+		}
+		return ""
 	}
 	makeStream := func(name, key string, level int, main, backup rawVariant) (LiveStream, bool) {
 		primary, secondary := httpsURL(main.HLS), httpsURL(backup.HLS)
@@ -303,11 +405,17 @@ func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Qu
 		} else if secondary == primary {
 			secondary = ""
 		}
+		flv, backupFLV := cmp.Or(httpsURL(main.FLV), flvOf(primary)), cmp.Or(httpsURL(backup.FLV), flvOf(secondary))
+		if flv == "" || flv == backupFLV {
+			flv, backupFLV = backupFLV, ""
+		}
 		return LiveStream{
 			Name:      name,
 			SDKKey:    key,
 			URL:       primary,
 			BackupURL: secondary,
+			FLV:       flv,
+			BackupFLV: backupFLV,
 			H264:      isH264,
 			Level:     level,
 		}, true
@@ -361,6 +469,7 @@ func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Qu
 				Name:   name,
 				SDKKey: key,
 				URL:    httpsURL(u),
+				FLV:    flvOf(httpsURL(u)),
 				Level:  liveKeyRank(key),
 			})
 		}
@@ -800,6 +909,29 @@ type aweme struct {
 	Room *struct {
 		Raw string `json:"rawdata"`
 	} `json:"cell_room"` // a live room, in place of a video
+	Type   int `json:"aweme_type"`
+	Images []struct {
+		addr                    // url_list: WebP, WebP, JPEG (2026-12-02, 470 of 470)
+		CleanDownload []string  `json:"watermark_free_download_url_list"`
+		Video         *struct { // a 实况 picture's clip
+			PlayAddr addr `json:"play_addr"`
+			Duration int  `json:"duration"`
+			Gears    []struct {
+				H265    int  `json:"is_h265"`
+				ByteVC1 int  `json:"is_bytevc1"`
+				Addr    addr `json:"play_addr"`
+			} `json:"bit_rate"`
+		} `json:"video"`
+	} `json:"images"` // a 图文 post's pictures
+	Music *struct {
+		Title   string
+		PlayURL addr `json:"play_url"`
+	} `json:"music"`
+	AlbumMusic *struct {
+		Begin  int `json:"begin_time"` // ms
+		End    int `json:"end_time"`
+		Volume int `json:"volume"` // 100 on 图文 posts, -1 on videos
+	} `json:"image_album_music_info"`
 	Desc    string
 	Created int64 `json:"create_time"`
 	Digged  int   `json:"user_digged"`
@@ -882,7 +1014,8 @@ func (a addr) first() string {
 	return a.URLs[0]
 }
 
-// videos keeps the entries with a play address: ads and photo posts have none.
+// videos keeps the entries that play: videos with a play address, 图文
+// posts and live rooms; ads have none.
 func videos(list []aweme) []Video {
 	var page [20]Video
 	if len(list) < 4 || len(list) > len(page) {
@@ -900,31 +1033,96 @@ func appendVideos(out []Video, list []aweme) []Video {
 			}
 			continue
 		}
-		play, pa, qs := playURL(a.Video.PlayAddr, a.Video.Gears)
-		if play == "" {
-			continue
-		}
-		var alternates []string
-		for _, address := range []addr{pa, a.Video.PlayAddr} {
-			for _, candidate := range address.URLs {
-				if candidate != play && strings.Contains(candidate, "aweme/v1/play") {
-					alternates = append(alternates, candidate)
-				}
-			}
-		}
 		var mix Mix
 		if a.Mix != nil {
 			mix = Mix{a.Mix.ID, a.Mix.Name, a.Mix.Statis.Episode, a.Mix.Statis.Updated}
 		}
-		out = append(out, Video{Mix: mix, ID: a.ID, Desc: a.Desc, Author: a.Author.Nickname, AuthorID: a.Author.SecUID, AuthorUID: a.Author.UID, AuthorFollow: a.Author.FollowStatus, PlayURL: play,
-			W: pa.W, H: pa.H, Size: pa.Size, Duration: time.Duration(a.Video.Duration) * time.Millisecond,
+		v := Video{Mix: mix, ID: a.ID, AwemeType: a.Type, Desc: a.Desc, Author: a.Author.Nickname, AuthorID: a.Author.SecUID, AuthorUID: a.Author.UID, AuthorFollow: a.Author.FollowStatus,
 			Likes: a.Stats.Likes, Comments: a.Stats.Comments, Collects: a.Stats.Collects, Shares: a.Stats.Shares,
 			Cover: a.Video.Cover.first(), Poster: firstNonEmpty(a.Video.Origin.first(), a.Video.Cover.first()), WideCover: a.Video.Wide.first(),
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
-			Liked: a.Digged == 1, Saved: a.Saved == 1, Pinned: a.Top == 1, Qualities: qs, CommentSearch: a.commentSearchPrompt(),
-			Loudness: parseVideoMetaLoudness(a.Video.Meta), PlayAlternates: alternates})
+			Liked: a.Digged == 1, Saved: a.Saved == 1, Pinned: a.Top == 1, CommentSearch: a.commentSearchPrompt()}
+		if album := a.album(); album != nil {
+			first := album.Photos[0]
+			v.Album, v.W, v.H = album, first.W, first.H
+			v.Cover, v.Poster = firstNonEmpty(v.Cover, first.URL), firstNonEmpty(v.Poster, first.URL)
+			out = append(out, v)
+			continue
+		}
+		play, pa, qs := playURL(a.Video.PlayAddr, a.Video.Gears)
+		if play == "" {
+			continue
+		}
+		v.PlayURL, v.W, v.H, v.Size, v.Qualities = play, pa.W, pa.H, pa.Size, qs
+		v.Duration = time.Duration(a.Video.Duration) * time.Millisecond
+		v.Loudness = parseVideoMetaLoudness(a.Video.Meta)
+		for _, address := range []addr{pa, a.Video.PlayAddr} {
+			for _, candidate := range address.URLs {
+				if candidate != play && strings.Contains(candidate, "aweme/v1/play") {
+					v.PlayAlternates = append(v.PlayAlternates, candidate)
+				}
+			}
+		}
+		out = append(out, v)
 	}
 	return out
+}
+
+// album is a's pictures and music if it is a 图文 post (images non-empty),
+// else nil. A post without music (music null) has Douyin's silent
+// placeholder in video.play_addr, which is no music either.
+func (a aweme) album() *PhotoAlbum {
+	var photos []Photo
+	for _, im := range a.Images {
+		if len(im.URLs) == 0 {
+			continue
+		}
+		p := Photo{URL: im.URLs[0], W: im.W, H: im.H, FallbackURL: im.URLs[len(im.URLs)-1]}
+		for _, u := range im.URLs {
+			if strings.Contains(u, ".jpeg") || strings.Contains(u, ".jpg") {
+				p.FallbackURL = u
+				break
+			}
+		}
+		// download_url_list carries Douyin's watermark (~tplv-dy-water-v10);
+		// url_list's JPEG is watermark-free at full resolution.
+		p.DownloadURL = firstNonEmpty(append(slices.Clone(im.CleanDownload), p.FallbackURL, p.URL)...)
+		// A 实况 picture is one with a clip: live_photo_type, 1 on most, is
+		// missing on some (clip_type 3), which tells nothing more.
+		if im.Video != nil {
+			p.LiveVideoURL = im.Video.PlayAddr.first()
+			for _, g := range im.Video.Gears { // H.264 first, as videos play it: HEVC needs hardware Windows may lack
+				if g.H265 == 0 && g.ByteVC1 == 0 && g.Addr.first() != "" {
+					p.LiveVideoURL = g.Addr.first()
+					break
+				}
+			}
+			p.LiveDuration = time.Duration(im.Video.Duration) * time.Millisecond
+		}
+		photos = append(photos, p)
+	}
+	if len(photos) == 0 {
+		return nil
+	}
+	al := &PhotoAlbum{Photos: photos}
+	if a.Music != nil {
+		al.MusicTitle = a.Music.Title
+		for _, u := range slices.Concat(a.Music.PlayURL.URLs, a.Video.PlayAddr.URLs) {
+			if u != "" && !strings.Contains(u, silentMusic) {
+				al.MusicURL = u
+				break
+			}
+		}
+	}
+	if m := a.AlbumMusic; m != nil && al.MusicURL != "" {
+		if m.End > m.Begin && m.Begin >= 0 {
+			al.MusicStart, al.MusicEnd = time.Duration(m.Begin)*time.Millisecond, time.Duration(m.End)*time.Millisecond
+		}
+		if m.Volume > 0 && m.Volume <= 100 {
+			al.MusicVolume = m.Volume
+		}
+	}
+	return al
 }
 
 // metaFloat is a number Douyin sends bare or in a string ("-11.7"); ok tells
@@ -998,10 +1196,11 @@ func (c *Client) getJSON(path, extra string, v interface{ code() int }) error {
 }
 
 // getJSONOrPage is getJSON that asks the app's page (pageGet) when the client
-// is held back for Douyin's verification or answered empty.
+// is answered empty, or held back for Douyin's verification while reads go
+// through the page (onPage).
 func (c *Client) getJSONOrPage(path, q string, v interface{ code() int }) error {
 	b, err := c.call("GET", path, q, "")
-	if (errors.Is(err, ErrVerify) || (err == nil && len(b) == 0)) && c.web != nil {
+	if (errors.Is(err, ErrVerify) && c.onPage() || (err == nil && len(b) == 0)) && c.web != nil {
 		b, err = c.pageGet(path, q)
 	}
 	if err != nil {
@@ -1520,8 +1719,9 @@ func (c *Client) Comments(videoID string) Pager[Comment] {
 // Replies pages through the replies to a comment of a video. Their endpoint
 // wants the ticket guard's headers (guard.go): without the material, or
 // with it gone stale (an empty answer), the app's page gives it again and
-// the endpoint is asked once more; if direct requests are still held back or
-// return empty, it falls back to pageGet in the WebView.
+// the endpoint is asked once more; if it still answers empty, it falls back
+// to pageGet in the WebView. Held back for verification, it is ErrVerify
+// (onPage).
 func (c *Client) Replies(videoID, commentID string) Pager[Comment] {
 	const path = "/aweme/v1/web/comment/list/reply/"
 	cursor := 0
@@ -1529,7 +1729,7 @@ func (c *Client) Replies(videoID, commentID string) Pager[Comment] {
 		q := fmt.Sprintf("item_id=%s&comment_id=%s&cut_version=1&cursor=%d&count=20&item_type=0", videoID, commentID, cursor)
 		var b []byte
 		for try := 0; try < 2 && len(b) == 0; try++ {
-			if c.now().UnixNano() < c.replyPageUntil.Load() {
+			if c.onPage() {
 				var err error
 				if b, err = c.pageGet(path, q); err != nil {
 					return nil, false, err
@@ -1538,13 +1738,7 @@ func (c *Client) Replies(videoID, commentID string) Pager[Comment] {
 			}
 			h, err := guardHeaders(path, c.now())
 			if err == nil {
-				b, err = c.call("GET", path, q, "", h)
-				if errors.Is(err, ErrVerify) {
-					c.KeepReplyPage()
-					try-- // the same try, from the page
-					continue
-				}
-				if err != nil {
+				if b, err = c.call("GET", path, q, "", h); err != nil {
 					return nil, false, err
 				}
 			} else if !errors.Is(err, errNoGuard) {
@@ -2148,7 +2342,11 @@ func (c *Client) Download(u, dst string) error {
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Referer", "https://www.douyin.com/")
-	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
+	var tr http.RoundTripper
+	if c.http != nil {
+		tr = c.http.Transport
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Minute, Transport: tr}).Do(req)
 	if err != nil {
 		return err
 	}

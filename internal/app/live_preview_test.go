@@ -26,6 +26,7 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 	preview.v = testLiveVideo("11", "测试主播")
 	preview.v.Live.WebRID = "111"
 	preview.v.Live.HLS = "https://streams.test/card.m3u8"
+	preview.v.Live.Streams = []dy.LiveStream{{FLV: "https://streams.test/card.flv", URL: preview.v.Live.HLS}}
 	preview.v.Cover = "https://images.test/live-cover.png"
 	preview.v.Poster = "https://images.test/live-cover.png"
 	preview.loading = false
@@ -43,7 +44,8 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 			case <-ctx.Done():
 				return dy.Video{}, ctx.Err()
 			}
-			return dy.Video{Live: &dy.Live{RoomID: "11", WebRID: rid, Viewers: "256", HLS: "https://streams.test/room.m3u8"}}, nil
+			return dy.Video{Live: &dy.Live{RoomID: "11", WebRID: rid, Viewers: "256", HLS: "https://streams.test/room.m3u8",
+				Streams: []dy.LiveStream{{FLV: "https://streams.test/room.flv", URL: "https://streams.test/room.m3u8"}}}}, nil
 		},
 		openLive: func(_ context.Context, url string, _ bool) (players, error) {
 			streams.Add(1)
@@ -72,7 +74,7 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 	a.lastNav = time.Time{}
 	tt.Key(0, ui.KeyDown)
 	waitPosted(t, a, func() bool { return preview.vp != nil && !preview.loading })
-	if url := <-opened; url != preview.v.Live.HLS || !preview.vp.Playing() || preview.v.Live.Viewers != "128" {
+	if url := <-opened; url != "https://streams.test/card.flv" || !preview.vp.Playing() || preview.v.Live.Viewers != "128" {
 		t.Fatalf("preview did not play the card URL while refresh was pending: %s", url)
 	}
 	player := preview.vp
@@ -189,6 +191,11 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 	}
 	if s.vp != nil || !cancelled || a.liveChat != nil {
 		t.Fatal("leaving the room did not release playback and cancel interactions")
+	}
+	for _, step := range []string{"scroll back to preview", "enter the room", "return to feed"} {
+		if url := <-opened; url != "https://streams.test/room.flv" {
+			t.Fatalf("%s opened %s, want refreshed FLV", step, url)
+		}
 	}
 }
 

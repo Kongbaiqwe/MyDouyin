@@ -35,4 +35,4 @@ tool github.com/egoist/mygo/cmd/mygo
 // branch. Remove once openhongguo releases them.
 replace github.com/beilunyang/openhongguo => github.com/margbug01/openhongguo v0.4.2-0.20261202073047-cb2a78aaa519
 
-replace github.com/egoist/mygo => github.com/margbug01/mygo v0.11.2-0.20261202094842-2a9134662e53
+replace github.com/egoist/mygo => github.com/margbug01/mygo v0.11.2-0.20261202180651-3fb9ee1416fc

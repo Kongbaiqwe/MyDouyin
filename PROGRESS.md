@@ -1,5 +1,32 @@
 # PROGRESS
 
+## 抖音直播改走 FLV 短分段的已知局限（2026-12-03，#41）
+
+- **Windows 上低帧率的房间仍然起播慢、落后多**：256×256、15 fps 的 HEVC 房间，MF 起播 5.9～8.0 秒，落后桥的最新一帧 7.8～8.1 秒（30 fps 的房间是 1.8～3.5 秒和 3.4～4.6 秒）。MF 起播前攒的缓冲像是按帧数或字节算，不是按秒（推断）；同一房间在 macOS 上起播 0.9～1.8 秒、落后 2.1 秒。
+- **Windows 上 HEVC 房间的抖音 HLS 不出画**：MF 播不了 HEVC 的 MPEG-TS，30 秒里一帧都没有；FLV 这条路（fMP4 的 hvc1）能播。所以 HEVC 房间的 FLV 失败、兜底到 HLS 时，Windows 上仍然没画面，和改之前一样。
+- **音频是 MP3 的直播 FLV 还走老路**：每段 2 秒整 GOP 的 MPEG-TS，延迟没改善；第一个关键帧后 1 秒视频里没出现音频的流按无声处理，之后来的音频丢掉。
+- **只发了 GOP 缓存就断、之后连不上的流**：重连拿到的都是已发过的帧，被去重丢掉，要等 5 次重连失败（约 15 秒）、播放列表加上 ENDLIST 才把那一点点播完。真实断流才会这样。
+- **窗口 12 段是余量，不是量出来的必需**：窗口 8 和 12 在 6 个房间各 30 秒里卡顿和起播都一样；选 12 是因为 MF 的播放位置落后最新一段 3.4～4.6 秒，8 段（3.2 秒）已经不包含它正在播的那段。
+- **没和网页版直接比**：网页版同样拉 FLV，本方案在 FLV 的 CDN 边缘之后，macOS 再晚 1.7～2.1 秒、Windows 3.4～4.6 秒（推断网页版 flv.js 的缓冲在 1 秒上下，没量）。落后时间用播放位置算：macOS 的 AVPlayer 从首个播放列表的第一段起算（实测位置从 0 开始），Windows 按同样理解，和原型用烧录帧号量出的 3.66～4.63 秒一致。和同一房间的抖音 HLS 比是逐帧对画面量的：macOS 上 HLS 晚 2.0～13.8 秒，Windows 上 H.264 房间晚 0.5～19.5 秒（有的房间 HLS 分段短，差得少）。
+- **Windows 的最终数字来自和最终代码相同的那版**：最后一轮复测时 MSI 掉线了（ssh、ping 都不通），用的是 Windows 代码已定稿后的那轮（之后只改了 macOS 的常量和注释）；那轮的落后时间在起播于 0 时刻的房间少算了 0.40～0.46 秒，上面已按此修正。Windows 是在 SSH 会话里跑的，没在桌面会话里跑。
+
+## 抖音直播比网页版晚几秒：Plan A 与 Plan B 原型的测量结论（2026-12-03，#41）
+
+- **只调起播位置和缓冲参数（Plan A）在 macOS 上没有效果，所以没改播放代码**：AVPlayer（macOS 27.2.1）从离播放列表末尾至少 3 个 TARGETDURATION 的分段开播，之后一直保持这个距离，`recommendedTimeOffsetFromLive` 读出来正好是 6.00 / 12.00 秒。抖音的 HLS 窗口只有 3 个整 GOP 分段，所以总从最旧那段开播。按 App 的打开方式（`OpenNativeWithOptions` 经代理）在本地模拟直播间里量：2 秒 GOP 落后 6.44 / 7.02 / 7.83 秒，4 秒 GOP 落后 12.43 / 14.05 / 15.66 秒（分段发布后 0.1 / 0.5 / 0.9 段时打开），都等于 3×TARGETDURATION 加上最新一段已发布的时长，0 卡顿。复测：`DY_TEST_LIVE_EDGE=1 go test ./internal/media -run TestLiveEdgeLag -v`。
+- **逐项实测，都推不动**（HOLD-BACK 和 TARGETDURATION 两种房间都测了，其余只在 2 秒 GOP 上测）：`#EXT-X-START`（-0.5 段、-1.5 段）、`preferredForwardBufferDuration`=2、`automaticallyPreservesTimeOffsetFromLive`、`configuredTimeOffsetFromLive`（在条目就绪前设会被丢掉；就绪后设能读回 1.00，但跳到 +∞ 也不前移）；首个播放列表只给最新 1 段时，AVPlayer 会取最新段，但要等 4.3 秒才开播，落后时间不变。`EXT-X-SERVER-CONTROL:HOLD-BACK` 小于 3 个目标时长时，条目直接失败（CoreMediaErrorDomain -1002）。把 TARGETDURATION 报成一半：2 秒 GOP 少落后 2 秒，但 25 秒里卡了 4 次；4 秒 GOP 完全没变。
+- **`flvLiveWindow` 没从 8 改成 4**：FLV 转出的 HLS 第一次交给播放器时只有 2 段，AVPlayer 同样要退后 3 个目标时长，窗口大小不影响起播延迟（推断，FLV 这条路径没单独量）。改小只会让卡顿后更早掉段，还会缩短不支持 Range 的 FLV 点播能往回拖的范围。
+- **Windows（MSI，Windows 11 22621，`IMFMediaEngine`）同样推不动，`OpenLiveURL` 没用**：MF 总从播放列表里的第一段开播，3 段整 GOP 窗口下 2 秒 GOP 落后 7.33 秒、4 秒 GOP 落后 14.40 秒，0 卡顿。`OpenLiveURL`（`MF_MEDIA_ENGINE_REAL_TIME_MODE`）是 7.31 / 14.34，`#EXT-X-START:TIME-OFFSET=-1.5` 不论用哪种打开方式都是 7.31～7.32 / 14.29～14.38，等于没变。只有裁短首个播放列表有效，正好少一段：留 2 段是 5.29 / 10.30 秒，0 卡顿；留 1 段时 2 秒 GOP 要等 2.55 秒才开播（落后 5.49），4 秒 GOP 卡了一次 1.44 秒（落后 7.69）。所以 mygo 的 `feat/mf-realtime-mode` 不必合并，也不用接进 MyDouyin。
+- **Plan B 原型的结论：HTTP-FLV 桥成 0.4 秒 fMP4 短分段 HLS，两端都能用，不需要 TLS**（一次性原型，只在临时目录，见下）。每 0.4 秒一个 `moof+mdat` 作为一段，`TARGETDURATION:1`，带 `EXT-X-MAP`，首个播放列表从最新关键帧那段开始，之后滑动窗口 8 段，走现在的明文回环 HTTP。以画面里烧录的帧号对比摄入时刻来算落后，分别在 0.1 / 0.5 / 0.9 段的时刻打开：macOS AVPlayer 落后 1.75～2.51 秒，起播 0.05～2.15 秒；Windows MF 落后 3.66～4.63 秒，起播 0.36～3.64 秒（MF 要攒约 3 秒缓冲才开播）。两端都是 0 卡顿，跑 60～70 秒也不漂移；每片随机晚到 0～0.8 秒时也一样（macOS 2.19～2.20，Windows 4.35～4.44）。关键帧离开播点超过 3×TARGETDURATION 时，AVPlayer 从非关键帧那段开始取，等下一个关键帧才出画（起播 2.15 秒，落后 1.75），能正常往下播。
+- **LL-HLS 只在 macOS、并且只有 HTTP/2 加系统信任的证书才生效**：明文 HTTP/1.1 时 AVPlayer 记 `CoreMediaErrorDomain -15410 Low Latency: Server must support http2 ECN and SACK`，退回普通 HLS（落后 7.3 秒）。用钥匙串里已经受信的 CA 给 127.0.0.1 签证书走 h2，落后 1.67～1.89 秒，0 卡顿（2/4 秒 GOP，PART-TARGET 0.4、PART-HOLD-BACK 1.2，阻塞刷新和预载提示都用上了），加 0～0.8 秒抖动时是 1.79～2.43。自签证书直接失败（`NSURLErrorDomain -1202`），`AVAssetResourceLoaderDelegate` 的信任质询根本不会被调用。比短分段只快约 0.3～0.5 秒，却要给每台机器装一个受信 CA，不值得。Windows MF 完全不认 LL-HLS：不发 `_HLS_msn`，也不取 part，只按整段 fMP4 从第一段开播（落后 9.35 秒）。
+- **Windows 上试过、不采用的做法**：持续推送的分块 fMP4（`video/mp4`，无长度）用 `OpenURL` 起播 3.1～4.1 秒，落后 4.85 秒，还卡 1 次 1.6 秒；用 `OpenLiveURL` 起播 12.4 秒（2 秒 GOP）或 24.3 秒（4 秒 GOP）。在短分段上用 1.2 倍速追帧，MF 会把缓冲吃空再重新攒，每次都卡一次 1.6～3.0 秒，落后也只到 3.6～4.2 秒。TARGETDURATION 报成 0 时 MF 只快 0.1～0.2 秒，AVPlayer 直接拒绝（-12642）。自定义 `IMFByteStream` 没试。
+- **还没验证的部分**：直播源是预先编码的 25 fps 无 B 帧 H.264+AAC，按真实时间放出；FLV 到 fMP4 的转封装由 ffmpeg（`-c copy -frag_duration 0.4`）离线完成，没走 `flvReader`，也没拉真实的抖音 FLV（抖音的 `flv_pull_url` 目前也没解析）。弱网下 2 秒缓冲比 6 秒更容易卡，没测。网页版自己落后多少也没量，「追上网页版」是推断。Windows 是在 SSH 会话里跑的，没在桌面会话里跑。原型和复测步骤在 `/var/folders/nd/2kwqw2n51k16x_h68_16_bhr0000gn/T/proto-issue-41/README.md`（系统临时目录，会被清掉）。
+
+## 抖音身份验证 [5014][502] 的已知局限（2026-12-02，#34）
+
+- **没有在真验证码上复现前后对比**：抖音的验证没法按需触发，拿主人的账号去刷又有被判异常、掉登录的风险。根因来自截图取色（遮罩外 100% 是 `rgb(124,124,124)`，即 signPage 的空白页）和 macOS 27.2.1 上量到的 0×0 隐藏页；修好后已在真 WebKit 里实测：验证面板里的 douyinHome 是 900×648、`visible`；从没摆出来过的完整页也是 0×0。
+- **只在「已过验证」的窗口里，被拦下的读才交给页面**：这个窗口（`KeepReplyPage`，10 分钟）也会被「回复接口回空包」打开。窗口内评论或搜索若被拦，仍会去后台页问一次，可能在隐藏页上白白挂出一个验证码；用户看到的验证总是新载入的 douyinHome，不会再拿这个验证码给用户做。
+- **新建页面后的第一帧之前，页面已经开始载入**：`verify` 在 UI 线程上 `open(douyinHome)` 后，下一帧面板才给它尺寸。passVerification 的 fetch 会等视口不为 0 才发，但如果抖音在页面自己的首批请求上就挂验证码，那个验证码仍可能生在 0×0 上。页面载入要走网络，应该远长于一帧（推断，没单独计时）。
+
 ## TikTok「关注」页与个人资料的已知局限（2026-12-01，#19）
 
 - **登录态下没实测**：本机和 ego lite 都没有 TikTok 登录。匿名实测：旧参数 `count&cursor` 回 400 `missing required fields`，补上 `pullType`、`level` 后变成 400 `login required`（字段校验已通过）；登录后能否拿到关注的视频、翻页时 `level` 的取值，要用真账号确认。

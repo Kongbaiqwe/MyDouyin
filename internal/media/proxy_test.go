@@ -7,11 +7,13 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -460,6 +462,106 @@ func TestStreamProxyHeadRestDroppedUpstreamResumes(t *testing.T) {
 	resp.Body.Close()
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("read %d bytes, want the whole %d", len(got), len(payload))
+	}
+}
+
+// MYDOUYIN_NO_HEAD_CACHE=1 has every read go to the upstream, for an A/B
+// of the head cache on a user's machine (#40).
+func TestStreamProxyNoHeadCacheReadsTheUpstream(t *testing.T) {
+	t.Setenv("MYDOUYIN_NO_HEAD_CACHE", "1")
+	payload := bytes.Repeat([]byte("0123456789abcdef"), (1<<20)/16)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.ServeContent(w, r, "clip.mp4", time.Unix(1700000000, 0), bytes.NewReader(payload))
+	}))
+	defer srv.Close()
+	pu, release, err := localProxy.register(context.Background(), srv.URL+"/clip.mp4", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	req, _ := http.NewRequest(http.MethodGet, pu, nil)
+	req.Header.Set("Range", "bytes=0-4095")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !bytes.Equal(got, payload[:4096]) {
+		t.Fatalf("read %d bytes of the head, want 4096", len(got))
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("upstream hits = %d, want 2: the preflight and the read", hits.Load())
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+// MYDOUYIN_VIDEO_DIAG=1 logs each read of a VOD with where the bytes past
+// the head came from: the preflight's body the first time, a request of
+// its own after.
+func TestStreamProxyVideoDiagLogsReads(t *testing.T) {
+	var buf lockedBuffer
+	videoDiag.mu.Lock()
+	videoDiag.log = log.New(&buf, "", 0)
+	videoDiag.mu.Unlock()
+	videoDiag.on.Store(true)
+	t.Cleanup(func() {
+		videoDiag.on.Store(false)
+		videoDiag.mu.Lock()
+		videoDiag.log = nil
+		videoDiag.mu.Unlock()
+	})
+	payload := bytes.Repeat([]byte("0123456789abcdef"), (1<<20)/16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "clip.mp4", time.Unix(1700000000, 0), bytes.NewReader(payload))
+	}))
+	defer srv.Close()
+	pu, release, err := localProxy.register(context.Background(), srv.URL+"/clip.mp4", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for range 2 {
+		resp, err := http.Get(pu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	tail := strconv.Itoa(len(payload) - vodHeadCacheSize)
+	want := []string{
+		"headRest=used",
+		"bytesFromHeadRest=" + tail + " bytesFromFallback=0",
+		"headRest=none",
+		"bytesFromHeadRest=0 bytesFromFallback=" + tail,
+	}
+	deadline := time.Now().Add(2 * time.Second) // a handler logs as it returns
+	for _, w := range want {
+		for !strings.Contains(buf.String(), w) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the diagnostics lack %q:\n%s", w, buf.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -362,9 +363,10 @@ func (c *Client) SetLiked(id string, on bool) error {
 	return c.write("/aweme/v1/web/commit/item/digg/", fmt.Sprintf("aweme_id=%s&item_type=0&type=%d", id, b2i(on)))
 }
 
-// SetSaved saves the video with the given ID (收藏), or takes it out.
-func (c *Client) SetSaved(id string, on bool) error {
-	return c.write("/aweme/v1/web/aweme/collect/", fmt.Sprintf("action=%d&aweme_id=%s&aweme_type=0", b2i(on), id))
+// SetSaved saves the item with the given ID (收藏), or takes it out;
+// awemeType is its Video.AwemeType, 68 for a 图文 post.
+func (c *Client) SetSaved(id string, awemeType int, on bool) error {
+	return c.write("/aweme/v1/web/aweme/collect/", fmt.Sprintf("action=%d&aweme_id=%s&aweme_type=%d", b2i(on), id, awemeType))
 }
 
 // SetFollowed follows or unfollows a user (type 1 follows, 0 unfollows) through
@@ -453,15 +455,16 @@ func (c *Client) SetCommentLiked(videoID, cid string, reply, on bool) error {
 // Watched tells Douyin the user watched the video with the given ID, as its
 // page does as one plays: into 观看历史, and a play counted. Without it the
 // recommend feed brings back what was watched here (2026-11-19).
-// authorUID is the author's numeric ID (Video.AuthorUID).
-func (c *Client) Watched(id, authorUID string) error {
+// authorUID is the author's numeric ID (Video.AuthorUID), awemeType its
+// Video.AwemeType.
+func (c *Client) Watched(id, authorUID string, awemeType int) error {
 	q := url.Values{"author_id": {authorUID}, "aweme_id": {id}}
 	if err := c.sendOpt("/aweme/v1/web/history/write/", "", q.Encode(), form, 3, false, false); err != nil {
 		return err
 	}
 	// Best effort, once: Douyin answers most videos' play with nothing, its
 	// own page's too (2026-11-19, 3 of 4 from www.douyin.com, fetch and XHR).
-	q = url.Values{"aweme_type": {"0"}, "item_id": {id}, "play_delta": {"1"}, "source": {"0"}}
+	q = url.Values{"aweme_type": {strconv.Itoa(awemeType)}, "item_id": {id}, "play_delta": {"1"}, "source": {"0"}}
 	c.sendOpt("/aweme/v2/web/aweme/stats/", "", q.Encode(), form, 1, false, false)
 	return nil
 }
@@ -495,8 +498,9 @@ func (c *Client) SendDanmaku(id, uid string, at time.Duration, text string) erro
 // ShareTo sends the video with the given ID to someone in a direct message,
 // as the web page's share panel does: the panel lists the user's friends
 // and finds others by name. With dry it goes as far as the message leaving
-// and stops it there, which tests the way without sending anything.
-func (c *Client) ShareTo(videoID, name string, dry bool) error {
+// and stops it there, which tests the way without sending anything. A 图文
+// post shares from its own page, /note/.
+func (c *Client) ShareTo(v Video, name string, dry bool) error {
 	writeGate.lock(true)
 	defer writeGate.unlock()
 	if c.web == nil {
@@ -504,7 +508,7 @@ func (c *Client) ShareTo(videoID, name string, dry bool) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if err := c.web.Load(ctx, "https://www.douyin.com/video/"+videoID, true); err != nil {
+	if err := c.web.Load(ctx, v.PageURL(), true); err != nil {
 		return err
 	}
 	defer c.web.Load(context.Background(), "", false) // hidden again, where it is

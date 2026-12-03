@@ -257,10 +257,10 @@ func TestFLVHEVCAsFMP4(t *testing.T) {
 	}
 }
 
-// A live FLV plays as live HLS; where it breaks, it is opened again and its
-// timeline goes on after a discontinuity.
+// A live FLV whose audio is not AAC plays as live HLS of MPEG-TS; where it
+// breaks, it is opened again and its timeline goes on after a discontinuity.
 func TestFLVLiveReconnects(t *testing.T) {
-	file := readFLVFixture(t, "avc_aac.flv")
+	file := readFLVFixture(t, "avc_mp3.flv")
 	var conns atomic.Int32
 	serve := func(w http.ResponseWriter, r *http.Request) {
 		conns.Add(1)
@@ -273,7 +273,7 @@ func TestFLVLiveReconnects(t *testing.T) {
 	if ended(playlist) || strings.Contains(playlist, "PLAYLIST-TYPE") {
 		t.Fatalf("not live:\n%s", playlist)
 	}
-	if conns.Load() < 2 || video == 0 || !bytes.Equal(types, []byte{tsStreamAVC, tsStreamAAC}) {
+	if conns.Load() < 2 || video == 0 || !bytes.Equal(types, []byte{tsStreamAVC, tsStreamMP3}) {
 		t.Fatalf("%d connections, %d frames, types % x", conns.Load(), video, types)
 	}
 }

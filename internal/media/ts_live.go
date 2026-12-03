@@ -43,7 +43,7 @@ func newTSLivePlan(ctx, routeCtx context.Context, client *http.Client, source st
 	p := &flvPlan{ctx: routeCtx, client: client, source: source, hdrs: hdrs, grew: make(chan struct{}), live: true,
 		reader: func(r io.Reader) (frameReader, error) { return &tsReader{r: r}, nil }}
 	p.hevcFMP4 = enableHEVCToFMP4 && d.video.Codec == "hevc"
-	go p.follow(d, pending, body, true)
+	go p.follow(newTSCutter(p), d, pending, body, true)
 	return p, nil
 }
 

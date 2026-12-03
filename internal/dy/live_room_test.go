@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"testing"
 
 	"douyin/internal/sign"
@@ -94,6 +95,43 @@ func TestParseLiveStreamsFallbacks(t *testing.T) {
 	}
 	if hls != "https://cdn.test/hd1.m3u8" {
 		t.Fatalf("hls = %q", hls)
+	}
+}
+
+// Each variant carries its FLV as stream_data gives it, else as
+// flv_pull_url lists the same stream; its codec stays as sdk_params say.
+func TestParseLiveStreamsFLV(t *testing.T) {
+	raw := []byte(`{"id_str": "1", "status": 2, "stream_url": {
+		"flv_pull_url": {"FULL_HD1": "http://pull-flv.test/stage/stream-1.flv?sign=a", "HD1": "http://pull-flv.test/stage/stream-1_hd5.flv?sign=b"},
+		"live_core_sdk_data": {"pull_data": {
+			"options": {"default_quality": {"sdk_key": "hd"}, "qualities": [
+				{"name": "原画", "sdk_key": "origin", "level": 5}, {"name": "超清", "sdk_key": "hd", "level": 3}, {"name": "标清", "sdk_key": "ld", "level": 1}]},
+			"stream_data": "{\"data\":{` +
+		`\"origin\":{\"main\":{\"hls\":\"http://pull-hls.test/stage/stream-1.m3u8\",\"flv\":\"http://pull-flv.test/stage/stream-1.flv?sign=m\",\"sdk_params\":\"{\\\"VCodec\\\":\\\"h264\\\"}\"},` +
+		`\"backup\":{\"hls\":\"http://pull-h5.test/stage/stream-1.m3u8\",\"flv\":\"http://pull-h5.test/stage/stream-1.flv?sign=k\"}},` +
+		`\"hd\":{\"main\":{\"hls\":\"http://pull-hls.test/stage/stream-1_hd5.m3u8\",\"sdk_params\":\"{\\\"VCodec\\\":\\\"h265\\\"}\"}},` +
+		`\"ld\":{\"backup\":{\"hls\":\"http://pull-h5.test/stage/stream-1_ld5.m3u8\",\"flv\":\"http://pull-h5.test/stage/stream-1_ld5.flv\",\"sdk_params\":\"{\\\"VCodec\\\":\\\"h264\\\"}\"}}}}"
+		}}}}`)
+	v, ok := room(raw, false)
+	if !ok {
+		t.Fatal("room() failed")
+	}
+	want := []LiveStream{
+		{Name: "原画", SDKKey: "origin", URL: "https://pull-hls.test/stage/stream-1.m3u8", BackupURL: "https://pull-h5.test/stage/stream-1.m3u8",
+			FLV: "https://pull-flv.test/stage/stream-1.flv?sign=m", BackupFLV: "https://pull-h5.test/stage/stream-1.flv?sign=k", H264: true, Level: 5},
+		{Name: "超清", SDKKey: "hd", URL: "https://pull-hls.test/stage/stream-1_hd5.m3u8", FLV: "https://pull-flv.test/stage/stream-1_hd5.flv?sign=b", Level: 3},
+		{Name: "标清", SDKKey: "ld", URL: "https://pull-h5.test/stage/stream-1_ld5.m3u8", FLV: "https://pull-h5.test/stage/stream-1_ld5.flv", H264: true, Level: 1},
+	}
+	if !slices.Equal(v.Live.Streams, want) {
+		t.Fatalf("streams:\n got %+v\nwant %+v", v.Live.Streams, want)
+	}
+
+	var s rawStreamURL
+	s.HLSMap = map[string]string{"HD1": "http://pull-hls.test/stage/stream-2_hd5.m3u8"}
+	s.FLVMap = map[string]string{"HD1": "http://pull-flv.test/stage/stream-2_hd5.flv?x=1", "SD1": "http://pull-flv.test/stage/stream-2_sd5.flv"}
+	streams, _, _, _, _ := parseLiveStreams(s)
+	if len(streams) != 1 || streams[0].FLV != "https://pull-flv.test/stage/stream-2_hd5.flv?x=1" {
+		t.Fatalf("hls_pull_url_map stream: %+v", streams)
 	}
 }
 

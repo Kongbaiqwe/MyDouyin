@@ -44,7 +44,6 @@ const signPage = `<!DOCTYPE html><html><head><meta charset="utf-8">
   });
 })();
 </script>
-<script src="https://p-pc-weboff.byteimg.com/tos-cn-i-9r5gewecjs/bdms_1.0.1.19_fix.js" no-entry="true"></script>
 <script src="https://lf-douyin-pc-web.douyinstatic.com/obj/passport-fe/ucenter_fe/byted/secure-consumer-sdk/douyin/1.0.0.13/bootstrap.umd.production.js" crossorigin="anonymous"></script>
 <script src="https://lf-douyin-pc-web.douyinstatic.com/obj/passport-fe/ucenter_fe/@byted/uc-secure-dtrait-core/1.0.0.16/dist/index.umd.production.js" crossorigin="anonymous"></script>
 <script>

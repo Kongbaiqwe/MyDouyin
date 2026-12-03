@@ -71,12 +71,21 @@ func (n *nextVideo) close() {
 }
 
 func (a *app) preloadNextVideo(p *page) {
-	if a.win == nil || a.paused || !p.plays() || p.idx+1 >= len(p.list) {
+	if a.paused || !p.plays() || p.idx+1 >= len(p.list) {
 		a.preload.close()
 		return
 	}
 	current, next := p.list[p.idx], p.list[p.idx+1]
-	if current.v.Live != nil || current.vp == nil || current.vp.Err() != nil || next.v.Live != nil || next.vp != nil {
+	if current.v.Live != nil || !current.opened() || current.vp != nil && current.vp.Err() != nil || next.v.Live != nil || next.opened() {
+		a.preload.close()
+		return
+	}
+	if ps := next.photos(); len(ps) > 0 { // a 图文 post has no stream: its first picture
+		a.preload.close()
+		a.photo(ps[0])
+		return
+	}
+	if a.win == nil { // no player to warm a stream for
 		a.preload.close()
 		return
 	}

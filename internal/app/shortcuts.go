@@ -115,6 +115,10 @@ var keyActions = [actCount]keyAction{
 		a.toast = onOff(a.autoNext, "已开启连播", "已关闭连播")
 	}},
 	actDanmaku: {"danmaku", scopeDouyin, "开启/关闭弹幕", key1(ui.KeyB), func(a *app, s *slot) {
+		if s.v.IsAlbum() {
+			a.indicate("图文不支持弹幕", "")
+			return
+		}
 		a.dmOff = !a.dmOff
 		if s.v.Live != nil {
 			s.clearDanmaku()
@@ -486,7 +490,7 @@ func (a *app) shownVideo() *slot {
 func (a *app) seekBy() func(d time.Duration) {
 	switch a.mode {
 	case modeDouyin, modeTikTok:
-		if s := a.shownVideo(); s != nil && s.v.Live == nil {
+		if s := a.shownVideo(); s != nil && s.v.Live == nil && !s.v.IsAlbum() {
 			return func(d time.Duration) { a.seek(s, s.at()+d) }
 		}
 	case modeHongguo:
@@ -537,6 +541,13 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 		return
 	}
 	c.OnShortcut(ui.Shift, ui.KeySlash, func() { a.openSettings(settingsKeys) })
+	if s != nil && len(s.photos()) > 1 { // the seek keys go through a 图文 post's pictures
+		for id, d := range map[keyActionID]int{actSeekBack: -1, actSeekForward: 1} {
+			for _, k := range a.bound(id).combos {
+				c.OnShortcut(k.mods, k.key, func() { a.stepPhoto(s, d) })
+			}
+		}
+	}
 	for id := range actCount {
 		run, in := keyActions[id].run, keyActions[id].scope
 		if run == nil || in != scopePlayer && in != scope {
@@ -629,10 +640,29 @@ func (a *app) liveShowing() bool {
 	return a.biliLivePlaying()
 }
 
+// albumShowing reports whether the player showing shows a 图文 post,
+// which has no speed.
+func (a *app) albumShowing() bool {
+	s := a.shownVideo()
+	return s != nil && s.v.IsAlbum()
+}
+
+// noSpeed says why the speed keys do nothing here, if they do nothing.
+func (a *app) noSpeed() bool {
+	switch {
+	case a.liveShowing():
+		a.indicate("直播不能调倍速", "")
+	case a.albumShowing():
+		a.indicate("图文不能调倍速", "")
+	default:
+		return false
+	}
+	return true
+}
+
 // nudgeSpeed plays a 调速步进 faster (sign 1) or slower (-1).
 func (a *app) nudgeSpeed(sign int) {
-	if a.liveShowing() {
-		a.indicate("直播不能调倍速", "")
+	if a.noSpeed() {
 		return
 	}
 	a.keySpeed(max(minSpeed, a.playSpeed()+float64(sign)*a.playSpeedStep()))
@@ -641,8 +671,7 @@ func (a *app) nudgeSpeed(sign int) {
 
 // resetSpeed plays at 1x again.
 func (a *app) resetSpeed() {
-	if a.liveShowing() {
-		a.indicate("直播不能调倍速", "")
+	if a.noSpeed() {
 		return
 	}
 	a.keySpeed(1)

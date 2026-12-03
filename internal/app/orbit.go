@@ -1372,10 +1372,10 @@ func (a *app) orbitCards(c *ui.Context, w, h float32) {
 			}
 			if v.Live != nil {
 				liveBadge(c)
-			} else if v.Duration > 0 {
+			} else if v.Duration > 0 || v.IsAlbum() {
 				ui.Row(c).Absolute().Top(10).Left(10).Height(20).PaddingX(7).Radius(6).
 					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.52)).Children(func() {
-					ui.Text(c, clock(v.Duration)).FontSize(11).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.92))
+					ui.Text(c, lengthLabel(v)).FontSize(11).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.92))
 				})
 			}
 			ui.Box(c.Key("play")).Absolute().Top(10).Right(10).Size(28, 28).Radius(14).

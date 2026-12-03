@@ -8,25 +8,26 @@ import (
 	"time"
 )
 
-// AVPlayer plays FLV through the proxy: a live H.264 room as MPEG-TS, an
-// HEVC file as fMP4.
+// AVPlayer plays FLV through the proxy: a live room as short fMP4
+// fragments, an HEVC file as fMP4.
 func TestFLVPlaysInAVPlayer(t *testing.T) {
 	for _, tc := range []struct {
 		name, fixture string
 		live          bool
 	}{
 		{"live H.264", "avc_aac.flv", true},
+		{"live HEVC", "hevc_aac.flv", true},
 		{"HEVC file", "hevc_aac.flv", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := readFLVFixture(t, tc.fixture)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if tc.live {
-					w.Write(file)
-					return
-				}
+			serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				http.ServeContent(w, r, "v.flv", time.Time{}, bytes.NewReader(file))
-			}))
+			})
+			if tc.live {
+				serve = cdnFLV(file, flvConn{0, 8000, 2000})
+			}
+			srv := httptest.NewServer(serve)
 			defer srv.Close()
 			open := OpenVideoWithOptions
 			if tc.live {

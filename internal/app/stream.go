@@ -37,7 +37,14 @@ type streamPlayer struct {
 	lastUpdate, waitFrom time.Time
 	lastPos              time.Duration
 	hasPos               bool
+	// MYDOUYIN_VIDEO_DIAG: whether the picture was ready, and when the
+	// position last moved on.
+	diagReady bool
+	diagMoved time.Time
 }
+
+// diagStall is the shortest stall MYDOUYIN_VIDEO_DIAG logs: a few frames.
+const diagStall = 80 * time.Millisecond
 
 // noPictureFor is how long a playing stream may show no new picture.
 const noPictureFor = 20 * time.Second
@@ -66,19 +73,12 @@ func newNativePlayer(live *media.Live, loop bool) (*streamPlayer, error) {
 	return &streamPlayer{live: live, native: true, loop: loop, width: w, height: h}, nil
 }
 
+// Play and Pause leave live to the caller, which sets its sound first.
 func (p *streamPlayer) Play() {
 	p.paused = false
 	p.lastUpdate = time.Time{}
-	if p.engine != nil {
-		p.live.Play()
-	}
 }
-func (p *streamPlayer) Pause() {
-	p.paused = true
-	if p.engine != nil {
-		p.live.Pause()
-	}
-}
+func (p *streamPlayer) Pause()        { p.paused = true }
 func (p *streamPlayer) Playing() bool { return !p.paused && !p.closed && p.Err() == nil }
 func (p *streamPlayer) Err() error {
 	if p.err != nil {
@@ -184,7 +184,35 @@ func (p *streamPlayer) watch(now time.Time) {
 	e := p.engine
 	// MyGo holds a muted video still while it is out of sight or the
 	// desktop asks for less motion, so only one with sound must move on.
-	p.watchState(now, e.Ready(), e.Buffering(), e.Playing() && !e.Muted(), e.Position())
+	ready, buffering, mustAdvance, pos := e.Ready(), e.Buffering(), e.Playing() && !e.Muted(), e.Position()
+	if media.VideoDiag() {
+		p.diag(now, ready, buffering, mustAdvance, pos)
+	}
+	p.watchState(now, ready, buffering, mustAdvance, pos)
+}
+
+// diag logs, for MYDOUYIN_VIDEO_DIAG, the picture becoming ready and each
+// stall of a video that must move on: no frame built for dt, which Media
+// Foundation asks for at each new picture, or the position standing still.
+// It runs before watchState, so lastUpdate and lastPos are the last frame's.
+func (p *streamPlayer) diag(now time.Time, ready, buffering, mustAdvance bool, pos time.Duration) {
+	if ready != p.diagReady {
+		p.diagReady = ready
+		media.VideoDiagf("player ready=%v pos=%v", ready, pos)
+	}
+	if !mustAdvance || p.lastUpdate.IsZero() {
+		p.diagMoved = now
+		return
+	}
+	if dt := now.Sub(p.lastUpdate); dt > diagStall {
+		media.VideoDiagf("player no frame for %v: pos=%v ready=%v buffering=%v", dt, pos, ready, buffering)
+	}
+	if pos != p.lastPos {
+		if dt := now.Sub(p.diagMoved); dt > diagStall {
+			media.VideoDiagf("player position stood %v at %v: ready=%v buffering=%v", dt, p.lastPos, ready, buffering)
+		}
+		p.diagMoved = now
+	}
 }
 
 // watchState takes whether the video must be moving on: Media Foundation

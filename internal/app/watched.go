@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	"douyin/internal/dy"
@@ -62,7 +63,7 @@ func (a *app) freshHistory() {
 // account it was watched on.
 type pendingWatched struct {
 	Account string      `json:"account"`
-	Videos  [][2]string `json:"videos"` // ID, the author's numeric ID
+	Videos  [][3]string `json:"videos"` // ID, the author's numeric ID, its aweme_type ("" from before 图文, a video)
 }
 
 func (a *app) watchedFile() string {
@@ -79,7 +80,7 @@ func (a *app) keepWatched() {
 	}
 	k := pendingWatched{Account: a.me.ID}
 	for _, v := range vs {
-		k.Videos = append(k.Videos, [2]string{v.ID, v.AuthorUID})
+		k.Videos = append(k.Videos, [3]string{v.ID, v.AuthorUID, strconv.Itoa(v.AwemeType)})
 	}
 	b, _ := json.Marshal(k)
 	if err := os.WriteFile(a.watchedFile(), b, 0o600); err != nil {
@@ -103,7 +104,8 @@ func (a *app) resumeWatched(account string) {
 		return
 	}
 	for _, v := range k.Videos {
-		a.markWatched(dy.Video{ID: v[0], AuthorUID: v[1]})
+		kind, _ := strconv.Atoi(v[2])
+		a.markWatched(dy.Video{ID: v[0], AuthorUID: v[1], AwemeType: kind})
 	}
 }
 
@@ -138,7 +140,7 @@ func (a *app) watchedCheck(id string) {
 		fail("no author ID (%q), or already in 观看历史: pick another video", v.AuthorUID)
 	}
 	start := time.Now()
-	if err := a.c.Watched(id, v.AuthorUID); err != nil {
+	if err := a.c.Watched(id, v.AuthorUID, v.AwemeType); err != nil {
 		fail("told: %v", err)
 	}
 	took := time.Since(start)
@@ -179,7 +181,7 @@ func (a *app) sendWatchedNow() {
 		sent := 0
 		var err error
 		for _, v := range vs {
-			if err = a.sendWatched(v.ID, v.AuthorUID); err != nil {
+			if err = a.sendWatched(v.ID, v.AuthorUID, v.AwemeType); err != nil {
 				break
 			}
 			sent++

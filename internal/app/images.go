@@ -26,6 +26,7 @@ type images struct {
 	bytes         int
 	releasePixels bool        // true on GPU windows: drop CPU pixels after GPU upload
 	failed        func(error) // on the main thread, when a picture fails to load
+	keep, budget  int         // past these many pictures or decoded bytes sweep evicts; 0 for keepPictures, pictureBudget
 }
 
 type picture struct {
@@ -113,6 +114,15 @@ func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
 	return p.bmp
 }
 
+// failedAt reports whether the picture asked for by key failed to load.
+func (im *images) failedAt(key string) bool {
+	if im == nil {
+		return false
+	}
+	p := im.m[key]
+	return p != nil && p.failed
+}
+
 func (im *images) load(url string, p *picture, maxEdge int) {
 	var bmp *ui.Bitmap
 	var err error
@@ -163,7 +173,11 @@ func (im *images) sweep() {
 			}
 		}
 	}
-	if len(im.m) > keepPictures || im.bytes > pictureBudget {
+	keep, budget := keepPictures, pictureBudget
+	if im.keep > 0 {
+		keep, budget = im.keep, im.budget
+	}
+	if len(im.m) > keep || im.bytes > budget {
 		for url, p := range im.m {
 			if !p.loading && p.used < im.frame {
 				im.bytes -= p.bytes

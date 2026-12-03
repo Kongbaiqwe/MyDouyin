@@ -15,12 +15,16 @@ import (
 // picViewer shows a comment's pictures in the app, in any mode: img is the
 // cache of the mode they came from, which loads, copies and saves them.
 type picViewer struct {
-	open   bool
-	img    *images
-	pics   []dy.CommentPic
-	idx    int
-	zoom   float32
-	saving bool
+	open      bool
+	img       *images
+	pics      []dy.CommentPic
+	idx       int
+	zoom      float32
+	saving    bool
+	label     string // dialog label; defaults to "查看评论图片"
+	saveTitle string // OS save dialog title; defaults to "保存评论图片"
+	saveBase  string // default save filename stem; defaults to "comment"
+	fullEdge  int    // decode edge for full image; defaults to commentFullEdge
 }
 
 func (a *app) openPicViewer(img *images, pics []dy.CommentPic, idx int) {
@@ -69,7 +73,12 @@ func (a *app) picViewerDialog(c *ui.Context) {
 	}
 	pic := v.pics[v.idx]
 	fullURL := pic.Full()
-	bmp := v.img.getFull(fullURL)
+	var bmp *ui.Bitmap
+	if v.fullEdge > 0 && fullURL != "" {
+		bmp = v.img.getKeyed("@full:"+fullURL, fullURL, v.fullEdge)
+	} else {
+		bmp = v.img.getFull(fullURL)
+	}
 	if bmp == nil && pic.Thumb != "" {
 		bmp = v.img.getSized(pic.Thumb, commentPicEdge)
 	}
@@ -101,7 +110,11 @@ func (a *app) picViewerDialog(c *ui.Context) {
 			v.zoom = 1
 		}
 		back.Background(ui.RGBA(0, 0, 0, 0.78))
-		panel.Gap(10).Padding(12, 16, 16, 16).Radius(14).Background(ui.RGBA(18, 20, 28, 0.94)).Label("查看评论图片")
+		dialogLabel := v.label
+		if dialogLabel == "" {
+			dialogLabel = "查看评论图片"
+		}
+		panel.Gap(10).Padding(12, 16, 16, 16).Radius(14).Background(ui.RGBA(18, 20, 28, 0.94)).Label(dialogLabel)
 
 		ui.Row(c.Key("bar")).Gap(8).AlignItems(ui.Center).Children(func() {
 			title := "图片预览"
@@ -238,6 +251,14 @@ func (a *app) saveCommentPic(rawURL string) {
 	}
 	a.picViewer.saving = true
 	win := a.win
+	saveTitle := a.picViewer.saveTitle
+	if saveTitle == "" {
+		saveTitle = "保存评论图片"
+	}
+	saveBase := a.picViewer.saveBase
+	if saveBase == "" {
+		saveBase = "comment"
+	}
 	go func() {
 		defer a.post(func() { a.picViewer.saving = false })
 		data, err := im.fetch(rawURL)
@@ -248,8 +269,8 @@ func (a *app) saveCommentPic(rawURL string) {
 		ext := guessImageExt(rawURL, data)
 		dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent:      win,
-			Title:       "保存评论图片",
-			DefaultPath: "comment" + ext,
+			Title:       saveTitle,
+			DefaultPath: saveBase + ext,
 		})
 		if err != nil || dest == "" {
 			return

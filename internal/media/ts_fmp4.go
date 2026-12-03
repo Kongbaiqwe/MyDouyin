@@ -198,28 +198,38 @@ func remuxTSToFMP4(tsData []byte, seqNum uint32, plan *tsFMP4Plan) ([]byte, erro
 	}
 	vDurs[len(vDurs)-1] = lastValidDur
 
-	// Assemble contiguous mdat payload: [video samples][audio samples].
-	var vPayloadLen, aPayloadLen int
-	for _, s := range res.videoSamps {
-		vPayloadLen += len(s.data)
-	}
 	useAudio := plan.hasAudio && plan.sampleRate > 0 && len(res.audioSamps) > 0
+	video := make([]fMP4Sample, len(res.videoSamps))
+	for i, s := range res.videoSamps {
+		video[i] = fMP4Sample{DTS: s.dts, PTS: s.pts, Dur: vDurs[i], IsSync: s.isSync, Data: s.data}
+	}
+	var audio []fMP4Sample
 	if useAudio {
-		for _, s := range res.audioSamps {
-			aPayloadLen += len(s.data)
+		var aBaseDTS int64
+		if res.audioSamps[0].pts90k > 0 {
+			// Convert 90 kHz PTS to audio track timescale (sampleRate).
+			aBaseDTS = res.audioSamps[0].pts90k * int64(plan.sampleRate) / hevcTimescale
+		}
+		audio = make([]fMP4Sample, len(res.audioSamps))
+		for i, s := range res.audioSamps {
+			at := aBaseDTS + int64(i)*aacFrameSamples
+			audio[i] = fMP4Sample{DTS: at, PTS: at, Dur: aacFrameSamples, IsSync: true, Data: s.data}
 		}
 	}
+	return muxFMP4Fragment(seqNum, video, audio), nil
+}
 
-	vBaseDTS := uint64(0)
-	if res.videoSamps[0].dts > 0 {
-		vBaseDTS = uint64(res.videoSamps[0].dts)
+// muxFMP4Fragment is a moof+mdat holding video, which is not empty, on
+// track 1 and audio, if any, on track 2: each sample's DTS, PTS and Dur in
+// its track's timescale, audio all sync samples.
+func muxFMP4Fragment(seqNum uint32, video, audio []fMP4Sample) []byte {
+	var vPayloadLen, aPayloadLen int
+	for _, s := range video {
+		vPayloadLen += len(s.Data)
 	}
-	var aBaseDTS uint64
-	if useAudio && res.audioSamps[0].pts90k > 0 {
-		// Convert 90 kHz PTS to audio track timescale (sampleRate).
-		aBaseDTS = uint64(res.audioSamps[0].pts90k) * uint64(plan.sampleRate) / hevcTimescale
+	for _, s := range audio {
+		aPayloadLen += len(s.Data)
 	}
-
 	buildMoof := func(vDataOffset, aDataOffset int32) []byte {
 		var moofBody bytes.Buffer
 		moofBody.Write(buildMP4FullBox("mfhd", 0, 0, uint32Bytes(seqNum)))
@@ -228,7 +238,7 @@ func remuxTSToFMP4(tsData []byte, seqNum uint32, plan *tsFMP4Plan) ([]byte, erro
 		var vTraf bytes.Buffer
 		// tfhd flags: 0x020000 = default-base-is-moof
 		vTraf.Write(buildMP4FullBox("tfhd", 0, 0x020000, uint32Bytes(1)))
-		vTraf.Write(buildMP4FullBox("tfdt", 1, 0, uint64Bytes(vBaseDTS)))
+		vTraf.Write(buildMP4FullBox("tfdt", 1, 0, uint64Bytes(uint64(max(video[0].DTS, 0)))))
 
 		// trun v1 flags:
 		// 0x000001 data-offset-present
@@ -237,16 +247,16 @@ func remuxTSToFMP4(tsData []byte, seqNum uint32, plan *tsFMP4Plan) ([]byte, erro
 		// 0x000400 sample-flags-present
 		// 0x000800 sample-composition-time-offsets-present
 		var vTrun bytes.Buffer
-		_ = binary.Write(&vTrun, binary.BigEndian, uint32(len(res.videoSamps)))
+		_ = binary.Write(&vTrun, binary.BigEndian, uint32(len(video)))
 		_ = binary.Write(&vTrun, binary.BigEndian, vDataOffset)
-		for i, s := range res.videoSamps {
+		for _, s := range video {
 			flags := uint32(0x01010000) // non-sync, depends on others
-			if s.isSync {
+			if s.IsSync {
 				flags = 0x02000000 // sync sample, independent
 			}
-			cto := int32(s.pts - s.dts)
-			_ = binary.Write(&vTrun, binary.BigEndian, vDurs[i])
-			_ = binary.Write(&vTrun, binary.BigEndian, uint32(len(s.data)))
+			cto := int32(s.PTS - s.DTS)
+			_ = binary.Write(&vTrun, binary.BigEndian, s.Dur)
+			_ = binary.Write(&vTrun, binary.BigEndian, uint32(len(s.Data)))
 			_ = binary.Write(&vTrun, binary.BigEndian, flags)
 			_ = binary.Write(&vTrun, binary.BigEndian, cto)
 		}
@@ -254,22 +264,22 @@ func remuxTSToFMP4(tsData []byte, seqNum uint32, plan *tsFMP4Plan) ([]byte, erro
 		moofBody.Write(buildMP4Box("traf", vTraf.Bytes()))
 
 		// Audio traf (track 2).
-		if useAudio {
+		if len(audio) > 0 {
 			var aTraf bytes.Buffer
 			// tfhd flags: 0x020020 = default-base-is-moof | default-sample-flags-present
 			var aTfhd [8]byte
 			binary.BigEndian.PutUint32(aTfhd[0:4], 2)
 			binary.BigEndian.PutUint32(aTfhd[4:8], 0x02000000) // sync sample
 			aTraf.Write(buildMP4FullBox("tfhd", 0, 0x020020, aTfhd[:]))
-			aTraf.Write(buildMP4FullBox("tfdt", 1, 0, uint64Bytes(aBaseDTS)))
+			aTraf.Write(buildMP4FullBox("tfdt", 1, 0, uint64Bytes(uint64(max(audio[0].DTS, 0)))))
 
 			// trun v0 flags: data-offset + sample-duration + sample-size
 			var aTrun bytes.Buffer
-			_ = binary.Write(&aTrun, binary.BigEndian, uint32(len(res.audioSamps)))
+			_ = binary.Write(&aTrun, binary.BigEndian, uint32(len(audio)))
 			_ = binary.Write(&aTrun, binary.BigEndian, aDataOffset)
-			for _, s := range res.audioSamps {
-				_ = binary.Write(&aTrun, binary.BigEndian, uint32(aacFrameSamples))
-				_ = binary.Write(&aTrun, binary.BigEndian, uint32(len(s.data)))
+			for _, s := range audio {
+				_ = binary.Write(&aTrun, binary.BigEndian, s.Dur)
+				_ = binary.Write(&aTrun, binary.BigEndian, uint32(len(s.Data)))
 			}
 			aTraf.Write(buildMP4FullBox("trun", 0, 0x000301, aTrun.Bytes()))
 			moofBody.Write(buildMP4Box("traf", aTraf.Bytes()))
@@ -292,15 +302,13 @@ func remuxTSToFMP4(tsData []byte, seqNum uint32, plan *tsFMP4Plan) ([]byte, erro
 	binary.BigEndian.PutUint32(mdatHdr[0:4], uint32(totalMdat))
 	copy(mdatHdr[4:8], "mdat")
 	out = append(out, mdatHdr[:]...)
-	for _, s := range res.videoSamps {
-		out = append(out, s.data...)
+	for _, s := range video {
+		out = append(out, s.Data...)
 	}
-	if useAudio {
-		for _, s := range res.audioSamps {
-			out = append(out, s.data...)
-		}
+	for _, s := range audio {
+		out = append(out, s.Data...)
 	}
-	return out, nil
+	return out
 }
 
 // ---------------------------------------------------------------------------
@@ -1094,6 +1102,13 @@ func readHEVCSPSColour(b *bitFields, maxSubLayersMinus1 uint64) *videoColour {
 	if bit(1) == 0 { // vui_parameters_present_flag
 		return nil
 	}
+	return readVUIColour(b)
+}
+
+// readVUIColour reads the colour description that starts the
+// vui_parameters() of an H.264 or HEVC SPS (H.264 E.1.1, H.265 E.2.1).
+func readVUIColour(b *bitFields) *videoColour {
+	bit := b.u
 	if bit(1) == 1 && bit(8) == 255 { // aspect_ratio_info_present_flag, aspect_ratio_idc
 		bit(32)
 	}
@@ -1123,7 +1138,13 @@ func buildInitMP4(vps, sps, pps []byte, spsInfo hevcSPSInfo, aacCfg *aacConfigIn
 	if len(sps) == 0 || len(pps) == 0 {
 		return nil, errors.New("media: missing HEVC SPS/PPS for init.mp4")
 	}
+	hvcc := buildHVCC(vps, sps, pps, spsInfo)
+	return buildFMP4Init(buildVideoTrak(1, hevcTimescale, "hvc1", spsInfo.width, spsInfo.height, hvcc, spsInfo.colour.colrBox()), aacCfg), nil
+}
 
+// buildFMP4Init is the init.mp4 of fragments of videoTrak, track 1, and of
+// AAC audio as aacCfg tells, if any, on track 2.
+func buildFMP4Init(videoTrak []byte, aacCfg *aacConfigInfo) []byte {
 	// ftyp box
 	var ftypBody bytes.Buffer
 	ftypBody.WriteString("isom")
@@ -1137,10 +1158,6 @@ func buildInitMP4(vps, sps, pps []byte, spsInfo hevcSPSInfo, aacCfg *aacConfigIn
 		nextTrackID = 3
 	}
 	mvhd := buildMVHD(hevcTimescale, nextTrackID)
-
-	// Video trak (track 1, hvc1 + hvcC)
-	hvcc := buildHVCC(vps, sps, pps, spsInfo)
-	videoTrak := buildVideoTrak(1, hevcTimescale, "hvc1", spsInfo.width, spsInfo.height, hvcc, spsInfo.colour.colrBox())
 
 	// mvex
 	var mvexBody bytes.Buffer
@@ -1162,7 +1179,7 @@ func buildInitMP4(vps, sps, pps []byte, spsInfo hevcSPSInfo, aacCfg *aacConfigIn
 	out := make([]byte, 0, len(ftyp)+len(moov))
 	out = append(out, ftyp...)
 	out = append(out, moov...)
-	return out, nil
+	return out
 }
 
 func buildHVCC(vps, sps, pps []byte, spsInfo hevcSPSInfo) []byte {

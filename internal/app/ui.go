@@ -87,9 +87,11 @@ func (a *app) view(c *ui.Context) {
 	default:
 		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.loginOpen && a.login.verify && a.web.v != nil
 	}
+	a.syncClip() // as the slideshow moved on, or the mode changed
 	a.syncAwake()
 	c.SetTheme(&windowThemes[onOff(pal.dark, 1, 0)][normalizeAppMode(mode)])
 	defer a.img.sweep()
+	defer a.photos.sweep()
 	defer a.saveSettings()
 
 	liveInputFocused := a.isShortVideo() && a.liveChat != nil && c.Focused(a.liveChat.input)
@@ -920,7 +922,7 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot) ui.Element {
 				}
 				ui.Icon(c, iconHeart).Size(13, 13).TextColor(white)
 				ui.Text(c, count(v.Likes)).FontSize(12).FontWeight(500).TextColor(white).Margin(0, 0, 0, 4).Grow(1)
-				ui.Text(c, clock(v.Duration)).FontSize(12).FontWeight(500).TextColor(white)
+				ui.Text(c, lengthLabel(v)).FontSize(12).FontWeight(500).TextColor(white)
 			})
 		})
 		title := ui.Text(c, v.Desc).FontSize(14).TextColor(pal.text).MaxLines(2)
@@ -961,6 +963,8 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 		}
 		if v.Live != nil {
 			liveBadge(c)
+		} else if v.IsAlbum() {
+			albumBadge(c, v)
 		}
 		ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).Padding(60, 18, 16, 18).Gap(6).
 			Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.6), 180).Children(func() {
@@ -986,12 +990,25 @@ const controlsHideAfter = 2500 * time.Millisecond
 // clicks, which pause — or, on a live preview, open its room. Not the stage:
 // a handler there would take the press from the buttons over the picture.
 func (a *app) stage(c *ui.Context, p *page) {
+	var albumWait time.Duration
+	if p.idx < len(p.list) {
+		if s := p.list[p.idx]; s.albumOpen() {
+			albumWait = a.tickAlbum(s, a.clockNow())
+			a.syncClip()
+		}
+	}
 	box := ui.Box(c.Key("stage")).Grow(1).Radius(12).Clip().Background(ui.RGB(0, 0, 0))
-	if p.idx < len(p.list) && !a.listen && !a.pipOn && nativePlayer(p.list[p.idx].vp) {
+	if p.idx < len(p.list) && !a.listen && !a.pipOn && (nativePlayer(p.list[p.idx].vp) || nativePlayer(a.clipPlayer(p.list[p.idx]))) {
 		box.Background(ui.Color{})
 	}
 	box.HandleInput(func(ev ui.InputEvent) bool {
-		if ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 {
+		// A sideways swipe goes through a 图文 post's pictures; up and down, the list.
+		var album *slot
+		if p.idx < len(p.list) && len(p.list[p.idx].photos()) > 1 {
+			album = p.list[p.idx]
+		}
+		sideways := album != nil && math.Abs(float64(ev.DX)) > math.Abs(float64(ev.DY))
+		if ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 && !sideways {
 			return false
 		}
 		// A trackpad swipe is a stream of scrolls, which may last past step's
@@ -1003,9 +1020,12 @@ func (a *app) stage(c *ui.Context, p *page) {
 				return true
 			}
 		}
-		if ev.DY > 0 {
+		switch {
+		case sideways:
+			a.stepPhoto(album, onOff(ev.DX > 0, 1, -1))
+		case ev.DY > 0:
 			a.step(1)
-		} else {
+		default:
 			a.step(-1)
 		}
 		return true
@@ -1066,15 +1086,19 @@ func (a *app) stage(c *ui.Context, p *page) {
 		}
 
 		picture.Children(func() {
-			if s.vp != nil && a.listen { // 听抖音: the sound goes on, the picture gives way to the cover
+			if s.opened() && a.listen { // 听抖音: the sound goes on, the picture gives way to the cover
 				if bmp := a.img.get(s.v.Poster); bmp != nil {
 					ui.Image(c, bmp).Fill().Fit(ui.Contain).Opacity(0.35)
 				}
 				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).Children(func() {
 					ui.Icon(c, iconHeadphones).Size(48, 48).TextColor(white)
-					ui.Text(c, onOff(a.isTikTok(), "听音频中", "听抖音中")).FontSize(15).FontWeight(600).TextColor(white)
+					label := onOff(a.isTikTok(), "听音频中", "听抖音中")
+					if s.albumOpen() && s.music == nil {
+						label = "这条图文没有配乐"
+					}
+					ui.Text(c, label).FontSize(15).FontWeight(600).TextColor(white)
 				})
-			} else if s.vp != nil && a.pipOn { // playing in 小窗: a player shows in one place at a time
+			} else if s.opened() && a.pipOn { // playing in 小窗: a player shows in one place at a time
 				if bmp := a.img.get(s.v.Poster); bmp != nil {
 					ui.Image(c, bmp).Fill().Fit(ui.Contain).Opacity(0.3)
 				}
@@ -1085,6 +1109,8 @@ func (a *app) stage(c *ui.Context, p *page) {
 						a.setPip(false)
 					}
 				})
+			} else if s.v.IsAlbum() {
+				a.albumPicture(c, s, &a.mainVideo, 12)
 			} else {
 				if s.vp != nil {
 					a.mainVideo.video(c, s.vp, false, ui.Element{}, 12).Fill().Fit(ui.Contain)
@@ -1094,7 +1120,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 				}
 			}
 			a.slideIn(c, s, poster, a.img, bounds.H)
-			if a.paused && s.vp != nil {
+			if a.paused && s.opened() {
 				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() {
 					ui.Icon(c, iconPlay).Size(60, 60).TextColor(white).Opacity(0.85)
 				})
@@ -1103,8 +1129,19 @@ func (a *app) stage(c *ui.Context, p *page) {
 		if !a.switchStream(s) {
 			a.playbackStatus(c, s)
 		}
+		albumNavHovered := false
+		if s.v.IsAlbum() && !a.listen && !a.pipOn {
+			albumNavHovered = a.albumNav(c, s, bounds.H, alpha, wantControls)
+			if !a.clear {
+				a.livePhotoBadge(c, s)
+			}
+		}
 		at := time.Duration(0)
-		if s.vp != nil { // the sound's clock, or the picture's for a video without
+		switch {
+		case s.albumOpen(): // how long it played on screen, which counts it watched as a video's time does
+			at = s.clock.played(a.clockNow())
+			a.watch(s, at)
+		case s.vp != nil: // the sound's clock, or the picture's for a video without
 			at = s.at()
 			if s.v.Live == nil {
 				if a.watch(s, at) { // after this frame, which is building the stage
@@ -1113,7 +1150,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 				a.loadDanmaku(s, at)
 			}
 		}
-		if s.v.Live == nil {
+		if s.v.Live == nil && !s.v.IsAlbum() {
 			a.ensureSubtitle(s)
 			subAt := at
 			if s.vp == nil {
@@ -1125,7 +1162,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			}
 			a.subtitleOverlay(c, s, subAt, subBottom, bounds.H)
 		}
-		if !a.clear && (s.v.Live == nil || !a.paused) {
+		if !a.clear && !s.v.IsAlbum() && (s.v.Live == nil || !a.paused) {
 			isLive := s.v.Live != nil && a.liveChat != nil
 			clock := func(late time.Duration) time.Duration { // as at: the player's, read again as each frame paints, at the frame's time
 				if s.vp == nil {
@@ -1151,7 +1188,10 @@ func (a *app) stage(c *ui.Context, p *page) {
 				return flying, next
 			})
 		}
-		if s.vp != nil && !a.paused {
+		switch {
+		case albumWait > 0: // the next picture, and 1 s and 2 s in for the comments and 已看
+			c.After(min(albumWait, 500*time.Millisecond))
+		case s.vp != nil && !a.paused:
 			c.After(500 * time.Millisecond) // the time moves on
 		}
 		// 网页全屏 draws no top bar: the stage's top edge moves the window, as
@@ -1159,7 +1199,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		if a.theater && !a.fullScreen() {
 			ui.Box(c.Key("theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
 		}
-		overlayHovered := false
+		overlayHovered := albumNavHovered
 		if !a.clear { // 清屏: the video alone, the bar left to bring the rest back
 			if a.caption(c, p, s, alpha, wantControls) {
 				overlayHovered = true
@@ -1379,6 +1419,10 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, alpha float32, active boo
 // playback when idle and reappears on pointer hover/movement.
 func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float32, active bool) {
 	if alpha <= 0.01 && !active {
+		return
+	}
+	if s.v.IsAlbum() {
+		a.albumControls(c, s, w, alpha, active)
 		return
 	}
 	live := s.v.Live != nil
@@ -1606,13 +1650,21 @@ func (a *app) pipView(c *ui.Context) {
 		if p := a.cur(); p.plays() && p.idx < len(p.list) {
 			s = p.list[p.idx]
 		}
-		if s == nil || s.vp == nil {
+		if s == nil || !s.opened() {
 			box.Center().Children(func() {
 				ui.Text(c, "在主窗口里选一个视频播放").FontSize(13).TextColor(vid.muted)
 			})
 			return
 		}
-		a.pipVideo.video(c, s.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+		if s.albumOpen() { // the picture shown, moving on here too: the main window may draw nothing meanwhile
+			if wait := a.tickAlbum(s, a.clockNow()); wait > 0 {
+				c.After(wait)
+			}
+			a.syncClip()
+			a.albumPicture(c, s, &a.pipVideo, 0)
+		} else {
+			a.pipVideo.video(c, s.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+		}
 		if box.Hovered() || a.paused {
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Height(40).PaddingX(8).Gap(4).AlignItems(ui.Center).
 				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.6), 180).Children(func() {
@@ -1877,10 +1929,18 @@ func blackBars(w, h, r float32) float32 { return max(w-h*r, h-w/r) }
 // outside 网页全屏, where it would take away less than 8 px of black bars,
 // and where the bar has no room for it.
 func (a *app) fitFor(c *ui.Context, vp videoPlayer, sw, base float32, side theaterPanel) *fitAction {
-	if !a.canFit() || vp == nil || sw-base < fitButtonW {
+	if vp == nil {
 		return nil
 	}
 	vw, vh := vp.Size()
+	return a.fitSize(c, vw, vh, sw, base, side)
+}
+
+// fitSize is fitFor for a picture vw by vh, as a 图文 post's shown.
+func (a *app) fitSize(c *ui.Context, vw, vh int, sw, base float32, side theaterPanel) *fitAction {
+	if !a.canFit() || sw-base < fitButtonW {
+		return nil
+	}
 	winW, winH := c.Size() // in 网页全屏 the stage is the window's height
 	if vw <= 0 || vh <= 0 || winW <= 0 || winH <= 0 {
 		return nil
@@ -2436,7 +2496,7 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 						ui.Icon(c, ic).Size(16, 16).TextColor(vid.text)
 					})
 				}
-				if b := square("download", iconDownload, "下载"); s.vp == nil || s.saved == "保存中…" {
+				if b := square("download", iconDownload, onOff(s.v.IsAlbum(), "保存全部图片", "下载")); !canSave(s) {
 					b.Disabled(true).Opacity(0.4)
 				} else if b.Clicked() {
 					a.shareOpen = false
@@ -2453,6 +2513,12 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 	})
 }
 
+// canSave reports whether s can be saved to Downloads now: a video once
+// opened, a 图文 post at once, neither while a save is on its way.
+func canSave(s *slot) bool {
+	return (s.vp != nil || s.v.IsAlbum()) && s.saved != "保存中…"
+}
+
 // moreMenu drops from the rail's 更多: saving the video to Downloads,
 // copying its link, and opening it on the web.
 func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
@@ -2461,7 +2527,7 @@ func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 			Radius(12).Background(ui.Hex("#2b2b2e")).Border(0.5, ui.RGBA(255, 255, 255, 0.14)).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
 			Role(ui.RoleMenu).FocusGroup(ui.Vertical).Label("更多").
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.96}, Exit: &ui.Motion{Scale: 0.98}})
-		label, ic := "下载到「下载」文件夹", iconDownload
+		label, ic := onOff(s.v.IsAlbum(), "保存全部图片到「下载」", "下载到「下载」文件夹"), iconDownload
 		if s.v.Live != nil { // a stream has no file to keep
 			label = ""
 		}
@@ -2472,11 +2538,27 @@ func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 			label, ic = "已下载", iconCheck
 		}
 		if label != "" {
-			if b := menuItem(c, ic, label); s.vp == nil || s.saved == "保存中…" {
+			if b := menuItem(c, ic, label); !canSave(s) {
 				b.Disabled(true).Opacity(0.4)
 			} else if b.Clicked() {
 				a.moreOpen = false
 				a.save(s)
+			}
+		}
+		if len(s.photos()) > 1 {
+			if b := menuItem(c, iconDownload, "保存当前图片"); !canSave(s) {
+				b.Disabled(true).Opacity(0.4)
+			} else if b.Clicked() {
+				a.moreOpen = false
+				a.savePhotos(s, false)
+			}
+		}
+		if ph, _ := s.photoAt(); ph.IsLive() {
+			if b := menuItem(c, iconLivePhoto, "保存实况视频"); !canSave(s) {
+				b.Disabled(true).Opacity(0.4)
+			} else if b.Clicked() {
+				a.moreOpen = false
+				a.saveLiveClip(s)
 			}
 		}
 		if menuItem(c, iconLink, "复制链接").Clicked() {
@@ -2507,12 +2589,32 @@ func menuItem(c *ui.Context, ic *ui.SVG, label string) ui.Element {
 
 func liveRoomURL(webRID string) string { return "https://live.douyin.com/" + webRID }
 
-// videoURL is a video's page on the web.
+// videoURL is a video's page on the web, a 图文 post's /note/.
 func videoURL(v dy.Video) string {
 	if v.Live != nil {
 		return liveRoomURL(v.Live.WebRID)
 	}
-	return "https://www.douyin.com/video/" + v.ID
+	return v.PageURL()
+}
+
+// lengthLabel is what a card says of v's length: 图文 · 9 for a post of
+// pictures, which has none, 实况 · 9 where one of them is 实况.
+func lengthLabel(v dy.Video) string {
+	if !v.IsAlbum() {
+		return clock(v.Duration)
+	}
+	kind := onOff(v.HasLivePhoto(), "实况", "图文")
+	if n := len(v.Album.Photos); n > 1 {
+		return fmt.Sprintf("%s · %d", kind, n)
+	}
+	return kind
+}
+
+// albumBadge marks a 图文 post's cover at its top left, as liveBadge a live room's.
+func albumBadge(c *ui.Context, v dy.Video) {
+	ui.Row(c).Absolute().Top(8).Left(8).Height(20).PaddingX(8).Radius(5).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
+		ui.Text(c, lengthLabel(v)).FontSize(11).FontWeight(700).TextColor(white)
+	})
 }
 
 func (a *app) videoURL(v dy.Video) string {
@@ -3067,7 +3169,7 @@ func (a *app) sheetVideoList(c *ui.Context, sh *sheet, t sheetTab, panelW float3
 			if t == sheetTabMix && v.Mix.Episode > 0 {
 				lead = fmt.Sprintf("第 %d 集", v.Mix.Episode)
 			}
-			b := sideRow(c, fmt.Sprint(i), v.Desc, true, a.img.getSized(v.Cover, thumbEdge), clock(v.Duration), panelW, v.ID == sh.v.ID, func() {
+			b := sideRow(c, fmt.Sprint(i), v.Desc, true, a.img.getSized(v.Cover, thumbEdge), lengthLabel(v), panelW, v.ID == sh.v.ID, func() {
 				subLine(c, lead, v.Likes)
 			})
 			if b.Hovered() {
@@ -3197,7 +3299,10 @@ func (a *app) workCell(c *ui.Context, sh *sheet, v dy.Video, i int, w float32) {
 		ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(14, 6, 5, 6).Gap(3).AlignItems(ui.Center).
 			Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).Children(func() {
 			ui.Icon(c, iconHeart).Size(11, 11).TextColor(white)
-			ui.Text(c, count(v.Likes)).FontSize(11.5).FontWeight(500).TextColor(white).SingleLine()
+			ui.Text(c, count(v.Likes)).FontSize(11.5).FontWeight(500).TextColor(white).SingleLine().Grow(1)
+			if v.IsAlbum() {
+				ui.Text(c, lengthLabel(v)).FontSize(11).FontWeight(500).TextColor(white).SingleLine()
+			}
 		})
 		switch {
 		case playing:
@@ -3565,6 +3670,7 @@ var (
 	iconClose       = strokeIcon(`<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`)
 	iconNext        = strokeIcon(`<path d="m9 18 6-6-6-6"/>`)
 	iconZoomIn      = strokeIcon(`<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6"/><path d="M8 11h6"/>`)
+	iconLivePhoto   = strokeIcon(`<circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="9.25" stroke-dasharray="1.6 2.4"/>`)
 	iconZoomOut     = strokeIcon(`<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M8 11h6"/>`)
 	iconCopy        = strokeIcon(`<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
 	iconSmile       = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1 1.5 2.2 2.2 3.5 2.2s2.5-.7 3.5-2.2"/><circle cx="9" cy="9.5" r=".8" fill="currentColor"/><circle cx="15" cy="9.5" r=".8" fill="currentColor"/>`)

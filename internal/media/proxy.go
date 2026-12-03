@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -300,7 +301,7 @@ func urlExt(rawURL, fallback string) string {
 	}
 	ext := strings.ToLower(path.Ext(u.Path))
 	switch ext {
-	case ".mp4", ".m4v", ".mov", ".m3u8", ".mpd", ".ts", ".m4s", ".aac", ".mp3", ".webm", ".mkv", ".key":
+	case ".mp4", ".m4v", ".m4a", ".mov", ".m3u8", ".mpd", ".ts", ".m4s", ".aac", ".mp3", ".webm", ".mkv", ".key":
 		return ext
 	default:
 		return fallback
@@ -680,6 +681,9 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			route.cachedType = "application/vnd.apple.mpegurl"
 			route.cachedAt = time.Now()
 		} else if vod && !wantManifest {
+			if urlExt(source, "") == "" && strings.Contains(strings.ToLower(ct), "audio/mpeg") {
+				ext = ".mp3"
+			}
 			if resp.StatusCode == http.StatusPartialContent {
 				total, hasTotal := parseContentRangeTotal(resp.Header.Get("Content-Range"))
 				head, rerr := io.ReadAll(io.LimitReader(resp.Body, vodHeadCacheSize))
@@ -742,6 +746,14 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			if route.mkvPlan == nil && rewriteHEV1 && !route.passthrough {
 				patchHEV1InPlace(route.headData)
 			}
+			if os.Getenv("MYDOUYIN_NO_HEAD_CACHE") == "1" {
+				// An A/B of the head cache (#40): the player reads the
+				// upstream as it asks, the preflight having only checked
+				// what the stream is.
+				route.dropHeadRest()
+				route.headData, route.headTotal = nil, 0
+			}
+			VideoDiagf("proxy preflight HTTP %d head=%d total=%d headRest=%v", resp.StatusCode, len(route.headData), route.headTotal, route.headRest != nil)
 		} else {
 			resp.Body.Close()
 		}
@@ -852,6 +864,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		VideoDiagf("proxy %s range=%q cachedHead=false", r.Method, r.Header.Get("Range"))
 		target = route.source
 		if r.Method == http.MethodGet {
 			route.mu.Lock()
@@ -1206,9 +1219,22 @@ func (p *hev1PatchWriter) Flush() error {
 // serveCachedHead serves HEAD and initial Range/GET requests directly from the
 // preflight head buffer in RAM, seamlessly streaming any uncached tail from
 // upstream when a request starts inside the buffer and extends beyond it.
-func (p *streamProxy) serveCachedHead(w http.ResponseWriter, r *http.Request, route *proxyRoute) bool {
+func (p *streamProxy) serveCachedHead(w http.ResponseWriter, r *http.Request, route *proxyRoute) (served bool) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
+	}
+	// MYDOUYIN_VIDEO_DIAG: when the bytes past the head came, and from where.
+	t0 := time.Now()
+	restState := "none"
+	var headWrite, tailFirst time.Duration
+	var fromRest, fromFallback int64
+	if VideoDiag() {
+		defer func() {
+			if served {
+				VideoDiagf("proxy %s range=%q cachedHead=true headRest=%s headWriteMs=%d tailFirstByteMs=%d bytesFromHeadRest=%d bytesFromFallback=%d",
+					r.Method, r.Header.Get("Range"), restState, headWrite.Milliseconds(), tailFirst.Milliseconds(), fromRest, fromFallback)
+			}
+		}()
 	}
 	// Let conditional requests pass through to upstream.
 	if r.Header.Get("If-Range") != "" || r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Modified-Since") != "" {
@@ -1277,16 +1303,20 @@ func (p *streamProxy) serveCachedHead(w http.ResponseWriter, r *http.Request, ro
 	if fl, ok := w.(http.Flusher); ok {
 		fl.Flush()
 	}
+	headWrite = time.Since(t0)
 	pos := headLen
 	if rest := route.takeHeadRest(); rest != nil {
+		restState, tailFirst = "used", time.Since(t0)
 		n, _ := io.CopyN(out, rest, end-pos+1)
 		rest.Close()
 		pos += n
+		fromRest = n
 		// Short of end, the upstream dropped the connection while it
 		// waited, or the player left: ask again from where it got to.
 		if pos > end || r.Context().Err() != nil {
 			return true
 		}
+		restState = "dropped"
 	}
 	reqCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -1306,11 +1336,12 @@ func (p *streamProxy) serveCachedHead(w http.ResponseWriter, r *http.Request, ro
 		return true
 	}
 	defer resp.Body.Close()
+	tailFirst = time.Since(t0)
 	if resp.StatusCode == http.StatusPartialContent {
-		_, _ = io.CopyN(out, resp.Body, end-pos+1)
+		fromFallback, _ = io.CopyN(out, resp.Body, end-pos+1)
 	} else if resp.StatusCode == http.StatusOK {
 		if _, err := io.CopyN(io.Discard, resp.Body, pos); err == nil {
-			_, _ = io.CopyN(out, resp.Body, end-pos+1)
+			fromFallback, _ = io.CopyN(out, resp.Body, end-pos+1)
 		}
 	}
 	return true
