@@ -429,7 +429,7 @@ func (a *app) hgContinueFeed(f *hgFeedState) {
 				continue
 			}
 			f.advance = false
-			a.hgShowFeedSeries(f, next, 1)
+			a.hgShowFeedSeries(f, next, 1, hp.viewing)
 			return
 		}
 		if f.hasMore {
@@ -465,7 +465,7 @@ func (a *app) hgStepSeries(delta int) {
 	f.manualGeneration = f.generation
 	if next < len(f.items) {
 		f.stopped = false
-		a.hgShowFeedSeries(f, next, delta)
+		a.hgShowFeedSeries(f, next, delta, false)
 	} else {
 		f.advance = true
 		a.hgContinueFeed(f)
@@ -518,7 +518,7 @@ func (a *app) hgExitViewing() bool {
 		return false
 	}
 	hp := a.hg.player
-	hp.viewing, hp.seasonAdvance = false, false
+	hp.viewing, hp.seasonAdvance, hp.skipUnavailable = false, false, false
 	hp.drawerOpen = false
 	hp.qualityOpen, hp.speedOpen, hp.volumeOpen, hp.dmSettingsOpen = false, false, false, false
 	hp.feed.advance = false
@@ -531,7 +531,7 @@ func (a *app) hgExitViewing() bool {
 	return true
 }
 
-func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int) {
+func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int, skipUnavailable bool) {
 	h := a.hg
 	outgoing := h.player
 	series := f.items[next]
@@ -584,6 +584,7 @@ func (a *app) hgShowFeedSeries(f *hgFeedState, next, delta int) {
 	a.hgReleaseActivePlayer()
 	hp := a.hgInitPlayer(f.page, series, nil, 0, quality, f)
 	hp.viewing = outgoing.viewing
+	hp.skipUnavailable = skipUnavailable
 	if !restoring {
 		a.hgSaveFeedSnapshot(f)
 	}
@@ -710,7 +711,7 @@ func (a *app) hgConsumeForeground(hp *hgPlayer, result hgForegroundResult) {
 		info = hg.ErrorInfo{Kind: hg.ErrKindContentUnavailable, Message: "本剧暂无可播放内容", Retryable: true}
 	}
 	f.failures++
-	if hp.viewing || info.Kind != hg.ErrKindContentUnavailable || f.failures >= hgFeedMaxFailures {
+	if (hp.viewing && !hp.skipUnavailable) || info.Kind != hg.ErrKindContentUnavailable || f.failures >= hgFeedMaxFailures {
 		f.stopped = true
 		f.advance = false
 		f.manualGeneration = 0
@@ -750,6 +751,10 @@ func (a *app) hgRetryFeed() {
 func (a *app) hgFinishFeedSeason(hp *hgPlayer) {
 	f := hp.feed
 	if f == nil || a.hgActiveFeed() != f || a.hg.player != hp || a.hg.top() != f.page || !hp.viewing || !hp.seasonAdvance || hp.seasonsLoading {
+		return
+	}
+	if hp.seasonAutoPlay && !a.hgReadFeedPreferences().AutoPlay {
+		hp.seasonAdvance = false
 		return
 	}
 	if hp.seasonsErr != nil {

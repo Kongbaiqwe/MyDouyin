@@ -102,6 +102,7 @@ func (h *hgStageHUD) hongguo(key string, now time.Time, px, py float32, over boo
 type hgPlayer struct {
 	feed            *hgFeedState
 	viewing         bool
+	skipUnavailable bool
 	shuffle         bool
 	feedWatch       time.Duration
 	feedResultGen   int
@@ -114,6 +115,7 @@ type hgPlayer struct {
 	seasonsErr      error
 	firstFromStart  bool
 	seasonAdvance   bool
+	seasonAutoPlay  bool
 	series          hg.Series
 	episodes        []hg.Episode
 	seasons         []hg.Season
@@ -1266,6 +1268,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			hp.pl = pl
 			hp.errInfo = hg.ErrorInfo{}
 			hp.finished = false
+			hp.skipUnavailable = false
 
 			startPos := resume
 			if dur := hp.duration(); dur > 2*time.Second && startPos >= dur-time.Second {
@@ -1408,6 +1411,10 @@ func (a *app) hgTogglePlay() {
 }
 
 func (a *app) hgStepEpisode(delta int) {
+	a.hgAdvanceEpisode(delta, false)
+}
+
+func (a *app) hgAdvanceEpisode(delta int, autoPlay bool) {
 	if a.hg == nil || a.hg.player == nil || delta == 0 {
 		return
 	}
@@ -1417,13 +1424,22 @@ func (a *app) hgStepEpisode(delta int) {
 		return
 	}
 	next := hp.epIdx + delta
-	if next < 0 || len(hp.episodes) == 0 {
+	if next < 0 {
+		return
+	}
+	if len(hp.episodes) == 0 {
+		if delta > 0 && hp.viewing && hp.feed != nil && hp.feed.stopped && hp.errInfo.Kind == hg.ErrKindContentUnavailable {
+			hp.lastNav = now
+			hp.feed.stopped, hp.feed.failures = false, 0
+			hp.feed.advance = true
+			a.hgContinueFeed(hp.feed)
+		}
 		return
 	}
 	if next >= len(hp.episodes) {
 		if hp.viewing && !hp.seasonAdvance && !hp.feed.advance {
 			hp.lastNav = now
-			hp.seasonAdvance = true
+			hp.seasonAdvance, hp.seasonAutoPlay = true, autoPlay
 			a.hgFinishFeedSeason(hp)
 		}
 		return
@@ -1454,6 +1470,7 @@ func (a *app) hgSeek(hp *hgPlayer, target time.Duration) {
 	}
 	dur := hp.duration()
 	if hp.feed != nil && dur > 0 && target >= dur {
+		hp.seekMedia(dur)
 		a.hgCompleteEpisode(hp)
 		return
 	}
@@ -1657,7 +1674,7 @@ func (a *app) hgCompleteEpisode(hp *hgPlayer) {
 				return
 			}
 			hp.lastNav = time.Time{}
-			a.hgStepEpisode(1)
+			a.hgAdvanceEpisode(1, true)
 		})
 	}
 	a.hgEnterViewing(hp)

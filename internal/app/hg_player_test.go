@@ -596,6 +596,50 @@ func TestHGPlayerEOFAutoNextAndFinalEpisodeToast(t *testing.T) {
 	}
 }
 
+func TestHGPlayerAutoplayOffDragToEndSeeksBeforeCompletion(t *testing.T) {
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "drag-end"}}}, nil
+		},
+		episodesFn: func(context.Context, string) ([]hg.Episode, error) {
+			return []hg.Episode{{ID: "drag-ep", Index: 1, Duration: time.Minute}}, nil
+		},
+	}, resolveFn: hgFeedTestPlayback}
+	a, _, opened, mu := newHGPlayerTestEnv(t, svc, time.Minute)
+	a.switchMode(modeHongguo)
+	a.ensureHG()
+	a.hgEnsureFeed("channel")
+	hgFeedWait(t, a, func() bool { return a.hg.player.pl.vp != nil })
+	prefs := hg.DefaultFeedPreferences()
+	prefs.AutoPlay = false
+	if err := hg.WriteFeedPreferences(a.hgDir(), prefs); err != nil {
+		t.Fatal(err)
+	}
+	hp := a.hg.player
+	mu.Lock()
+	vp := (*opened)[0].player
+	mu.Unlock()
+	vp.setPos(14 * time.Second)
+	progress := ui.NewTester(func(ctx *ui.Context) {
+		a.hgProgress(ctx, hp, hp.currentPos(), time.Minute)
+	}, 800, 100)
+	progress.Frame()
+	bar, ok := progress.Find("进度")
+	if !ok || bar.W <= 0 {
+		t.Fatal("progress bar not found")
+	}
+	x, y := bar.X+bar.W, bar.Y+bar.H/2
+	progress.Press(bar.X+bar.W*14/60, y)
+	progress.Move(x, y)
+	progress.Release(x, y)
+	if got := vp.Position(); got != time.Minute {
+		t.Fatalf("drag-to-end seek position = %s, want %s", got, time.Minute)
+	}
+	if !hp.viewing || !hp.finished || !hp.paused || hp.currentPos() != time.Minute {
+		t.Fatalf("drag-to-end completion state: viewing=%v finished=%v paused=%v position=%s", hp.viewing, hp.finished, hp.paused, hp.currentPos())
+	}
+}
+
 func TestHGPlayerExpiredPrefetchAndFailedOpenReResolves(t *testing.T) {
 	var rmu sync.Mutex
 	ep1Attempt := 0

@@ -299,6 +299,106 @@ func TestHGFeedEOFContinuesOnceThenStartsNextSeasonAtZero(t *testing.T) {
 	}
 }
 
+func TestHGFeedFinalSeasonSkipsUnavailableRecommendation(t *testing.T) {
+	for _, entry := range []string{"EOF", "down", "down from unavailable"} {
+		t.Run(entry, func(t *testing.T) { testHGFeedUnavailableRecommendation(t, entry) })
+	}
+}
+
+func testHGFeedUnavailableRecommendation(t *testing.T, entry string) {
+	t.Helper()
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "final"}, {ID: "empty"}, {ID: "next"}}}, nil
+		},
+		episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+			if id == "empty" {
+				return nil, nil
+			}
+			return []hg.Episode{{ID: id + "-1", Index: 1}, {ID: id + "-2", Index: 2}}, nil
+		},
+		seasonsFn: func(_ context.Context, id string) ([]hg.Season, error) {
+			return []hg.Season{{SeriesID: id, Current: true}}, nil
+		},
+	}, resolveFn: hgFeedTestPlayback}
+	a, _, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	a.ensureHG()
+	a.hgEnsureFeed("channel")
+	hgFeedWait(t, a, func() bool { return a.hg.player.pl.vp != nil })
+	hp := a.hg.player
+	a.hgEnterViewing(hp)
+	hp.lastNav = time.Time{}
+	a.hgNavigatePlayer(1)
+	hgFeedWait(t, a, func() bool { return hp.epIdx == 1 && hp.pl.vp != nil })
+	hp.lastNav = time.Time{}
+	if entry == "EOF" {
+		hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
+		a.hgTick(hp, time.Minute, time.Minute)
+	} else {
+		if entry == "down from unavailable" {
+			hp.feed.failures = hgFeedMaxFailures - 1
+		}
+		a.hgNavigatePlayer(1)
+	}
+	if entry == "down from unavailable" {
+		hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "empty" && hp.feed.stopped })
+		a.hgNavigatePlayer(1)
+	}
+	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "next" && a.hg.player.pl.vp != nil })
+	if !a.hg.player.viewing || a.hgActiveFeed().index != 2 {
+		t.Fatalf("final-season chain did not skip empty recommendation: viewing=%v index=%d series=%s", a.hg.player.viewing, a.hgActiveFeed().index, a.hg.player.series.ID)
+	}
+}
+
+func TestHGFeedAutoplayOffDuringSeasonLoadStopsCurrentEpisode(t *testing.T) {
+	seasonStarted := make(chan struct{})
+	releaseSeason := make(chan struct{})
+	svc := &playerStubHGService{stubHGService: stubHGService{
+		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "season-one"}}}, nil
+		},
+		episodesFn: func(_ context.Context, _ string) ([]hg.Episode, error) {
+			return []hg.Episode{{ID: "ep-1", Index: 1}}, nil
+		},
+		seasonsFn: func(ctx context.Context, _ string) ([]hg.Season, error) {
+			close(seasonStarted)
+			select {
+			case <-releaseSeason:
+				return []hg.Season{{SeriesID: "season-one", Current: true}, {SeriesID: "season-two"}}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}, resolveFn: hgFeedTestPlayback}
+	a, _, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	a.ensureHG()
+	a.hgEnsureFeed("channel")
+	hgFeedWait(t, a, func() bool { return a.hg.player.pl.vp != nil })
+	hp := a.hg.player
+	select {
+	case <-seasonStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("season request did not start")
+	}
+	hp.viewing = true
+	hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
+	a.hgTick(hp, time.Minute, time.Minute)
+	hgFeedWait(t, a, func() bool { return hp.seasonAdvance })
+	prefs := hg.DefaultFeedPreferences()
+	prefs.AutoPlay = false
+	if err := hg.WriteFeedPreferences(a.hgDir(), prefs); err != nil {
+		t.Fatal(err)
+	}
+	close(releaseSeason)
+	hgFeedWait(t, a, func() bool { return !hp.seasonsLoading })
+	if hp.series.ID != "season-one" || hp.seasonAdvance || !hp.finished || !hp.paused {
+		t.Fatalf("autoplay change was ignored: series=%s seasonAdvance=%v finished=%v paused=%v", hp.series.ID, hp.seasonAdvance, hp.finished, hp.paused)
+	}
+	hp.lastNav = time.Time{}
+	a.hgNavigatePlayer(1)
+	hgFeedWait(t, a, func() bool { return hp.series.ID == "season-two" && hp.pl.vp != nil })
+}
+
 func testHGViewingSeasonChain(t *testing.T, manual bool) {
 	t.Helper()
 	svc := &playerStubHGService{stubHGService: stubHGService{
