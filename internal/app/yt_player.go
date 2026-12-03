@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -610,7 +611,8 @@ func (a *app) ytLoadWatchAndPlay(yp *ytPlayer, resume time.Duration) {
 	wantH := yp.wantHeight
 	svc := y.svc
 	allowAV1 := y.cfg.AllowAV1
-	preferH264 := y.cfg.PreferH264 || !allowAV1
+	pickAV1 := ytPickAV1(allowAV1, wantH)
+	preferH264 := y.cfg.PreferH264 || !pickAV1
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.openYTStream
 	if openFn == nil {
@@ -742,7 +744,7 @@ func (a *app) ytLoadWatchAndPlay(yp *ytPlayer, resume time.Duration) {
 			if ws.ServerABRURL == "" || len(ws.UstreamerConfig) == 0 {
 				err = fmt.Errorf("未获取到 SABR 播放流（可能是受 DRM 保护或受限视频，可点击「浏览器打开」）")
 			} else {
-				vFmt, aFmt := yt.PickFormats(ws.Formats, wantH, preferH264, allowAV1)
+				vFmt, aFmt := yt.PickFormats(ws.Formats, wantH, preferH264, pickAV1)
 				if vFmt == nil {
 					err = fmt.Errorf("未找到可硬件解码的视频轨")
 				} else {
@@ -2096,6 +2098,13 @@ func formatClock(d time.Duration) string {
 }
 
 // ytSupportsAV1Hardware lets SABR pick AV1, and above 1080p, where the system
-// decodes AV1 in hardware and its player pipeline carries it: M3 and later
-// Macs; never Windows, whose MPEG-TS bridge cannot.
-func ytSupportsAV1Hardware() bool { return media.SupportsAV1Hardware() }
+// decodes AV1 in hardware: M3 and later Macs, and Windows with the AV1 Video
+// Extension and a GPU that decodes it, through the muxed fMP4 bridge.
+func ytSupportsAV1Hardware() bool { return media.SABRSupportsAV1() }
+
+// ytPickAV1 is whether a video picks among AV1 formats too: on Windows only
+// for 2K and 4K, which need it, so that 自动 and 1080p and below stay on the
+// H.264 path Windows has played YouTube on all along.
+func ytPickAV1(allowAV1 bool, wantH int) bool {
+	return allowAV1 && (runtime.GOOS != "windows" || wantH > 1080)
+}

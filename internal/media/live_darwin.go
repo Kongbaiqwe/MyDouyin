@@ -38,6 +38,10 @@ func SupportsHEVCHardware() bool { return hevcHardware() }
 // as Macs from M3 on do. AVPlayer plays AV1 in fMP4 HLS there.
 func SupportsAV1Hardware() bool { return av1Hardware() }
 
+// SABRSupportsAV1 reports whether a YouTube SABR stream in AV1 plays: as
+// SupportsAV1Hardware, AVPlayer taking its tracks as they come.
+func SABRSupportsAV1() bool { return av1Hardware() }
+
 var (
 	hevcHardware = sync.OnceValue(func() bool { return vtHardwareDecodes("hvc1") })
 	av1Hardware  = sync.OnceValue(func() bool { return vtHardwareDecodes("av01") })

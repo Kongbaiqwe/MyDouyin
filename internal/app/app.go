@@ -541,12 +541,60 @@ type notes struct {
 	msg      string
 }
 
-// dms is the inbox, and the chat open in it, -1 for the list.
+// dms is the inbox, and the chat open in it, -1 for the list. works are
+// the works its chats share, by ID, read as a chat opens: what the cards
+// show of them that the messages leave out, and what a click plays at once;
+// one asked for and not yet read has no ID.
 type dms struct {
 	chats   []dy.Chat
 	open    int
 	loading bool
 	msg     string
+	works   map[string]dy.Video
+}
+
+// openChat shows chat i of the inbox and reads the works it shares, the
+// latest first, as the latest are what shows.
+func (a *app) openChat(d *dms, i int) {
+	d.open = i
+	if d.works == nil {
+		d.works = map[string]dy.Video{}
+	}
+	var ids []string
+	msgs := d.chats[i].Msgs
+	for j := len(msgs) - 1; j >= 0; j-- {
+		if id := msgs[j].Share.ID; id != "" {
+			if _, asked := d.works[id]; !asked {
+				d.works[id] = dy.Video{}
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	client := a.c
+	go func() {
+		for _, id := range ids {
+			v, err := client.Video(id)
+			a.post(func() {
+				if err != nil || v.ID == "" {
+					delete(d.works, id)
+					return
+				}
+				d.works[id] = v
+			})
+		}
+	}()
+}
+
+// playShare opens what a message shares: at once once read, else when it is.
+func (a *app) playShare(d *dms, s dy.Share) {
+	if v := d.works[s.ID]; v.ID != "" {
+		a.open(&page{title: "视频", done: true, list: []*slot{{v: v}}})
+		return
+	}
+	a.openVideoByID(s.ID, a.c.Video)
 }
 
 // openDMs shows the direct messages, in the place of the comments and the

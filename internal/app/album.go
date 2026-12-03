@@ -283,6 +283,9 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	if left := photoDwell(ph) - s.clock.elapsed(now); left > 0 {
 		return left
 	}
+	if left := a.clipLeft(s, i, ph, now); left > 0 {
+		return left
+	}
 	p := a.cur()
 	switch {
 	case i < n-1:
@@ -300,8 +303,32 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	return photoDwell(next)
 }
 
-// photoDwell is how long ph shows: albumDwell, or a 实况 picture's clip
-// through, up to maxLiveDwell; a shorter clip loops meanwhile.
+// clipLeft is how much longer picture i of s, ph, shown for shown, waits
+// for its clip: the clip's length from its first picture, up to
+// maxLiveDwell, not from the picture's, as a clip slow to open was cut off
+// (a 3 s one that took 2 s showed 1.5 s, #69); while it opens, till
+// maxLiveDwell, then the picture goes on still; a replay, to its end.
+func (a *app) clipLeft(s *slot, i int, ph dy.Photo, now time.Time) time.Duration {
+	c := a.clip
+	if c == nil || c.s != s || c.idx != i || c.done || c.failed {
+		return 0
+	}
+	const poll = 100 * time.Millisecond
+	shown := s.clock.elapsed(now)
+	switch {
+	case !c.replayAt.IsZero() && c.from >= 0:
+		return poll
+	case !c.replayAt.IsZero():
+		return onOff(now.Sub(c.replayAt) < maxLiveDwell, poll, 0)
+	case c.from < 0:
+		return onOff(shown < maxLiveDwell, poll, 0)
+	}
+	return c.from + min(ph.LiveDuration, maxLiveDwell) - shown
+}
+
+// photoDwell is how long ph shows at least: albumDwell, or a 实况
+// picture's clip through, up to maxLiveDwell, which clipLeft holds it for
+// past this when the clip was slow to start.
 func photoDwell(ph dy.Photo) time.Duration {
 	if ph.IsLive() {
 		return max(albumDwell, min(ph.LiveDuration, maxLiveDwell))
@@ -322,6 +349,11 @@ type liveClip struct {
 	// first picture, -1 before; done is the clip played through once.
 	from time.Duration
 	done bool
+	// replay is a play the 实况 badge asked for: it plays through once
+	// whether the slideshow plays or not, timed from started, its first
+	// picture, and the slideshow waits for it.
+	replayAt time.Time
+	started  time.Time
 }
 
 // clipEndMargin is how early a clip that played through gives way to its
@@ -338,15 +370,38 @@ func (a *app) clipDone(c *liveClip, ph dy.Photo) bool {
 	if c.done {
 		return true
 	}
-	shown := c.s.clock.elapsed(a.clockNow())
+	now := a.clockNow()
+	shown := c.s.clock.elapsed(now)
 	if c.from < 0 {
 		if videoPictureReady(c.pl.vp) && c.pl.vp.Playing() {
-			c.from = shown
+			c.from, c.started = shown, now
 		}
 		return false
 	}
-	c.done = ph.LiveDuration > 0 && shown-c.from >= ph.LiveDuration-clipEndMargin
+	played := shown - c.from
+	duration := ph.LiveDuration
+	if !c.replayAt.IsZero() {
+		played = now.Sub(c.started)
+		if duration <= 0 {
+			duration = maxLiveDwell
+		}
+	}
+	c.done = duration > 0 && played >= duration-clipEndMargin
 	return c.done
+}
+
+// replayClip plays the clip of the 实况 picture shown again from its start,
+// as Douyin's press on a Live Photo does: the clip is only 2–3 s, and once
+// played the picture stays still (#69). The clip opens anew, which starts it
+// at 0 on every player, and plays even while the slideshow is paused.
+func (a *app) replayClip() {
+	s, ph, i := a.clipWanted()
+	if s == nil {
+		return
+	}
+	a.closeClip()
+	a.openClip(s, i, ph.LiveVideoURL)
+	a.clip.replayAt = a.clockNow()
 }
 
 // openLiveClip opens a 实况 clip as a video plays, looping. Its sound
@@ -399,8 +454,8 @@ func (a *app) syncClip() {
 		if c.pl.vp.Playing() {
 			c.pl.pause()
 		}
-	case a.albumPlaying(s) != c.pl.vp.Playing():
-		if a.albumPlaying(s) {
+	case (a.albumPlaying(s) || !c.replayAt.IsZero()) != c.pl.vp.Playing():
+		if a.albumPlaying(s) || !c.replayAt.IsZero() {
 			c.pl.play(s.v.Album.MusicURL == "")
 		} else {
 			c.pl.pause()
@@ -511,11 +566,17 @@ func (a *app) livePhotoBadge(c *ui.Context, s *slot) {
 	if a.theater && !a.fullScreen() {
 		top += theaterDragH
 	}
-	ui.Row(c.Key("live-photo")).Absolute().Top(top).Left(14).Height(24).PaddingX(9).Gap(4).Radius(12).AlignItems(ui.Center).
-		Background(ui.RGBA(0, 0, 0, 0.45)).PassThrough().Children(func() {
+	done := a.clip != nil && a.clip.s == s && a.clip.done
+	b := ui.ButtonBase(c.Key("live-photo")).Absolute().Top(top).Left(14).Height(24).PaddingX(9).Gap(4).Radius(12).Row().AlignItems(ui.Center).
+		FocusRing(false).Label("再播一遍实况")
+	b.Background(ui.RGBA(0, 0, 0, onOff[float32](b.Hovered(), 0.65, 0.45)))
+	b.Children(func() {
 		ui.Icon(c, iconLivePhoto).Size(14, 14).TextColor(white)
-		ui.Text(c, "实况").FontSize(12).FontWeight(600).TextColor(white)
+		ui.Text(c, onOff(done || b.Hovered(), "实况 · 再播一遍", "实况")).FontSize(12).FontWeight(600).TextColor(white)
 	})
+	if b.Clicked() {
+		a.replayClip()
+	}
 }
 
 // albumNav is the presses to s's picture before and after, beside the

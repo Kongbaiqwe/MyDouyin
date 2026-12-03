@@ -162,10 +162,13 @@ func extractPoTokenFromReq(body []byte) []byte {
 }
 
 func TestSABRProxyFMP4AndSeek(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows SABR uses MPEG-TS by default; see TestSABRProxyMPEGTS")
-	}
 	vInit, aInit, vSegs, aSegs := makeSynthSABRMedia()
+	codec := "avc1.4D401F"
+	if runtime.GOOS == "windows" {
+		codec = "av01.0.12M.08"
+		vInit = bytes.Replace(vInit, []byte("avc1"), []byte("av01"), 1)
+		vInit = bytes.Replace(vInit, []byte("avcC"), []byte("av1C"), 1)
+	}
 	var edgeCalls atomic.Int32
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -190,7 +193,7 @@ func TestSABRProxyFMP4AndSeek(t *testing.T) {
 		parts = append(parts, umpPart{typ: umpPartNextRequestPolicy, data: nrp.buf})
 
 		if pt == 0 {
-			parts = append(parts, buildSABRFormatInitMetaPart("vid1", 136, 3, 3000, `video/mp4; codecs="avc1.4D401F"`))
+			parts = append(parts, buildSABRFormatInitMetaPart("vid1", 136, 3, 3000, fmt.Sprintf("video/mp4; codecs=%q", codec)))
 			parts = append(parts, buildSABRFormatInitMetaPart("vid1", 140, 3, 3000, `audio/mp4; codecs="mp4a.40.2"`))
 			parts = append(parts, buildSABRMediaParts(1, "vid1", 136, true, 0, 0, 0, vInit)...)
 			parts = append(parts, buildSABRMediaParts(2, "vid1", 140, true, 0, 0, 0, aInit)...)
@@ -213,7 +216,7 @@ func TestSABRProxyFMP4AndSeek(t *testing.T) {
 		StreamingURL:    srv.URL + "/initial",
 		UstreamerConfig: []byte("ustreamer-cfg"),
 		PoToken:         []byte("valid-pot"),
-		Video:           SABRTrack{Itag: 136, Width: 1280, Height: 720, FPS: 30, Bitrate: 1_500_000, Codecs: "avc1.4D401F"},
+		Video:           SABRTrack{Itag: 136, Width: 1280, Height: 720, FPS: 30, Bitrate: 1_500_000, Codecs: codec},
 		Audio:           &SABRTrack{Itag: 140, Bitrate: 128_000, AudioChannels: 2, Codecs: "mp4a.40.2"},
 		Duration:        3 * time.Second,
 	}
@@ -243,6 +246,31 @@ func TestSABRProxyFMP4AndSeek(t *testing.T) {
 	}
 
 	master := string(get("stream.m3u8"))
+	if runtime.GOOS == "windows" {
+		if !strings.Contains(master, `#EXT-X-MAP:URI="init.mp4"`) || !strings.Contains(master, "seg_3.m4s") {
+			t.Fatalf("unexpected muxed playlist:\n%s", master)
+		}
+		init := get("init.mp4")
+		video, err := ParseInitTrack(init)
+		if err != nil || video.Codec != "av1" || !bytes.Contains(init, []byte("av1C")) || !bytes.Contains(init, []byte("mp4a")) {
+			t.Fatalf("muxed AV1/AAC init: %+v (%v)", video, err)
+		}
+		audio, err := ParseInitTrack(aInit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, seq := range []uint32{1, 3} {
+			frag := parseMuxedFragment(t, get(fmt.Sprintf("seg_%d.m4s", seq)), video.Timescale, audio.Timescale)
+			if frag.seqNum != seq || len(frag.video) != 2 || len(frag.audio) != 4 ||
+				frag.vTFDT != uint64(seq-1)*uint64(video.Timescale) || frag.aTFDT != uint64(seq-1)*uint64(audio.Timescale) {
+				t.Fatalf("unexpected muxed fragment for segment %d: %+v", seq, frag)
+			}
+		}
+		if calls := edgeCalls.Load(); calls != 3 {
+			t.Fatalf("expected bootstrap, adjacent audio, and one seek request, got %d", calls)
+		}
+		return
+	}
 	if !strings.Contains(master, "#EXT-X-VERSION:7") || !strings.Contains(master, `URI="audio.m3u8"`) || !strings.Contains(master, "video.m3u8") {
 		t.Fatalf("unexpected fMP4 master playlist:\n%s", master)
 	}

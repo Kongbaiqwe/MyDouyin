@@ -288,6 +288,8 @@ type sabrPlan struct {
 	client  *http.Client
 	headers map[string]string
 	useTS   bool
+	muxed   bool   // both tracks in one fMP4 stream: init.mp4 and seg_N.m4s
+	initMP4 []byte // the muxed stream's init
 	src     SABRSource
 
 	video *sabrTrackState
@@ -423,8 +425,13 @@ func newSABRPlan(ctx, life context.Context, client *http.Client, src *SABRSource
 		return nil, errors.New("media: invalid SABR streaming URL")
 	}
 
-	useTS := src.ForceMPEGTS || runtime.GOOS == "windows"
-	if src.Live && useTS {
+	// Windows plays H.264 and HEVC through MPEG-TS, AV1 (which TS cannot
+	// carry) through one fMP4 stream of both tracks, as the DASH bridge
+	// serves Media Foundation.
+	av1 := strings.HasPrefix(strings.ToLower(src.Video.Codecs), "av01")
+	useTS := src.ForceMPEGTS || (runtime.GOOS == "windows" && !av1)
+	muxed := !useTS && runtime.GOOS == "windows" && av1
+	if src.Live && (useTS || muxed) {
 		return nil, ErrSABRLiveUnsupported
 	}
 	vState := newSABRTrackState(src.Video)
@@ -437,6 +444,7 @@ func newSABRPlan(ctx, life context.Context, client *http.Client, src *SABRSource
 		client:         client,
 		headers:        headers,
 		useTS:          useTS,
+		muxed:          muxed,
 		src:            *src,
 		video:          vState,
 		audio:          aState,
@@ -499,11 +507,11 @@ func newSABRPlan(ctx, life context.Context, client *http.Client, src *SABRSource
 		return p, nil
 	}
 
-	if err := p.finalizeTrackInit(p.video, initMetas[p.video.track.Itag], useTS); err != nil {
+	if err := p.finalizeTrackInit(p.video, initMetas[p.video.track.Itag], useTS || muxed); err != nil {
 		return nil, fmt.Errorf("media: init SABR video track: %w", err)
 	}
 	if p.audio != nil {
-		if err := p.finalizeTrackInit(p.audio, initMetas[p.audio.track.Itag], useTS); err != nil {
+		if err := p.finalizeTrackInit(p.audio, initMetas[p.audio.track.Itag], useTS || muxed); err != nil {
 			return nil, fmt.Errorf("media: init SABR audio track: %w", err)
 		}
 	}
@@ -513,6 +521,16 @@ func newSABRPlan(ctx, life context.Context, client *http.Client, src *SABRSource
 			return nil, fmt.Errorf("media: MPEG-TS SABR bridge requires H.264/HEVC video (got %q)", p.video.track.Codecs)
 		}
 		p.masterM3U8 = buildSABRTSPlaylist(p.video)
+	} else if muxed {
+		if p.audio != nil && (p.audio.meta == nil || p.audio.meta.Codec != "aac") {
+			return nil, fmt.Errorf("media: muxed fMP4 SABR bridge requires AAC audio (got %q)", p.audio.track.Codecs)
+		}
+		init, err := p.muxedInit()
+		if err != nil {
+			return nil, err
+		}
+		p.initMP4 = init
+		p.masterM3U8 = buildSABRFMP4MediaPlaylist(p.video, "init.mp4", "seg_")
 	} else {
 		p.masterM3U8 = buildSABRFMP4MasterPlaylist(p.video, p.audio)
 		p.videoM3U8 = buildSABRFMP4MediaPlaylist(p.video, "video_init.mp4", "video_seg_")
@@ -1235,6 +1253,22 @@ func (p *sabrPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 		serveM3U8(w, r, buildSABRLivePlaylist(p.video, "video_init.mp4", "video_seg_"))
 	case p.src.Live && leaf == "audio.m3u8" && p.audio != nil:
 		serveM3U8(w, r, buildSABRLivePlaylist(p.audio, "audio_init.mp4", "audio_seg_"))
+	case p.muxed && leaf == "init.mp4":
+		serveBytes(w, r, "video/mp4", p.initMP4)
+	case p.muxed && strings.HasPrefix(leaf, "seg_") && strings.HasSuffix(leaf, ".m4s"):
+		idx, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(leaf, "seg_"), ".m4s"))
+		if err != nil || idx < 1 || idx > p.video.numSegs {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := p.muxedSegment(ctx, idx-1)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		serveBytes(w, r, "video/iso.segment", data)
+	case p.muxed:
+		http.NotFound(w, r)
 	case !p.useTS && leaf == "video.m3u8":
 		serveM3U8(w, r, p.videoM3U8)
 	case !p.useTS && leaf == "audio.m3u8" && p.audio != nil:
@@ -1469,6 +1503,39 @@ func buildSABRFMP4MediaPlaylist(ts *sabrTrackState, initURI, segPrefix string) s
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	return b.String()
+}
+
+// muxedInit is the init of the muxed fMP4 stream.
+func (p *sabrPlan) muxedInit() ([]byte, error) {
+	var aInit []byte
+	var aMeta *InitTrackMeta
+	if p.audio != nil {
+		aInit, aMeta = p.audio.initData, p.audio.meta
+	}
+	return buildDASHMuxedInit(p.video.initData, p.video.meta, aInit, aMeta, p.video.track.Width, p.video.track.Height)
+}
+
+// muxedSegment is the video's segment i (0-based) as one fMP4 fragment, the
+// audio of its time muxed in, as serveTSSegment cuts it for MPEG-TS.
+func (p *sabrPlan) muxedSegment(ctx context.Context, i int) ([]byte, error) {
+	cum, n := p.video.cumDurSec, p.video.numSegs
+	raw, err := p.getSegment(ctx, p.video, i+1)
+	if err != nil {
+		return nil, err
+	}
+	vSamples, err := ParseMoofSegment(raw, p.video.meta)
+	if err != nil {
+		return nil, err
+	}
+	var aMeta *InitTrackMeta
+	var aSamples []fMP4Sample
+	if p.audio != nil {
+		aMeta = p.audio.meta
+		if aSamples, err = p.loadAudioSamplesForWindow(ctx, cum[i], cum[i+1], i == 0, i == n-1); err != nil {
+			return nil, err
+		}
+	}
+	return muxDASHSegmentToFMP4(uint32(i+1), p.video.meta, vSamples, aMeta, aSamples)
 }
 
 func buildSABRTSPlaylist(v *sabrTrackState) string {
