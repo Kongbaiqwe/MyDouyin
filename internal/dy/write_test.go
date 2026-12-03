@@ -12,41 +12,116 @@ import (
 	"time"
 )
 
-func TestShareRecipientUsesUniqueAvatar(t *testing.T) {
+func TestShareRecipientUsesAccountID(t *testing.T) {
+	selected := User{ID: "selected", Avatar: "https://cdn.example/aweme-avatar/old-avatar~small.jpeg"}
+	updated := User{ID: selected.ID, Avatar: "https://cdn.example/aweme-avatar/new-avatar~small.jpeg"}
+	other := User{ID: "other", Avatar: selected.Avatar}
+	if key, err := shareRecipientAvatar([]User{updated, other}, selected.ID); err != nil || key != "new-avatar" {
+		t.Fatalf("refreshed recipient avatar = %q, %v", key, err)
+	}
+	other.Avatar = updated.Avatar
+	if _, err := shareRecipientAvatar([]User{updated, other}, selected.ID); err == nil {
+		t.Fatal("preflight accepted a shared avatar")
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node.js is required to execute the share panel JavaScript fixture")
 	}
 	const fixture = `
 const assert = require("node:assert/strict");
-const leaves = (row, text) => row.labels.filter(label => label.text === text);
-const makeRow = (name, avatar) => {
-  const button = { text: "分享" };
-  const row = { labels: [{ text: name }, button] };
-  const img = { src: "https://cdn.example/aweme-avatar/" + avatar + "~small.jpeg",
-                parentElement: row, getBoundingClientRect: () => ({ width: 40 }) };
-  row.querySelectorAll = () => [img];
-  return { button, img, row };
+class Element {
+  constructor(parent, text) { this.parent = parent; this.text = text; }
+  contains(node) { return node === this || !!node.parent && this.contains(node.parent); }
+}
+const panel = new Element();
+const list = new Element(panel);
+const root = { tag: 3, stateNode: {} };
+root.stateNode.current = root;
+const listFiber = { stateNode: list, return: root, memoizedProps: {} };
+const makeRow = (id, name, avatar, hasButton = true) => {
+  const row = new Element(list);
+  row.name = name;
+  row.avatar = avatar;
+  row.fiber = { stateNode: row, return: listFiber, memoizedProps: {user: {sec_uid: id}} };
+  if (hasButton) {
+    row.button = new Element(row, "分享");
+    row.button.__reactFiber$test = { stateNode: row.button, return: row.fiber, memoizedProps: {} };
+  }
+  return row;
 };
-const namesake = makeRow("当前昵称", "other");
-const target = makeRow("旧昵称", "target");
-const duplicate = makeRow("另一个人", "target");
-const panel = { querySelectorAll: tag => tag === "img" ? images : [] };
-for (const entry of [namesake, target, duplicate]) entry.row.parentElement = panel;
-let images = [namesake.img, target.img];
-assert.equal(recipientButton(panel, "target"), target.button);
-assert.equal(recipientButton(panel, ""), "not listed");
-images = [namesake.img];
-assert.equal(recipientButton(panel, "target"), "not listed");
-images = [namesake.img, target.img, duplicate.img];
-assert.equal(recipientButton(panel, "target"), "ambiguous");
-target.row.labels = [];
-target.row.parentElement = { parentElement: panel, labels: [namesake.button], querySelectorAll: () => [target.img, namesake.img] };
-images = [namesake.img, target.img];
-assert.equal(recipientButton(panel, "target"), "not listed");
+const leaves = (panel, text) => rows.flatMap(row => row.button?.text === text ? [row.button] : []);
+const wrong = makeRow("other", "当前昵称", "old-avatar");
+const target = makeRow("selected", "旧昵称", "new-avatar");
+const match = () => recipientButton(panel, list, "selected");
+let rows = [wrong, target];
+assert.equal(match(), target.button);
+assert.equal(recipientButton(panel, list, ""), "not listed");
+rows = [wrong];
+assert.equal(match(), "not listed");
+rows = [makeRow("selected", "甲", "new-avatar", false), makeRow("other", "乙", "svg")];
+assert.equal(match(), "not listed");
+rows = [target];
+assert.equal(match(), target.button);
+rows.push(makeRow("late", "迟挂载", "new-avatar"));
+assert.equal(match(), target.button);
+rows.push(makeRow("selected", "重复账号", "new-avatar"));
+assert.equal(match(), "ambiguous");
+rows = [target];
+listFiber.memoizedProps = {user: {sec_uid: "selected"}};
+target.fiber.memoizedProps = {};
+assert.equal(match(), "not listed");
+const stale = target.button.__reactFiber$test;
+stale.return = {memoizedProps: {user: {sec_uid: "selected"}}, return: {tag: 3, stateNode: root.stateNode}};
+stale.alternate = {stateNode: target.button, return: wrong.fiber, memoizedProps: {}};
+assert.equal(match(), "not listed");
+const header = new Element(panel, "分享给朋友");
+header.parentElement = panel;
+const icon = {click() {}, dispatchEvent() {}};
+const image = (top) => ({src: "https://cdn.example/aweme-avatar/new-avatar~small.jpeg",
+  getBoundingClientRect: () => ({width: 40, top: top - list.scrollTop})});
+const late = makeRow("late", "迟挂载", "new-avatar");
+for (const button of [header, target.button, late.button]) {
+  button.children = [];
+  button.textContent = button.text;
+  button.getBoundingClientRect = () => ({width: 40});
+  button.querySelector = () => null;
+}
+const targetAction = target.button.__reactFiber$test;
+targetAction.return = target.fiber;
+target.fiber.memoizedProps = {user: {sec_uid: "selected"}};
+let scroll = 0;
+Object.defineProperty(list, "scrollTop", {get: () => scroll, set: top => {scroll = Math.min(100, top);}});
+list.scrollHeight = 200;
+list.clientHeight = 100;
+list.children = [{}];
+list.getBoundingClientRect = () => ({top: 0});
+let mountDuplicate = true;
+list.querySelectorAll = tag => tag === "img" ? (scroll === 100 && mountDuplicate ? [image(120)] : [image(20)]) : [];
+panel.querySelector = tag => tag === "input" ? {} : null;
+panel.querySelectorAll = () => scroll === 100 && mountDuplicate ? [list, late.button] : [list, target.button];
+const document = {querySelector: () => icon, querySelectorAll: tag => tag === "*" ? [header] : []};
+const getComputedStyle = node => ({overflowY: node === list ? "auto" : "visible"});
+const window = {fetch() {}};
+class XMLHttpRequest {}
+class MouseEvent {}
+const setTimeout = callback => callback();
+let clicked = 0;
+target.button.click = () => { clicked++; window.__mdShare = {ok: true, dry: true}; };
+late.button.click = () => assert.fail("clicked a different account");
 `
 	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(shareRecipientJS + fixture)
+	cmd.Stdin = strings.NewReader(shareRecipientJS + fixture + `
+const run = async (name, secUID, avatar, dry) => {
+` + shareJS + `
+};
+(async () => {
+  assert.match((await run("selected", "selected", "new-avatar", true)).reply, /相同头像/);
+  assert.equal(clicked, 0);
+  mountDuplicate = false;
+  assert.equal((await run("selected", "selected", "new-avatar", true)).dry, true);
+  assert.equal(clicked, 1);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+`)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("share recipient fixture: %v\n%s", err, out)
 	}

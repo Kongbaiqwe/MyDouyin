@@ -204,6 +204,48 @@ func TestCommentComposeImageUploadAndErrorRetention(t *testing.T) {
 	}
 }
 
+func TestCommentLoginExpiryDiscardsShareFriends(t *testing.T) {
+	for _, source := range []string{"publish", "upload"} {
+		t.Run(source, func(t *testing.T) {
+			old := make(chan struct{})
+			defer close(old)
+			a := &app{signedIn: true, loginOpen: true, posted: make(chan func(), 2)}
+			a.friendsToShare = func() ([]dy.User, error) {
+				<-old
+				return []dy.User{{ID: "old"}}, nil
+			}
+			a.loadShareFriends()
+			a.shareFriends = []dy.User{{ID: "cached"}}
+			a.shareOrder = a.shareFriends
+			a.shareMsg = "previous error"
+			a.shared = map[string]string{"video|cached": "done"}
+			sh := &sheet{v: dy.Video{ID: "video"}}
+			sh.draft.buf.Set("comment")
+			a.publishComment = func(dy.PublishCommentReq) (dy.Comment, error) {
+				return dy.Comment{}, dy.ErrNeedLogin
+			}
+			if source == "upload" {
+				a.attachCommentImageBytes(sh, samplePNG(t, 64, 64), "shot.png", false)
+				a.uploadCommentImage = func([]byte, string, string, dy.CommentImage) (dy.CommentImage, error) {
+					return dy.CommentImage{}, dy.ErrNeedLogin
+				}
+			}
+			a.sendComment(sh)
+			drainPosted(t, a.posted)
+			if a.signedIn || a.shareSession != 1 || a.shareFriends != nil || a.shareOrder != nil || a.shareLoading || a.shareMsg != "" || a.shared != nil {
+				t.Fatal("comment login expiry left share state from the old session")
+			}
+			a.signedIn = true
+			a.shareLoading = true
+			old <- struct{}{}
+			drainPosted(t, a.posted)
+			if a.shareFriends != nil || !a.shareLoading {
+				t.Fatal("late response changed the new session's share state")
+			}
+		})
+	}
+}
+
 func TestPrepareCommentImageReencodesGIFToJPEG(t *testing.T) {
 	palImg := image.NewPaletted(image.Rect(0, 0, 64, 48), color.Palette{color.Black, color.White})
 	var buf bytes.Buffer

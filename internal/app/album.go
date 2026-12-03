@@ -692,8 +692,6 @@ func (a *app) openPhotoViewer(s *slot) {
 	}
 	a.openPicViewer(a.photos, pics, i)
 	a.picViewer.label = "查看原图"
-	a.picViewer.saveTitle = "保存图片"
-	a.picViewer.saveBase = "photo"
 	a.picViewer.fullEdge = photoEdge
 }
 

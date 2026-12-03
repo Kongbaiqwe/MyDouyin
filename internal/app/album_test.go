@@ -463,8 +463,13 @@ func TestAlbumNavPinsHUDAndPhotoViewer(t *testing.T) {
 	if !a.picViewer.open || !a.paused || fm.Playing() {
 		t.Fatalf("viewer open=%v paused=%v music=%v", a.picViewer.open, a.paused, fm.Playing())
 	}
-	if a.picViewer.label != "查看原图" || a.picViewer.saveTitle != "保存图片" || a.picViewer.fullEdge != photoEdge {
-		t.Fatalf("viewer metadata: label=%q saveTitle=%q fullEdge=%d", a.picViewer.label, a.picViewer.saveTitle, a.picViewer.fullEdge)
+	if a.picViewer.label != "查看原图" || a.picViewer.fullEdge != photoEdge {
+		t.Fatalf("viewer metadata: label=%q fullEdge=%d", a.picViewer.label, a.picViewer.fullEdge)
+	}
+	for _, node := range tt.AccessAll() {
+		if node.Name == "保存图片" {
+			t.Fatal("photo viewer still offers saving")
+		}
 	}
 }
 

@@ -619,6 +619,7 @@ func (a *app) sendComment(sh *sheet) {
 	img := sh.draft.image
 	videoID := sh.v.ID
 	uid := a.me.UID
+	session := a.shareSession
 	meID, meName, meAvatar := a.me.ID, a.me.Name, a.me.Avatar
 	upload := a.uploadCommentImage
 	if upload == nil && a.c != nil {
@@ -652,9 +653,8 @@ func (a *app) sendComment(sh *sheet) {
 			if err != nil {
 				a.post(func() {
 					sh.draft.sending = false
-					if errors.Is(err, dy.ErrNeedLogin) {
-						a.signedIn = false
-						a.openLogin()
+					if errors.Is(err, dy.ErrNeedLogin) && session == a.shareSession {
+						a.applyLoginRecheck("", loginCheckInvalid)
 					}
 					sh.draft.err = err.Error()
 				})
@@ -680,6 +680,7 @@ func (a *app) sendComment(sh *sheet) {
 				switch {
 				case errors.Is(err, tiktok.ErrNeedLogin):
 					a.signedIn = false
+					a.resetShareFriends()
 					a.openTikTokLogin()
 					sh.draft.err = err.Error()
 				case errors.Is(err, tiktok.ErrVerify):
@@ -688,8 +689,9 @@ func (a *app) sendComment(sh *sheet) {
 						sh.draft.err = "验证已完成，请再点发送"
 					})
 				case errors.Is(err, dy.ErrNeedLogin):
-					a.signedIn = false
-					a.openLogin()
+					if session == a.shareSession {
+						a.applyLoginRecheck("", loginCheckInvalid)
+					}
 					sh.draft.err = err.Error()
 				case errors.Is(err, dy.ErrVerify):
 					sh.draft.err = "需要完成验证，验证后请再点发送"

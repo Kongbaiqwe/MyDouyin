@@ -2,10 +2,6 @@ package app
 
 import (
 	"fmt"
-	"net/url"
-	"os"
-	"path"
-	"strings"
 
 	"douyin/internal/dy"
 	"github.com/egoist/mygo"
@@ -13,18 +9,15 @@ import (
 )
 
 // picViewer shows a comment's pictures in the app, in any mode: img is the
-// cache of the mode they came from, which loads, copies and saves them.
+// cache of the mode they came from, which loads and copies them.
 type picViewer struct {
-	open      bool
-	img       *images
-	pics      []dy.CommentPic
-	idx       int
-	zoom      float32
-	saving    bool
-	label     string // dialog label; defaults to "查看评论图片"
-	saveTitle string // OS save dialog title; defaults to "保存评论图片"
-	saveBase  string // default save filename stem; defaults to "comment"
-	fullEdge  int    // decode edge for full image; defaults to commentFullEdge
+	open     bool
+	img      *images
+	pics     []dy.CommentPic
+	idx      int
+	zoom     float32
+	label    string // dialog label; defaults to "查看评论图片"
+	fullEdge int    // decode edge for full image; defaults to commentFullEdge
 }
 
 func (a *app) openPicViewer(img *images, pics []dy.CommentPic, idx int) {
@@ -152,9 +145,6 @@ func (a *app) picViewerDialog(c *ui.Context) {
 			if toolBtn("copy-pic", iconCopy, "复制图片") {
 				a.copyCommentPic(fullURL)
 			}
-			if toolBtn("save-pic", iconDownload, "保存图片") {
-				a.saveCommentPic(fullURL)
-			}
 			if toolBtn("close-pic", iconClose, "关闭图片预览") {
 				v.open = false
 			}
@@ -242,61 +232,4 @@ func (a *app) copyCommentPic(rawURL string) {
 			}
 		})
 	}()
-}
-
-func (a *app) saveCommentPic(rawURL string) {
-	im := a.picViewer.img
-	if im == nil || rawURL == "" || a.picViewer.saving {
-		return
-	}
-	a.picViewer.saving = true
-	win := a.win
-	saveTitle := a.picViewer.saveTitle
-	if saveTitle == "" {
-		saveTitle = "保存评论图片"
-	}
-	saveBase := a.picViewer.saveBase
-	if saveBase == "" {
-		saveBase = "comment"
-	}
-	go func() {
-		defer a.post(func() { a.picViewer.saving = false })
-		data, err := im.fetch(rawURL)
-		if err != nil {
-			a.post(func() { a.toast = "下载图片失败：" + err.Error() })
-			return
-		}
-		ext := guessImageExt(rawURL, data)
-		dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Parent:      win,
-			Title:       saveTitle,
-			DefaultPath: saveBase + ext,
-		})
-		if err != nil || dest == "" {
-			return
-		}
-		if err := os.WriteFile(dest, data, 0o644); err != nil {
-			a.post(func() { a.toast = "保存失败：" + err.Error() })
-			return
-		}
-		a.post(func() { a.toast = "已保存图片" })
-	}()
-}
-
-func guessImageExt(rawURL string, data []byte) string {
-	if u, err := url.Parse(rawURL); err == nil {
-		if ext := strings.ToLower(path.Ext(u.Path)); ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" || ext == ".gif" {
-			return ext
-		}
-	}
-	if len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n" {
-		return ".png"
-	}
-	if len(data) >= 4 && string(data[:4]) == "GIF8" {
-		return ".gif"
-	}
-	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
-		return ".webp"
-	}
-	return ".jpg"
 }

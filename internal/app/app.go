@@ -869,6 +869,7 @@ func (a *app) resetShareFriends() {
 	a.shareSession++
 	a.shareFriends, a.shareOrder = nil, nil
 	a.shareLoading, a.shareMsg = false, ""
+	a.shared = nil
 }
 
 // loadShareFriends asks again whom Douyin's share panel offers, as the
@@ -883,7 +884,7 @@ func (a *app) loadShareFriends() {
 	go func() {
 		us, err := fetch()
 		a.post(func() {
-			if session != a.shareSession {
+			if session != a.shareSession || !a.signedIn {
 				return
 			}
 			a.shareLoading = false
@@ -907,11 +908,15 @@ func (a *app) shareTo(v dy.Video, u dy.User) {
 		a.shared = map[string]string{}
 	}
 	key := v.ID + "|" + u.ID
+	session := a.shareSession
 	a.shared[key] = "sending"
 	go func() {
 		err := a.sendShare(v, u)
 		sentAt := time.Now()
 		a.post(func() {
+			if session != a.shareSession {
+				return
+			}
 			if err != nil {
 				delete(a.shared, key)
 				a.toast = "没分享给" + u.Name + "：" + err.Error()
