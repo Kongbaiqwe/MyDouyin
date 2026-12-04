@@ -210,6 +210,15 @@ func (s hgFeedSignalSnapshot) hasDislikedLabel(labels []string) bool {
 	return false
 }
 
+func hgHasNormalizedDislikedLabel(labels, disliked []string) bool {
+	for _, label := range disliked {
+		if slices.Contains(labels, label) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s hgFeedSignalSnapshot) enrich(ctx context.Context, svc hg.Service, candidates []hg.Series) {
 	if len(candidates) == 0 || (hgFeedPersonalizationOff(s.prefs) && len(s.prefs.Disliked) == 0) {
 		return
@@ -295,6 +304,11 @@ func (s hgFeedSignalSnapshot) rank(items []hg.Series, offset int, reasons map[st
 		slices.SortStableFunc(items, func(left, right hg.Series) int { return position(left) - position(right) })
 	}
 	scores := map[string]int{}
+	var dislikedBuffer [8]string
+	disliked := dislikedBuffer[:0]
+	for _, label := range s.prefs.Disliked {
+		disliked = append(disliked, strings.ToLower(strings.TrimSpace(label)))
+	}
 	var labelBuffer [8]string
 	labels := labelBuffer[:0]
 	for _, item := range items {
@@ -302,7 +316,7 @@ func (s hgFeedSignalSnapshot) rank(items []hg.Series, offset int, reasons map[st
 			continue
 		}
 		labels = hgAppendFeedLabels(labels[:0], item)
-		if s.hasDislikedLabel(labels) {
+		if hgHasNormalizedDislikedLabel(labels, disliked) {
 			continue
 		}
 		bestScore := scores[item.ID]
