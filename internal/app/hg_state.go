@@ -64,13 +64,13 @@ var (
 	hgDiscoverChannels = []string{"推荐", "真人剧", "漫剧"}
 	hgSearchFilters    = []struct {
 		label string
-		value string
+		value hg.SearchFilter
 	}{
-		{label: "全部", value: ""},
-		{label: "真人剧", value: "真人剧"},
-		{label: "漫剧", value: "漫剧"},
-		{label: "AI剧", value: "AI剧"},
-		{label: "影视剧", value: "影视剧"},
+		{label: "全部", value: hg.SearchAll},
+		{label: "真人剧", value: hg.SearchShortPlay},
+		{label: "漫剧", value: hg.SearchComic},
+		{label: "AI剧", value: hg.SearchAIComic},
+		{label: "影视剧", value: hg.SearchFilm},
 	}
 )
 
@@ -147,7 +147,7 @@ type hgPage struct {
 
 	// hgPageSearch
 	query        string
-	searchFilter string
+	searchFilter hg.SearchFilter
 	results      *hgSeriesList
 
 	// hgPageDetail
@@ -772,21 +772,16 @@ func (a *app) hgSearch(query string) {
 	a.hgLoadSearch(p, true)
 }
 
-func hgKeywordGenre(genre string) string {
+func hgKeywordGenre(genre string) hg.SearchFilter {
 	switch genre {
 	case "short_play":
-		return "真人剧"
+		return hg.SearchShortPlay
 	case "comic_series":
-		return "漫剧"
+		return hg.SearchComic
 	case "ai_series":
-		return "AI剧"
+		return hg.SearchAIComic
 	}
-	for _, option := range hgSearchFilters {
-		if option.value == genre {
-			return option.value
-		}
-	}
-	return ""
+	return hg.SearchAll
 }
 
 func (a *app) hgClearSearch() {
@@ -812,7 +807,7 @@ func (a *app) hgClearSearch() {
 	a.hgEnsureFindLoaded()
 }
 
-func (a *app) hgSetSearchFilter(p *hgPage, filter string) {
+func (a *app) hgSetSearchFilter(p *hgPage, filter hg.SearchFilter) {
 	if p == nil || p.kind != hgPageSearch {
 		return
 	}
@@ -836,14 +831,10 @@ func (a *app) hgLoadSearch(p *hgPage, reset bool) {
 	}
 	l.loading = true
 	l.err = hg.ErrorInfo{}
-	var filters []string
-	if p.searchFilter != "" {
-		filters = []string{p.searchFilter}
-	}
-	gen, q, cursor, svc := l.gen, p.query, l.cursor, h.svc
+	gen, q, cursor, filter, svc := l.gen, p.query, l.cursor, p.searchFilter, h.svc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
-		page, err := svc.Search(ctx, q, cursor, filters)
+		page, err := svc.Search(ctx, q, cursor, filter)
 		cancel()
 		a.post(func() {
 			if a.hg != h || l.gen != gen {
@@ -1725,7 +1716,7 @@ func (a *app) hgLoadPersonWorks(p *hgPage, reset bool) {
 		if uid != "" {
 			page, err = svc.PersonWorks(ctx, uid, cursor)
 		} else {
-			page, err = svc.Search(ctx, name, cursor, nil)
+			page, err = svc.Search(ctx, name, cursor, hg.SearchAll)
 		}
 		cancel()
 		a.post(func() {

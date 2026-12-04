@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -574,18 +575,20 @@ func (f *fakeClip) shut() bool    { return f.dec.closed.Load() }
 // clipOpener opens fakeClips: those of fail's addresses fail, and with gate
 // each open waits for it, for its context too unless deaf.
 type clipOpener struct {
-	mu     sync.Mutex
-	opened []*fakeClip
-	tries  []string
-	fail   map[string]bool
-	length map[string]time.Duration
-	gate   chan struct{}
-	deaf   bool
+	mu        sync.Mutex
+	opened    []*fakeClip
+	tries     []string
+	preloaded []*media.WarmVideo
+	fail      map[string]bool
+	length    map[string]time.Duration
+	gate      chan struct{}
+	deaf      bool
 }
 
-func (o *clipOpener) open(ctx context.Context, url string, _ media.StreamOptions) (players, error) {
+func (o *clipOpener) open(ctx context.Context, url string, _ media.StreamOptions, preload *media.WarmVideo) (players, error) {
 	o.mu.Lock()
 	o.tries = append(o.tries, url)
+	o.preloaded = append(o.preloaded, preload)
 	o.mu.Unlock()
 	if o.gate != nil {
 		if o.deaf {
@@ -610,6 +613,7 @@ func (o *clipOpener) open(ctx context.Context, url string, _ media.StreamOptions
 	if err != nil {
 		return players{}, err
 	}
+	vp.Pause()
 	f := &fakeClip{vp: vp, dec: dec, url: url}
 	o.mu.Lock()
 	o.opened = append(o.opened, f)
@@ -1101,5 +1105,232 @@ func TestLivePhotoSameFrameTransition(t *testing.T) {
 	tt.Frame()
 	if s.clock.idx != 2 || tt.HasText("实况") || a.clip != nil {
 		t.Fatalf("after advancing to still slide: idx=%d badge=%v clip=%+v", s.clock.idx, tt.HasText("实况"), a.clip)
+	}
+}
+
+// clipPreloader records preloadLivePhoto calls and backs each WarmVideo with a
+// local HTTP request that unblocks when WarmVideo.Close cancels its context.
+type clipPreloader struct {
+	mu      sync.Mutex
+	urls    []string
+	assets  []*media.WarmVideo
+	started []chan struct{}
+	closed  []*atomic.Bool
+	ts      *httptest.Server
+}
+
+func newClipPreloader(t *testing.T) *clipPreloader {
+	t.Helper()
+	stop := make(chan struct{})
+	p := &clipPreloader{}
+	p.ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var idx int
+		fmt.Sscanf(r.URL.Path, "/%d.mp4", &idx)
+		p.mu.Lock()
+		var ch chan struct{}
+		var flag *atomic.Bool
+		if idx >= 0 && idx < len(p.started) {
+			ch, flag = p.started[idx], p.closed[idx]
+		}
+		p.mu.Unlock()
+		if ch != nil {
+			select {
+			case <-ch:
+			default:
+				close(ch)
+			}
+		}
+		select {
+		case <-r.Context().Done():
+			if flag != nil {
+				flag.Store(true)
+			}
+		case <-stop:
+		}
+	}))
+	t.Cleanup(func() {
+		close(stop)
+		p.ts.Close()
+	})
+	return p
+}
+
+func (p *clipPreloader) preload(ctx context.Context, url string, opts media.StreamOptions) *media.WarmVideo {
+	p.mu.Lock()
+	idx := len(p.urls)
+	p.urls = append(p.urls, url)
+	ch := make(chan struct{})
+	flag := &atomic.Bool{}
+	p.started = append(p.started, ch)
+	p.closed = append(p.closed, flag)
+	p.mu.Unlock()
+
+	opts.Client = p.ts.Client()
+	w := media.PreloadStream(ctx, fmt.Sprintf("%s/%d.mp4", p.ts.URL, idx), opts)
+	p.mu.Lock()
+	p.assets = append(p.assets, w)
+	p.mu.Unlock()
+	return w
+}
+
+func (p *clipPreloader) snapshot() ([]string, []*media.WarmVideo) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.urls), slices.Clone(p.assets)
+}
+
+func (p *clipPreloader) waitStarted(t *testing.T, idx int) {
+	t.Helper()
+	p.mu.Lock()
+	ch := p.started[idx]
+	p.mu.Unlock()
+	select {
+	case <-ch:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("preload %d did not start", idx)
+	}
+}
+
+func (p *clipPreloader) isClosed(idx int) bool {
+	p.mu.Lock()
+	flag := p.closed[idx]
+	p.mu.Unlock()
+	return flag.Load()
+}
+
+// Viewing slide 0 (still or live) when slide 1 is a 实况 photo preloads slide
+// 1 once without opening a second decoder; advancing to slide 1 consumes that
+// WarmVideo and closes it once open completes.
+func TestLivePhotoPreloadsNextSlide(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lives map[int]time.Duration
+	}{
+		{"still-to-live", map[int]time.Duration{1: 3 * time.Second}},
+		{"live-to-live", map[int]time.Duration{0: 3 * time.Second, 1: 3 * time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := &clipOpener{}
+			pl := newClipPreloader(t)
+			v := liveAlbum("p", 3, "", tc.lives)
+			a, tt, _ := newAlbumAppWith(t, func(a *app) {
+				a.openLivePhoto = o.open
+				a.preloadLivePhoto = pl.preload
+			}, v)
+			run(a, tt, 300*time.Millisecond)
+
+			urls, assets := pl.snapshot()
+			wantURL := v.Album.Photos[1].LiveVideoURL
+			if !slices.Equal(urls, []string{wantURL}) || len(assets) != 1 || assets[0] == nil {
+				t.Fatalf("slide 0 preloads = %q (assets=%d), want [%q]", urls, len(assets), wantURL)
+			}
+			pl.waitStarted(t, 0)
+			if pl.isClosed(0) {
+				t.Fatal("preloaded asset was closed while still on slide 0")
+			}
+
+			// Advancing to slide 1 consumes the preloaded asset and closes it when done.
+			tt.Key(0, ui.KeyRight)
+			waitFor(t, a, tt, func() bool {
+				_, open := o.clips()
+				return len(open) == 1 && open[0].url == wantURL && open[0].Playing()
+			})
+			waitFor(t, a, tt, func() bool { return pl.isClosed(0) })
+
+			o.mu.Lock()
+			gotPreload := o.preloaded[len(o.preloaded)-1]
+			o.mu.Unlock()
+			if gotPreload != assets[0] {
+				t.Fatalf("openLivePhoto got preload %p, want %p", gotPreload, assets[0])
+			}
+			// Slide 2 is still, so nothing new was preloaded and slide 1 was not re-preloaded.
+			urls2, _ := pl.snapshot()
+			if !slices.Equal(urls2, []string{wantURL}) || a.clipPreload.asset != nil {
+				t.Fatalf("after advancing to slide 1: preloads=%q active=%v", urls2, a.clipPreload.asset != nil)
+			}
+		})
+	}
+}
+
+// Pausing, entering 听抖音, or leaving the album immediately cancels/closes
+// the preloaded WarmVideo.
+func TestLivePhotoPreloadCancelled(t *testing.T) {
+	o := &clipOpener{}
+	pl := newClipPreloader(t)
+	v := liveAlbum("p", 2, "", map[int]time.Duration{1: 3 * time.Second})
+	a, tt, _ := newAlbumAppWith(t, func(a *app) {
+		a.openLivePhoto = o.open
+		a.preloadLivePhoto = pl.preload
+	}, v, albumVideo("q", 2, ""))
+
+	// Slide 0 preloads slide 1.
+	pl.waitStarted(t, 0)
+
+	// Pausing cancels/closes the preload immediately.
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	if a.clipPreload.asset != nil {
+		t.Fatal("pause left clipPreload active")
+	}
+	waitFor(t, a, tt, func() bool { return pl.isClosed(0) })
+
+	// Resuming preloads slide 1 again.
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	pl.waitStarted(t, 1)
+
+	// Entering 听抖音 cancels/closes the preload immediately.
+	if err := tt.Click("听抖音"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.clipPreload.asset != nil {
+		t.Fatal("听抖音 left clipPreload active")
+	}
+	waitFor(t, a, tt, func() bool { return pl.isClosed(1) })
+
+	// Leaving 听抖音 preloads slide 1 again.
+	if err := tt.Click("听抖音"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	pl.waitStarted(t, 2)
+
+	// Stepping to the next post cancels/closes the preload immediately.
+	a.lastNav = time.Time{}
+	a.step(1)
+	tt.Frame()
+	if a.clipPreload.asset != nil {
+		t.Fatal("leaving album left clipPreload active")
+	}
+	waitFor(t, a, tt, func() bool { return pl.isClosed(2) })
+}
+
+// On the last slide with autoNext enabled and a next post in feed, it does not
+// wrap-preload slide 0; with autoNext disabled, it wraps and preloads slide 0.
+func TestLivePhotoPreloadAutoNextLastSlide(t *testing.T) {
+	o := &clipOpener{}
+	pl := newClipPreloader(t)
+	v := liveAlbum("p", 2, "", map[int]time.Duration{0: 3 * time.Second})
+	a, tt, _ := newAlbumAppWith(t, func(a *app) {
+		a.autoNext = true
+		a.openLivePhoto = o.open
+		a.preloadLivePhoto = pl.preload
+	}, v, albumVideo("q", 2, ""))
+
+	// Move to last slide (slide 1, still). With autoNext=true and a next post,
+	// it will advance to post "q" rather than wrapping to slide 0.
+	tt.Key(0, ui.KeyRight)
+	run(a, tt, 200*time.Millisecond)
+	if urls, _ := pl.snapshot(); len(urls) != 0 || a.clipPreload.asset != nil {
+		t.Fatalf("autoNext=true on last slide preloaded %q", urls)
+	}
+
+	// Turning autoNext off allows wrapping back to slide 0, so slide 0 preloads.
+	a.autoNext = false
+	tt.Frame()
+	urls, _ := pl.snapshot()
+	if !slices.Equal(urls, []string{v.Album.Photos[0].LiveVideoURL}) || a.clipPreload.asset == nil {
+		t.Fatalf("autoNext=false on last slide preloaded %q (asset=%v)", urls, a.clipPreload.asset != nil)
 	}
 }

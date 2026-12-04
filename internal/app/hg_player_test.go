@@ -1190,7 +1190,10 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 
 	// Exercise ordinary playback and Escape, independently of the feed root.
 	a.hgSelectRoot(hgRootTrack)
-	a.hgOpenPlayer(hg.Series{ID: "ser-ctl", Title: "控制测试"}, []hg.Episode{{ID: "ep-1", Index: 1, Duration: 90 * time.Second}}, 0)
+	a.hgOpenPlayer(hg.Series{ID: "ser-ctl", Title: "控制测试"}, []hg.Episode{
+		{ID: "ep-1", Index: 1, Duration: 90 * time.Second},
+		{ID: "ep-2", Index: 2, Duration: 90 * time.Second},
+	}, 0)
 	tt.Frame()
 	waitUntil(t, a, tt, "player ready", func() bool {
 		return a.hg.player != nil && a.hg.player.pl.vp != nil
@@ -1208,6 +1211,46 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	if gotVol != 0.35 || gotMuted || gotSpeed != 1.5 {
 		t.Fatalf("volume/speed did not propagate: vol=%v muted=%v speed=%v", gotVol, gotMuted, gotSpeed)
 	}
+
+	volumeButton, ok := tt.Find("音量")
+	if !ok {
+		t.Fatal("missing Hongguo volume button")
+	}
+	x, y := volumeButton.X+volumeButton.W/2, volumeButton.Y+volumeButton.H/2
+	tt.Move(x, y)
+	tt.Advance(250 * time.Millisecond)
+	for _, step := range []struct {
+		dx, dy  float32
+		precise bool
+		want    float64
+		label   string
+	}{
+		{0, 40, false, 0.25, "25%"},
+		{0, -40, false, 0.35, "35%"},
+		{40, 0, false, 0.35, "35%"},
+		{0, -8, true, 0.37, "37%"},
+	} {
+		if step.precise {
+			tt.Scroll(x, y, step.dx, step.dy)
+		} else {
+			tt.Wheel(x, y, step.dx, step.dy)
+		}
+		if a.hg.player.epIdx != 0 {
+			t.Fatalf("wheel over the volume button switched to episode index %d", a.hg.player.epIdx)
+		}
+		vp.mu.Lock()
+		gotVol, gotMuted = vp.volume, vp.muted
+		vp.mu.Unlock()
+		if math.Abs(gotVol-step.want) > 1e-9 || gotMuted || !tt.HasText(step.label) {
+			t.Fatalf("wheel (%v, %v): player volume=%v muted=%v, want %v and %s on screen", step.dx, step.dy, gotVol, gotMuted, step.want, step.label)
+		}
+	}
+	tt.ClickAt(x, y)
+	tt.Advance(250 * time.Millisecond)
+	if !tt.HasText("音量大小") {
+		t.Fatal("clicking the volume button did not open the slider")
+	}
+	tt.ClickAt(x, y)
 
 	a.setVolume(0.35, true)
 	vp.mu.Lock()
@@ -1760,6 +1803,42 @@ func TestHGPlayerForwardsServiceMediaClientToStreamOptions(t *testing.T) {
 	}
 }
 
+func TestHGInvalidMediaTypeTriesNextRendition(t *testing.T) {
+	for _, audio := range []string{"", "https://cdn.example/audio.mp4"} {
+		t.Run(onOff(audio == "", "MP4", "DASH"), func(t *testing.T) {
+			var resolves atomic.Int32
+			svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
+				resolves.Add(1)
+				return hg.Playback{EpisodeID: id, AudioURL: audio, ExpiresAt: time.Now().Add(time.Hour), Streams: []hg.Stream{
+					{Definition: "1080p", Height: 1920, Codec: "bytevc1", URL: "https://cdn.example/1080", BackupURL: "https://mirror.example/1080"},
+					{Definition: "540p", Height: 960, Codec: "bytevc1", URL: "https://cdn.example/540"},
+				}}, nil
+			}}
+			a, tt, opened, mu := newHGPlayerTestEnv(t, svc, time.Minute)
+			a.switchMode(modeHongguo)
+			a.hgOpenPlayer(hg.Series{ID: "s", Title: "测试剧"}, []hg.Episode{{ID: "ep", Index: 1}}, 0)
+			waitUntil(t, a, tt, "first rendition", func() bool { return a.hg.player.pl.vp != nil })
+			first := a.hg.player.pl.vp.(*fakeHGVideoPlayer)
+			failure := errors.New("video: Media Foundation could not play the video (error 4, 0xc00d36b4)")
+			first.setErr(failure)
+			tt.Frame()
+			tt.Frame()
+			waitUntil(t, a, tt, "lower rendition after decoder rejected first", func() bool { return a.hg.player.pl.vp != nil && a.hg.player.pl.vp != first })
+			mu.Lock()
+			if len(*opened) != 2 || (*opened)[1].url != "https://cdn.example/540" {
+				t.Fatalf("expected a different rendition after format failure, got %v", *opened)
+			}
+			mu.Unlock()
+			a.hg.player.pl.vp.(*fakeHGVideoPlayer).setErr(failure)
+			tt.Frame()
+			tt.Frame()
+			if resolves.Load() != 1 || !tt.HasText("HEVC") || len(a.hg.player.pb.Streams) != 2 {
+				t.Fatalf("exhausted renditions: resolves %d, menu %d, UI %v", resolves.Load(), len(a.hg.player.pb.Streams), tt.Texts())
+			}
+		})
+	}
+}
+
 func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *testing.T) {
 	var resolves atomic.Int32
 	svc := &playerStubHGService{
@@ -1855,7 +1934,7 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 	}
 
 	// 一键安装 installs the free extension, then replays the episode on its own.
-	a.installHEVCExt = func(_ context.Context, progress func(int)) (bool, error) {
+	a.installHEVCExt = func(_ context.Context, _ bool, progress func(int)) (bool, error) {
 		progress(60)
 		return false, nil
 	}
@@ -1879,8 +1958,28 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 	vp4.setErr(errors.New("video: Media Foundation could not play the video (error 4, 0xc00d36b4)"))
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("HEVC 视频扩展已经装好，但 Windows 还是解不了这集（错误码 0xc00d36b4）。先重启 MyDouyin 再试；还不行的话，请把错误码和显卡型号发到 GitHub issue，我们来看") {
+	if !tt.HasText("错误码 0xc00d36b4") || !tt.HasText("诊断信息") {
 		t.Fatalf("installed banner lacks the error code: %q", tt.Texts())
+	}
+	vp4.setErr(errors.New("video: Media Foundation could not play the video (error 4, 0xc00db3b3)"))
+	tt.Frame()
+	tt.Frame()
+	replaced := make(chan bool, 1)
+	a.installHEVCExt = func(_ context.Context, replace bool, _ func(int)) (bool, error) {
+		replaced <- replace
+		return false, nil
+	}
+	if err := tt.Click("一键修复"); err != nil {
+		t.Fatalf("no 一键修复 on the unlicensed banner: %v (texts=%q)", err, tt.Texts())
+	}
+	waitUntil(t, a, tt, "replay after the replace", func() bool {
+		mu.Lock()
+		n := len(*opened)
+		mu.Unlock()
+		return n >= 5 && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+	if !<-replaced {
+		t.Fatal("一键修复 installed without replacing the refused extension")
 	}
 }
 

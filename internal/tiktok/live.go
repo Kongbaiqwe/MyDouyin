@@ -1,13 +1,16 @@
 package tiktok
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"douyin/internal/dy"
 )
@@ -72,7 +75,7 @@ func tiktokLiveTier(key string) (name string, rank int) {
 		return "高清", 3
 	case "ld", "sd1":
 		return "标清", 2
-	case "md", "ao":
+	case "md":
 		return "流畅", 1
 	default:
 		return "", 0
@@ -95,6 +98,7 @@ func parseTikTokLiveStream(su ttLiveStreamURL) (hls, h264 string, streams []dy.L
 			Data map[string]struct {
 				Main struct {
 					HLS       string `json:"hls"`
+					FLV       string `json:"flv"`
 					SDKParams string `json:"sdk_params"`
 				} `json:"main"`
 			} `json:"data"`
@@ -102,7 +106,10 @@ func parseTikTokLiveStream(su ttLiveStreamURL) (hls, h264 string, streams []dy.L
 		if json.Unmarshal([]byte(raw), &sd) == nil {
 			for k, v := range sd.Data {
 				u := forceHTTPS(firstValidHTTPURL([]string{v.Main.HLS}))
-				if u == "" {
+				// Many rooms on the LIVE page come as FLV only; the player
+				// takes FLV as it does Douyin's (#41), and plays it first.
+				flv := forceHTTPS(firstValidHTTPURL([]string{v.Main.FLV}))
+				if u == "" && flv == "" {
 					continue
 				}
 				name, rank := tiktokLiveTier(k)
@@ -120,6 +127,7 @@ func parseTikTokLiveStream(su ttLiveStreamURL) (hls, h264 string, streams []dy.L
 					Name:   name,
 					SDKKey: strings.ToLower(k),
 					URL:    u,
+					FLV:    flv,
 					H264:   isH264,
 					Level:  rank,
 				}
@@ -186,7 +194,7 @@ func parseTikTokLiveStream(su ttLiveStreamURL) (hls, h264 string, streams []dy.L
 		}
 		qs = append(qs, dy.Quality{
 			Name: st.Name,
-			URL:  st.URL,
+			URL:  cmp.Or(st.URL, st.FLV),
 		})
 	}
 	if hls == "" {
@@ -201,7 +209,7 @@ func parseTikTokLiveRoom(rm ttLiveRoom) (dy.Video, bool) {
 		roomID = fmt.Sprintf("%d", rm.ID)
 	}
 	hls, h264, streams, qs := parseTikTokLiveStream(rm.StreamURL)
-	if roomID == "" || hls == "" {
+	if roomID == "" || len(qs) == 0 {
 		return dy.Video{}, false
 	}
 	handle := firstNonEmpty(rm.Owner.DisplayID, rm.Owner.UniqueID)
@@ -256,52 +264,206 @@ func parseTikTokLiveRooms(rooms []ttLiveRoom) []dy.Video {
 	return out
 }
 
-// LiveRooms pages through currently broadcasting TikTok LIVE rooms.
+// tiktokLivePage is the web app's LIVE page. Only its security SDK signs
+// webcast requests (X-Gnarly, X-Dynosaur): the same fetch from /explore is
+// sent unsigned and refused with 403, and /api/ calls made from /live are
+// refused, so the WebView goes there for the list and comes back after.
+const tiktokLivePage = BaseURL + "/live"
+
+// liveFeedJS asks webcast/feed/ for up to n pages of LIVE rooms the way the
+// LIVE page does: it copies the page's own feed request (host, region, device
+// params), drops the signature so the SDK signs it afresh, and pages on with
+// max_time.
+const liveFeedJS = `
+const [maxTime, n] = %s;
+if (!location.pathname.startsWith("/live")) return { why: "page " + location.pathname };
+const feeds = () => performance.getEntriesByType("resource").map((e) => e.name)
+  .filter((n) => n.includes("/webcast/feed/?"));
+for (let i = 0; i < 40 && !feeds().length; i++) await new Promise((r) => setTimeout(r, 200));
+const base = feeds()[0];
+if (!base) return { why: "no feed request on the page" };
+const pages = [];
+let mt = maxTime;
+for (let i = 0; i < n; i++) {
+  const u = new URL(base);
+  for (const k of ["X-Bogus", "X-Gnarly", "X-Dynosaur", "msToken"]) u.searchParams.delete(k);
+  u.searchParams.set("channel_id", "86");
+  u.searchParams.set("content_type", "0");
+  u.searchParams.set("req_from", "pc_web_suggested_host");
+  u.searchParams.set("max_time", String(mt));
+  let r, text;
+  try {
+    r = await fetch(u.toString(), { credentials: "include", headers: { accept: "application/json, text/plain, */*" } });
+    text = await r.text();
+  } catch (e) {
+    if (pages.length) break;
+    return { why: "fetch: " + e };
+  }
+  if (!r || r.status !== 200) {
+    if (pages.length) break;
+    return { why: "HTTP " + (r ? r.status : 0) };
+  }
+  pages.push(text);
+  let d;
+  try { d = JSON.parse(text); } catch { break; }
+  const next = d && d.extra && Number(d.extra.max_time);
+  if (!d || !d.extra || !d.extra.has_more || !next || next === mt) break;
+  mt = next;
+}
+return { pages };`
+
+// livePages is how many pages of rooms one trip to the LIVE page brings.
+const livePages = 3
+
+// liveFeed fetches up to livePages pages of webcast/feed/ from the LIVE page
+// and puts the WebView back where it was.
+func (c *Client) liveFeed(maxTime int64) ([][]byte, error) {
+	w := c.getWeb()
+	if w == nil {
+		return nil, errors.New("TikTok 网页还没准备好")
+	}
+	// While the WebView is away on the LIVE page, API calls made from it
+	// would be refused there, or cut off by the navigation: they wait.
+	c.pageMu.Lock()
+	defer c.pageMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	path := func(ctx context.Context) string {
+		var p string
+		if raw, err := w.Eval(ctx, "return location.pathname"); err == nil {
+			_ = json.Unmarshal(raw, &p)
+		}
+		return p
+	}
+	// Load can come back while the old page is still up: wait for the one
+	// wanted to be the one answering (Eval then waits for its SDK too).
+	waitPath := func(ctx context.Context, live bool) string {
+		p := ""
+		for i := 0; i < 60; i++ {
+			if p = path(ctx); p != "" && strings.HasPrefix(p, "/live") == live {
+				return p
+			}
+			select {
+			case <-ctx.Done():
+				return p
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+		return p
+	}
+	back := ""
+	if raw, err := w.Eval(ctx, "return location.href"); err == nil {
+		_ = json.Unmarshal(raw, &back)
+	}
+	if u, err := url.Parse(back); err != nil || u.Host == "" || strings.HasPrefix(u.Path, "/live") {
+		back = BaseURL + "/explore"
+	}
+	// The way back has its own time: a trip that used all of ctx must
+	// still leave the WebView where API calls work.
+	defer func() {
+		bctx, bcancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer bcancel()
+		if err := w.Load(bctx, back, false); err == nil {
+			waitPath(bctx, false)
+		}
+	}()
+	if err := w.Load(ctx, tiktokLivePage, false); err != nil {
+		return nil, err
+	}
+	if p := waitPath(ctx, true); !strings.HasPrefix(p, "/live") {
+		return nil, fmt.Errorf("直播页没有打开（停在 %s），稍后再试", p)
+	}
+	args, _ := json.Marshal([]int64{maxTime, livePages})
+	raw, err := w.Eval(ctx, fmt.Sprintf(liveFeedJS, args))
+	if err != nil {
+		return nil, err
+	}
+	var res struct {
+		Pages []string `json:"pages"`
+		Why   string   `json:"why"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, fmt.Errorf("回复看不懂：%w", err)
+	}
+	if res.Why != "" {
+		return nil, errors.New(res.Why)
+	}
+	out := make([][]byte, 0, len(res.Pages))
+	for _, p := range res.Pages {
+		out = append(out, []byte(strings.TrimSpace(p)))
+	}
+	return out, nil
+}
+
+// ErrLiveList is a LIVE list that could not be fetched. Asking again gets
+// the same error, not another trip to the LIVE page: the list stops there.
+var ErrLiveList = errors.New("TikTok 直播列表没拿到")
+
+// LiveRooms pages through currently broadcasting TikTok LIVE rooms, as the
+// web app's LIVE page lists them, a trip to that page at a time.
 func (c *Client) LiveRooms() dy.Pager[dy.Video] {
 	maxTime := int64(0)
+	seen := map[string]bool{}
+	var failed error
+	fail := func(err error) ([]dy.Video, bool, error) {
+		failed = fmt.Errorf("%w：%w", ErrLiveList, err)
+		return nil, false, failed
+	}
 	return pager(func() ([]dy.Video, bool, error) {
-		q := fmt.Sprintf("channel_id=1111006&content_type=0&req_from=pc_web_live_tab&style=2&max_time=%d", maxTime)
-		b, err := c.call(http.MethodGet, "/api/live/explore/", q, "")
+		if failed != nil {
+			return nil, false, failed
+		}
+		pages, err := c.liveFeed(maxTime)
 		if err != nil {
-			// Fallback: try webcast feed endpoint or return the error cleanly.
-			if fb, ferr := c.call(http.MethodGet, "/webcast/feed/", q, ""); ferr == nil {
-				b, err = fb, nil
+			return fail(err)
+		}
+		var out []dy.Video
+		more := false
+		for _, b := range pages {
+			if err := checkTikTokStatus(b); err != nil {
+				if len(out) > 0 {
+					break
+				}
+				return fail(err)
+			}
+			var r struct {
+				Data []struct {
+					Data *ttLiveRoom `json:"data"`
+					Room *ttLiveRoom `json:"room"`
+				} `json:"data"`
+				Extra struct {
+					HasMore bool    `json:"has_more"`
+					MaxTime flexInt `json:"max_time"`
+				} `json:"extra"`
+			}
+			if err := json.Unmarshal(b, &r); err != nil {
+				if len(out) > 0 {
+					break
+				}
+				return fail(err)
+			}
+			rooms := make([]ttLiveRoom, 0, len(r.Data))
+			for _, entry := range r.Data {
+				switch {
+				case entry.Data != nil:
+					rooms = append(rooms, *entry.Data)
+				case entry.Room != nil:
+					rooms = append(rooms, *entry.Room)
+				}
+			}
+			for _, v := range parseTikTokLiveRooms(rooms) {
+				if !seen[v.ID] {
+					seen[v.ID] = true
+					out = append(out, v)
+				}
+			}
+			next := int64(r.Extra.MaxTime)
+			more = r.Extra.HasMore && next > 0 && next != maxTime
+			if next > 0 {
+				maxTime = next
 			}
 		}
-		if err != nil {
-			return nil, false, err
-		}
-		if err := checkTikTokStatus(b); err != nil {
-			return nil, false, err
-		}
-		var r struct {
-			Data []struct {
-				Data *ttLiveRoom `json:"data"`
-				Room *ttLiveRoom `json:"room"`
-			} `json:"data"`
-			Extra struct {
-				HasMore bool    `json:"has_more"`
-				MaxTime flexInt `json:"max_time"`
-			} `json:"extra"`
-		}
-		if err := json.Unmarshal(b, &r); err != nil {
-			return nil, false, err
-		}
-		rooms := make([]ttLiveRoom, 0, len(r.Data))
-		for _, entry := range r.Data {
-			switch {
-			case entry.Data != nil:
-				rooms = append(rooms, *entry.Data)
-			case entry.Room != nil:
-				rooms = append(rooms, *entry.Room)
-			}
-		}
-		next := int64(r.Extra.MaxTime)
-		more := r.Extra.HasMore && next > 0 && next != maxTime
-		if next > 0 {
-			maxTime = next
-		}
-		return parseTikTokLiveRooms(rooms), more, nil
+		return out, more, nil
 	})
 }
 

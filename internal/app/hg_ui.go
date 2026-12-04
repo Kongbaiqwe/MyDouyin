@@ -501,7 +501,7 @@ func (a *app) hgErrorBanner(c *ui.Context, key string, info hg.ErrorInfo, onRetr
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if info.CanInstallCodec {
-				a.hevcFixButtons(c, key, onRetry)
+				a.hevcFixButtons(c, key, info, onRetry)
 			}
 			if ui.Button(c.Key("retry:"+key), "重试").Clicked() && onRetry != nil {
 				onRetry()
@@ -940,7 +940,7 @@ func (a *app) hgSearchView(c *ui.Context, h *hgApp, p *hgPage) {
 		}
 	})
 	ui.Text(c, "关键词搜索仅支持体裁；主题、设定、背景、排序等仅用于分类浏览。").Margin(4, 24, 8, 24).FontSize(12.5).TextColor(pal.muted)
-	a.hgSeriesGrid(c, h, "search:"+p.query+":"+p.searchFilter, p.results, "没有找到相关短剧或漫剧", func() {
+	a.hgSeriesGrid(c, h, "search:"+p.query+":"+string(p.searchFilter), p.results, "没有找到相关短剧或漫剧", func() {
 		a.hgLoadSearch(p, false)
 	}, func() {
 		a.hgLoadSearch(p, len(p.results.items) == 0)

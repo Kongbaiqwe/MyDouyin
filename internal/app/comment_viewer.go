@@ -16,6 +16,8 @@ type picViewer struct {
 	pics     []dy.CommentPic
 	idx      int
 	zoom     float32
+	panX     float32
+	panY     float32
 	label    string // dialog label; defaults to "查看评论图片"
 	fullEdge int    // decode edge for full image; defaults to commentFullEdge
 }
@@ -39,7 +41,7 @@ func (v *picViewer) step(delta int) {
 		next += len(v.pics)
 	}
 	v.idx = next
-	v.zoom = 1
+	v.zoom, v.panX, v.panY = 1, 0, 0
 }
 
 func (v *picViewer) setZoom(z float32) {
@@ -176,30 +178,46 @@ func (a *app) picViewerDialog(c *ui.Context) {
 			boxW := min(stageW, max(float32(240), drawW))
 			boxH := min(stageH, max(float32(200), drawH))
 
-			renderImg := func() {
+			canvas := ui.ButtonBase(c.Key("pic-canvas")).Size(boxW, boxH).Padding(0).Radius(8).Clip().Center().FocusRing(false).Label("切换图片缩放")
+			canvas.HandleInput(func(ev ui.InputEvent) bool {
+				oldZoom := v.zoom
+				switch ev.Kind {
+				case ui.InputScroll:
+					if ev.DY == 0 || ev.Momentum {
+						return true
+					}
+					if ev.Precise {
+						v.setZoom(v.zoom - ev.DY/160)
+					} else {
+						v.setZoom(v.zoom + onOff(ev.DY < 0, float32(0.25), -0.25))
+					}
+				case ui.InputZoom:
+					v.setZoom(v.zoom * ev.Scale)
+				default:
+					return false
+				}
+				ratio := v.zoom / oldZoom
+				v.panX = ratio*v.panX + (1-ratio)*(ev.X-boxW/2)
+				v.panY = ratio*v.panY + (1-ratio)*(ev.Y-boxH/2)
+				return true
+			})
+			if dx, dy, dragging := canvas.Dragged(); dragging {
+				v.panX += dx
+				v.panY += dy
+			}
+			limitX, limitY := max(0, (drawW-boxW)/2), max(0, (drawH-boxH)/2)
+			v.panX = max(-limitX, min(v.panX, limitX))
+			v.panY = max(-limitY, min(v.panY, limitY))
+			canvas.Children(func() {
 				if bmp == nil {
-					ui.Box(c).Size(boxW, boxH).Center().Children(func() {
-						ui.Text(c, "图片载入中…").FontSize(13).TextColor(vid.muted)
-					})
+					ui.Text(c, "图片载入中…").FontSize(13).TextColor(vid.muted)
 					return
 				}
-				imgBtn := ui.ButtonBase(c.Key("pic-canvas")).Size(drawW, drawH).FocusRing(false).Label("切换图片缩放")
-				imgBtn.Children(func() {
-					ui.Image(c, bmp).Size(drawW, drawH)
-				})
-				if imgBtn.Clicked() {
-					if v.zoom > 1.05 {
-						v.zoom = 1
-					} else {
-						v.zoom = 1.75
-					}
-				}
-			}
-
-			if drawW > stageW+1 || drawH > stageH+1 {
-				ui.ScrollBoth(c.Key("pic-scroll")).Size(stageW, stageH).Radius(8).Children(renderImg)
-			} else {
-				ui.Box(c.Key("pic-frame")).Size(boxW, boxH).Center().Radius(8).Clip().Children(renderImg)
+				ui.Image(c, bmp).Absolute().Size(drawW, drawH).Left((boxW-drawW)/2 + v.panX).Top((boxH-drawH)/2 + v.panY).PassThrough()
+			})
+			_, _, dragged := canvas.DragEnded()
+			if canvas.Clicked() && !dragged && bmp != nil {
+				v.zoom = onOff(v.zoom > 1.05, float32(1), 1.75)
 			}
 
 			if len(v.pics) > 1 {

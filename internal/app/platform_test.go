@@ -659,11 +659,16 @@ func TestTikTokWritesAndGoneAPI(t *testing.T) {
 		t.Fatalf("collect sent %q, saved %v, toast %q", collect, s.v.Saved, a.toast)
 	}
 
+	// No WebView to go to the LIVE page with: the list stops on the reason,
+	// and asking again keeps it up rather than a blank "no more".
 	live := &page{title: "直播", next: c.LiveRooms()}
-	a.more(live)
-	drain(t, a, func() bool { return !live.fetching })
-	if !live.done || !strings.Contains(live.msg, "没有这个列表的接口") {
-		t.Fatalf("live page: done %v, msg %q", live.done, live.msg)
+	for range 2 {
+		live.done = false
+		a.more(live)
+		drain(t, a, func() bool { return !live.fetching })
+		if !live.done || !strings.Contains(live.msg, "直播列表没拿到") {
+			t.Fatalf("live page: done %v, msg %q", live.done, live.msg)
+		}
 	}
 
 	a.markWatched(s.v)

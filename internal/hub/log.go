@@ -31,15 +31,29 @@ type Query struct {
 type Log struct {
 	path     string
 	mu       sync.Mutex
+	saveMu   sync.Mutex
 	watched  map[string]Item
 	searches []Query
 	// cleared is when each source's history was last cleared: what its
 	// site still lists from before then stays hidden.
 	cleared map[Source]time.Time
-	dirty   bool
-	timer   *time.Timer
-	now     func() time.Time
-	writeFn func(path string, data []byte) error
+	// hidden is when individual items were deleted: a site copy from
+	// before then stays hidden until watched again.
+	hidden map[string]time.Time
+	// forgottenAt remembers the in-memory (episode, progress) of an item
+	// when it was forgotten so a passive checkpoint at the same position
+	// (e.g. a paused player) does not clear its tombstone until playback
+	// actually moves on.
+	forgottenAt map[string]forgottenPos
+	dirty       bool
+	timer       *time.Timer
+	now         func() time.Time
+	writeFn     func(path string, data []byte) error
+}
+
+type forgottenPos struct {
+	episode  int
+	progress time.Duration
 }
 
 type logFile struct {
@@ -47,12 +61,21 @@ type logFile struct {
 	Watched  []Item               `json:"watched"`
 	Searches []Query              `json:"searches,omitempty"`
 	Cleared  map[Source]time.Time `json:"cleared,omitempty"`
+	Hidden   map[string]time.Time `json:"hidden,omitempty"`
 }
 
 // OpenLog reads path, or starts an empty log when it is missing. An empty
 // path keeps the log in memory only, as tests and a settings-less run do.
 func OpenLog(path string) (*Log, error) {
-	l := &Log{path: path, watched: map[string]Item{}, cleared: map[Source]time.Time{}, now: time.Now, writeFn: writeAtomic}
+	l := &Log{
+		path:        path,
+		watched:     map[string]Item{},
+		cleared:     map[Source]time.Time{},
+		hidden:      map[string]time.Time{},
+		forgottenAt: map[string]forgottenPos{},
+		now:         time.Now,
+		writeFn:     writeAtomic,
+	}
 	if path == "" {
 		return l, nil
 	}
@@ -77,6 +100,11 @@ func OpenLog(path string) (*Log, error) {
 	for src, t := range f.Cleared {
 		l.cleared[src] = t
 	}
+	for k, t := range f.Hidden {
+		if k != "" && !t.IsZero() {
+			l.hidden[k] = t
+		}
+	}
 	return l, nil
 }
 
@@ -94,10 +122,18 @@ func (l *Log) Record(it Item) {
 	it.WatchedAt = at
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if old, ok := l.watched[it.Key()]; ok {
-		it = mergeItem(old, it)
+	key := it.Key()
+	if _, hidden := l.hidden[key]; hidden {
+		if fp, ok := l.forgottenAt[key]; ok && it.Episode == fp.episode && (it.Progress-fp.progress).Abs() < time.Second {
+			return
+		}
 	}
-	l.watched[it.Key()] = it
+	if old, ok := l.watched[key]; ok {
+		it = mergeRecord(old, it)
+	}
+	l.watched[key] = it
+	delete(l.hidden, key)
+	delete(l.forgottenAt, key)
 	l.pruneLocked()
 	l.scheduleLocked()
 }
@@ -161,11 +197,42 @@ func (l *Log) Clear(src Source) {
 			delete(l.watched, k)
 		}
 	}
+	for k := range l.hidden {
+		if src == "" || strings.HasPrefix(k, string(src)+":") {
+			delete(l.hidden, k)
+		}
+	}
+	for k := range l.forgottenAt {
+		if src == "" || strings.HasPrefix(k, string(src)+":") {
+			delete(l.forgottenAt, k)
+		}
+	}
 	l.scheduleLocked()
 }
 
-// Visible drops from items what was watched before its source was cleared,
-// and the undated ones of a cleared source, which may be as old.
+// Forget removes one item from the local timeline and records a tombstone so
+// copies from a site's own history watched at or before now stay hidden until
+// the item is watched again.
+func (l *Log) Forget(src Source, id string) bool {
+	if l == nil || id == "" {
+		return false
+	}
+	key := Item{Source: src, ID: id}.Key()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if old, ok := l.watched[key]; ok && old.Progress > 0 {
+		l.forgottenAt[key] = forgottenPos{episode: old.Episode, progress: old.Progress}
+	} else {
+		delete(l.forgottenAt, key)
+	}
+	delete(l.watched, key)
+	l.hidden[key] = l.now()
+	l.scheduleLocked()
+	return true
+}
+
+// Visible drops from items what was watched before its source was cleared or
+// the item was forgotten, as well as undated copies which may be as old.
 func (l *Log) Visible(items []Item) []Item {
 	if l == nil {
 		return items
@@ -175,6 +242,9 @@ func (l *Log) Visible(items []Item) []Item {
 	out := items[:0:0]
 	for _, it := range items {
 		if t, ok := l.cleared[it.Source]; ok && !it.WatchedAt.After(t) {
+			continue
+		}
+		if t, ok := l.hidden[it.Key()]; ok && !it.WatchedAt.After(t) {
 			continue
 		}
 		out = append(out, it)
@@ -249,6 +319,9 @@ func (l *Log) scheduleLocked() {
 }
 
 func (l *Log) write() error {
+	l.saveMu.Lock()
+	defer l.saveMu.Unlock()
+
 	l.mu.Lock()
 	if !l.dirty {
 		l.mu.Unlock()
@@ -264,11 +337,15 @@ func (l *Log) write() error {
 	for src, t := range l.cleared {
 		cleared[src] = t
 	}
+	hidden := make(map[string]time.Time, len(l.hidden))
+	for k, t := range l.hidden {
+		hidden[k] = t
+	}
 	l.dirty = false
 	path, writeFn := l.path, l.writeFn
 	l.mu.Unlock()
 
-	data, err := json.Marshal(logFile{Version: 1, Watched: items, Searches: searches, Cleared: cleared})
+	data, err := json.Marshal(logFile{Version: 1, Watched: items, Searches: searches, Cleared: cleared, Hidden: hidden})
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
@@ -57,6 +58,33 @@ func TestImages(t *testing.T) {
 		t.Fatal("a nil images had a picture")
 	}
 	none.sweep()
+}
+
+func TestAnimatedWebPShowsFirstFrame(t *testing.T) {
+	const redThenBlue = "524946468400000057454250565038580a00000002000000030000030000" +
+		"414e494d06000000ffffffff0000414e4d46280000000000000000000300" +
+		"00030000fa0000025650384c0f0000002f03c000000710e58ffe0722a2ff" +
+		"0100414e4d4628000000000000000000030000030000fa0000005650384c" +
+		"0f0000002f03c000000710d1fefe0722a2ff0100"
+	data, err := hex.DecodeString(redThenBlue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bmp, preview, err := decodePictureEdgeBytes(data, emojiEdge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, h := bmp.Size(); w != 4 || h != 4 {
+		t.Fatalf("preview size %dx%d", w, h)
+	}
+	img, _, err := image.Decode(bytes.NewReader(preview))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, b, _ := img.At(0, 0).RGBA()
+	if r <= b {
+		t.Fatalf("preview is missing the red first frame: r=%d b=%d", r, b)
+	}
 }
 
 func TestImagesSizedAndReleasePixels(t *testing.T) {

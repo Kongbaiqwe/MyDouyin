@@ -119,6 +119,48 @@ func TestSeekingDoesNotAutoAdvance(t *testing.T) {
 	}
 }
 
+func TestProfileSelectionBeforeQueuedAutoNext(t *testing.T) {
+	p := stub("@作者", 3)
+	p.grid, p.playing = true, true
+	p.list[0].v.Desc = "第一条作品"
+	p.list[1].v.Desc = "第二条作品"
+	p.list[2].v.Desc = "第三条作品"
+	a := withRoots(&app{pages: []*page{stub("推荐", 1), p}, autoNext: true, posted: make(chan func(), 8)})
+	s := p.list[0]
+	ready(t, s)
+	defer s.vp.Close()
+	tt := newTester(a)
+	for range 3 {
+		tt.Wheel(650, 300, 0, -40)
+	}
+	if p.idx != 0 {
+		t.Fatalf("scrolled past first work to %d", p.idx)
+	}
+	// The old video's clock wrapped, but navigation wins before its queued update runs.
+	s.lastAt = 30 * time.Second
+	tt.Frame()
+	var advance func()
+	select {
+	case advance = <-a.posted:
+	default:
+		t.Fatal("loop did not schedule auto-next")
+	}
+	a.back()
+	tt.Frame()
+	if err := tt.Click("第二条作品"); err != nil {
+		t.Fatal(err)
+	}
+	advance()
+	tt.Frame()
+	if p.idx != 1 || !p.playing {
+		t.Fatalf("queued auto-next overrode clicked work: index %d", p.idx)
+	}
+	tt.Wheel(650, 300, 0, -40)
+	if p.idx != 0 {
+		t.Fatalf("cannot scroll back from selected work: index %d", p.idx)
+	}
+}
+
 func TestPlaybackShowsCoverUntilFirstPicture(t *testing.T) {
 	p := stub("推荐", 1)
 	s := p.list[0]

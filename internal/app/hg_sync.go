@@ -83,7 +83,7 @@ type hgAuth struct {
 	reserveBusy    map[string]bool
 
 	upBusy    bool
-	upPending *hg.CloudProgress
+	upPending []hg.CloudProgress
 	upCancel  context.CancelFunc
 	upLastAt  time.Time
 	upLastPos time.Duration
@@ -500,8 +500,8 @@ func hgPublishOrder(t time.Time) int64 {
 
 // hgSyncProgress reports the playing episode to the account: at once on a
 // forced checkpoint (switch, pause, stop), otherwise every 30 s once the
-// position moved 5 s. Reports never overlap; the newest waiting one is sent
-// next.
+// position moved 5 s. Reports never overlap; waiting updates coalesce per
+// series and are sent in queue order.
 func (a *app) hgSyncProgress(series hg.Series, ep hg.Episode, pos, dur time.Duration, force bool) {
 	h := a.hg
 	if h == nil || h.auth.api == nil || !h.auth.signedIn || series.ID == "" || ep.Index <= 0 {
@@ -528,7 +528,11 @@ func (a *app) hgSyncProgress(series hg.Series, ep hg.Episode, pos, dur time.Dura
 		BookType:     cmp.Or(au.histBy[series.ID].BookType, hg.BookTypeForContent(ep.ContentType), hg.BookTypeForContent(series.ContentType)),
 	}
 	if au.upBusy {
-		au.upPending = &p
+		if i := slices.IndexFunc(au.upPending, func(x hg.CloudProgress) bool { return x.Series.ID == p.Series.ID }); i >= 0 {
+			au.upPending[i] = p
+		} else {
+			au.upPending = append(au.upPending, p)
+		}
 		return
 	}
 	a.hgSendProgress(p)
@@ -555,9 +559,10 @@ func (a *app) hgSendProgress(p hg.CloudProgress) {
 				au.hist = slices.DeleteFunc(au.hist, func(x hg.CloudProgress) bool { return x.Series.ID == p.Series.ID })
 				au.hist = slices.Insert(au.hist, 0, p)
 			}
-			if next := au.upPending; next != nil {
-				au.upPending = nil
-				a.hgSendProgress(*next)
+			if len(au.upPending) > 0 {
+				next := au.upPending[0]
+				au.upPending = slices.Delete(au.upPending, 0, 1)
+				a.hgSendProgress(next)
 			}
 		})
 	}()

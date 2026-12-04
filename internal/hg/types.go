@@ -323,7 +323,7 @@ type Page[T any] struct {
 
 type Service interface {
 	Discover(ctx context.Context, channel, cursor string) (Page[Series], error)
-	Search(ctx context.Context, query, cursor string, filters []string) (Page[Series], error)
+	Search(ctx context.Context, query, cursor string, filter SearchFilter) (Page[Series], error)
 	Suggest(ctx context.Context, prefix string) ([]string, error)
 	HotSearch(ctx context.Context) (HotSearch, error)
 	ShortRank(ctx context.Context, content, board, cursor string) (ShortRankPage, error)

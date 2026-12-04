@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -418,6 +419,82 @@ func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
 	a2.loadSettings(settingsPath)
 	if a2.mode != modeYouTube {
 		t.Fatalf("reloaded mode = %v, want modeYouTube", a2.mode)
+	}
+}
+
+func TestYTDisplayRejectsHDRAndResumesWithSDR(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("reproduces the macOS native display error and YouTube format selection")
+	}
+	for _, tc := range []struct {
+		name       string
+		duringOpen bool
+		paused     bool
+	}{
+		{name: "during open", duringOpen: true},
+		{name: "during playback"},
+		{name: "while paused", paused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opened := &biliOpenedPlayers{}
+			watches := make(chan string, 3)
+			svc := &stubYTService{
+				watchFn: func(_ context.Context, id string) (*yt.WatchSession, error) {
+					watches <- id
+					return &yt.WatchSession{
+						VideoID: id, ServerABRURL: "https://example.test/sabr", UstreamerConfig: []byte("cfg"),
+						Formats: []yt.Format{
+							{Itag: 571, IsVideo: true, IsHDR: true, MimeType: "video/mp4", Codecs: "av01", Height: 4320, Width: 7680},
+							{Itag: 401, IsVideo: true, IsHDR: true, MimeType: "video/mp4", Codecs: "av01", Height: 2160, Width: 3840},
+							{Itag: 137, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: 1080, Width: 1920},
+							{Itag: 140, IsAudio: true, MimeType: "audio/mp4", Codecs: "mp4a.40.2"},
+						},
+					}, nil
+				},
+			}
+			a := withRoots(&app{
+				pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 128),
+				settingsFile: filepath.Join(t.TempDir(), "settings.json"), volume: 1, speed: 1,
+				newYTService: func(yt.Config) yt.Service { return svc },
+				prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
+					return ws.ServerABRURL, nil, nil
+				},
+				openYTStream: func(_ context.Context, _ string, opts media.StreamOptions, _ bool) (players, error) {
+					fp := &fakeHGVideoPlayer{opts: opts, dur: time.Minute}
+					opened.add(fp)
+					if tc.duringOpen && opts.SABR.Video.Itag == 571 {
+						return players{vp: fp}, media.ErrNoCompatibleDisplayVideo
+					}
+					return players{vp: fp}, nil
+				},
+			})
+			t.Cleanup(a.ytClose)
+			tt := newTester(a)
+			a.switchMode(modeYouTube)
+			a.yt.cfg.AllowAV1 = true
+			const resume = 7 * time.Second
+			a.ytOpenVideoAt(yt.Video{ID: "M7lc1UVf-VE", Title: "HDR video"}, resume)
+			if !tc.duringOpen {
+				waitYTPost(t, a, tt, func() bool { return a.yt.player.curHeight == 4320 && !a.yt.player.loading })
+				if tc.paused {
+					a.ytTogglePlay()
+				}
+				opened.at(0).setErr(media.ErrNoCompatibleDisplayVideo)
+			}
+			waitYTPost(t, a, tt, func() bool { return a.yt.player.curHeight == 1080 && !a.yt.player.loading })
+			fallback := opened.at(1)
+			if opened.len() != 2 || fallback.opts.SABR.Video.Itag != 137 || fallback.opts.SABR.Audio == nil || fallback.opts.SABR.Audio.Itag != 140 || len(watches) != 1 {
+				t.Fatalf("expected one SDR retry reusing the watch session, got %d opens and %d watches", opened.len(), len(watches))
+			}
+			if fallback.Playing() == tc.paused || fallback.Position() != resume {
+				t.Fatalf("expected SDR at %v with paused=%v, got position=%v and playing=%v", resume, tc.paused, fallback.Position(), fallback.Playing())
+			}
+			fallback.setErr(media.ErrNoCompatibleDisplayVideo)
+			tt.Frame()
+			if yp := a.yt.player; yp.loading || yp.errMsg == "" || yp.pl.vp != nil {
+				t.Fatal("an SDR failure should show a playback error and stop")
+			}
+		})
 	}
 }
 

@@ -23,6 +23,7 @@ type WatchEntry struct {
 	EpisodeCount int                      `json:"episode_count,omitempty"`
 	EpisodeID    string                   `json:"episode_id,omitempty"`
 	EpisodeIndex int                      `json:"episode_index,omitempty"`
+	Duration     time.Duration            `json:"duration,omitempty"`
 	Position     time.Duration            `json:"position,omitempty"`
 	UpdatedAt    time.Time                `json:"updated_at,omitempty"`
 	Favorited    bool                     `json:"favorited,omitempty"`
@@ -106,6 +107,11 @@ func (s *HistoryStore) recordProgressMemory(series Series, ep Episode, pos time.
 	entry := s.entries[series.ID]
 	entry.SeriesID = series.ID
 	mergeSeriesMeta(&entry, series)
+	if ep.Duration > 0 {
+		entry.Duration = ep.Duration
+	} else if entry.EpisodeID != ep.ID {
+		entry.Duration = 0
+	}
 	entry.EpisodeID = ep.ID
 	entry.EpisodeIndex = ep.Index
 	entry.Position = pos
@@ -261,6 +267,7 @@ func (s *HistoryStore) RemoveHistory(seriesID string) error {
 	if entry.Favorited {
 		entry.EpisodeID = ""
 		entry.EpisodeIndex = 0
+		entry.Duration = 0
 		entry.Position = 0
 		entry.Positions = map[string]time.Duration{}
 		s.entries[seriesID] = entry

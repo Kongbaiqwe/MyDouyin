@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -133,6 +134,31 @@ func TestChatDecode(t *testing.T) {
 	}
 	if _, err := fields([]byte{0x0a, 0x05, 'a'}); err == nil {
 		t.Error("a field longer than its message decoded")
+	}
+}
+
+func TestChatStickerDecode(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		label   string
+		sticker Sticker
+	}{
+		{"互动表情", `{"aweType":507,"display_name":"晚上好","width":200,"height":200,"url":{"uri":"https://cdn.example/still.png","url_list":["https://cdn.example/motion.webp"]}}`, "[表情] 晚上好", Sticker{URLs: []string{"https://cdn.example/still.png", "https://cdn.example/motion.webp"}, Width: 200, Height: 200}},
+		{"骰子", `{"aweType":507,"display_name":"摇骰子","url":{"url_list":["https://cdn.example/result.png"]},"animate_url":{"static_url":{"url_list":["https://cdn.example/roll.webp"]}}}`, "[表情] 摇骰子", Sticker{URLs: []string{"https://cdn.example/result.png", "https://cdn.example/roll.webp"}}},
+		{"收藏表情", `{"aweType":501,"url":{"uri":"joker/object-id","url_list":["https://cdn.example/sticker.gif"],"width":240,"height":160}}`, "[表情]", Sticker{URLs: []string{"https://cdn.example/sticker.gif"}, Width: 240, Height: 160}},
+		{"失效表情", `{"aweType":507,"display_name":"比心","url":{"url_list":["file:///var/sticker.png"]}}`, "[表情] 比心", Sticker{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch, err := chat(pb(nil).bytes(2, pb(nil).uint(6, 5).str(8, tc.content)), "me")
+			if err != nil || len(ch.Msgs) != 1 {
+				t.Fatalf("chat: %+v, %v", ch, err)
+			}
+			m := ch.Msgs[0]
+			if m.Share.ID != "" || m.Text != tc.label || !reflect.DeepEqual(m.Sticker, &tc.sticker) {
+				t.Fatalf("message = %+v, sticker = %+v", m, m.Sticker)
+			}
+		})
 	}
 }
 

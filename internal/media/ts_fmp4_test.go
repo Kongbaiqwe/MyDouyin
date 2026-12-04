@@ -535,6 +535,7 @@ func TestTSHEVCLevelDeclaredForPicture(t *testing.T) {
 		want byte
 	}{
 		{"1920x1080", 153},
+		{"1080x1920", 153},
 		{"2560x1440", 186},
 	} {
 		out := filepath.Join(dir, "v.ts")

@@ -163,3 +163,76 @@ func TestControlsAutoHideAndHoverReveal(t *testing.T) {
 	settle(controlsHideAfter + 300*time.Millisecond)
 	assertHidden("清屏 idle", "第二条测试视频", true)
 }
+
+func TestControlsAutoHideSubtitleMenuPinned(t *testing.T) {
+	p := stub("推荐", 1)
+	p.list[0].v.Duration = 60 * time.Second
+	p.list[0].v.Desc = "字幕测试视频"
+	a := withRoots(&app{pages: []*page{p}})
+	tt := newTester(a)
+
+	settle := func(d time.Duration) {
+		tt.Advance(d)
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+	}
+
+	tt.Frame()
+	bar, ok := tt.Find("进度")
+	if !ok {
+		t.Fatal("controls should show initially")
+	}
+	videoX, videoY := bar.X+bar.W/2, bar.Y-200
+
+	a.subtitleOpen = true
+	tt.Move(videoX, videoY)
+	settle(controlsHideAfter + 500*time.Millisecond)
+	if _, ok := tt.Find("进度"); !ok {
+		t.Fatal("subtitle menu open: controls bar should stay visible past timeout")
+	}
+	if tt.Cursor() == ui.CursorNone {
+		t.Fatal("subtitle menu open: cursor should stay visible past timeout")
+	}
+
+	a.subtitleOpen = false
+	settle(controlsHideAfter + 300*time.Millisecond)
+	if _, ok := tt.Find("进度"); ok {
+		t.Fatal("subtitle menu closed: controls bar should auto-hide")
+	}
+}
+
+func TestEscapeClosesStagePopovers(t *testing.T) {
+	cases := []struct {
+		name string
+		open func(a *app)
+		isUp func(a *app) bool
+	}{
+		{"subtitle", func(a *app) { a.subtitleOpen = true }, func(a *app) bool { return a.subtitleOpen }},
+		{"quality", func(a *app) { a.qualityOpen = true }, func(a *app) bool { return a.qualityOpen }},
+		{"speed", func(a *app) { a.speedOpen = true }, func(a *app) bool { return a.speedOpen }},
+		{"volume", func(a *app) { a.volumeOpen = true }, func(a *app) bool { return a.volumeOpen }},
+		{"more", func(a *app) { a.moreOpen = true }, func(a *app) bool { return a.moreOpen }},
+		{"share", func(a *app) { a.shareOpen = true }, func(a *app) bool { return a.shareOpen }},
+		{"dmSettings", func(a *app) { a.dmSettingsOpen = true }, func(a *app) bool { return a.dmSettingsOpen }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := withRoots(&app{
+				pages:   []*page{stub("推荐", 1), stub("详情", 1)},
+				theater: true,
+			})
+			tc.open(a)
+			a.escape()
+			if tc.isUp(a) {
+				t.Fatalf("escape did not close %s popover", tc.name)
+			}
+			if !a.theater {
+				t.Fatalf("escape exited theater mode while closing %s popover", tc.name)
+			}
+			if len(a.pages) != 2 {
+				t.Fatalf("escape navigated back while closing %s popover: pages=%d", tc.name, len(a.pages))
+			}
+		})
+	}
+}

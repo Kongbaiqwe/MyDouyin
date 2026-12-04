@@ -15,6 +15,13 @@ import (
 // Foundation nor AVPlayer. Its frames go the way a live FLV's do (flv.go):
 // cut at keyframes into the segments of a live HLS.
 
+const avcRecoveryMaster = `#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Audio",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=20000000,AUDIO="audio"
+video.m3u8
+`
+
 const (
 	tsStreamMP3a = 0x03 // MPEG-1 audio
 	tsStreamMP3b = 0x04 // MPEG-2 audio
@@ -26,10 +33,147 @@ func isTSStart(b []byte) bool {
 	return len(b) > 2*tsPacketSize && b[0] == 0x47 && b[tsPacketSize] == 0x47 && b[2*tsPacketSize] == 0x47
 }
 
+func isSplitSoundType(t byte) bool { return t == 0x03 || t == 0x04 || t == 0x0F }
+
+// stripTS returns a TS with only the streams of keep's types: the PAT, a PMT
+// that lists only those, and their packets.
+func stripTS(ts []byte, keep func(byte) bool) []byte {
+	ts = ts[:len(ts)-len(ts)%tsPacketSize]
+	pmtPID := -1
+	for i := 0; i+tsPacketSize <= len(ts); i += tsPacketSize {
+		pkt := ts[i : i+tsPacketSize]
+		if pkt[0] != 0x47 || binary.BigEndian.Uint16(pkt[1:3])&0x1FFF != 0 {
+			continue
+		}
+		if payload, ok := tsPayload(pkt); ok {
+			if pid := parsePAT(payload, pkt[1]&0x40 != 0); pid != 0 {
+				pmtPID = int(pid)
+				break
+			}
+		}
+	}
+	if pmtPID < 0 {
+		return ts
+	}
+	pids := map[uint16]bool{0: true, uint16(pmtPID): true}
+	pcrPID := uint16(0x1FFF)
+	out := make([]byte, 0, len(ts))
+	for i := 0; i+tsPacketSize <= len(ts); i += tsPacketSize {
+		pkt := ts[i : i+tsPacketSize]
+		if pkt[0] != 0x47 {
+			continue
+		}
+		pid := binary.BigEndian.Uint16(pkt[1:3]) & 0x1FFF
+		switch {
+		case pid == uint16(pmtPID):
+			p, kept, pcr, ok := filterPMT(pkt, keep)
+			if ok {
+				for _, v := range kept {
+					pids[v] = true
+				}
+				pcrPID = pcr
+				pkt = p
+			}
+			out = append(out, pkt...)
+		case pids[pid]:
+			out = append(out, pkt...)
+		case pid == pcrPID:
+			if p, ok := pcrOnly(pkt); ok {
+				out = append(out, p...)
+			}
+		}
+	}
+	return out
+}
+
+func tsPayload(pkt []byte) ([]byte, bool) {
+	afc := (pkt[3] >> 4) & 3
+	off := 4
+	if afc == 2 || afc == 0 {
+		return nil, false
+	}
+	if afc == 3 {
+		off += 1 + int(pkt[4])
+	}
+	if off >= len(pkt) {
+		return nil, false
+	}
+	return pkt[off:], true
+}
+
+func filterPMT(pkt []byte, keep func(byte) bool) ([]byte, []uint16, uint16, bool) {
+	if pkt[1]&0x40 == 0 {
+		return nil, nil, 0, false
+	}
+	payload, ok := tsPayload(pkt)
+	if !ok || len(payload) < 1 {
+		return nil, nil, 0, false
+	}
+	head := len(pkt) - len(payload) + 1 + int(payload[0])
+	if head+12 > len(pkt) || pkt[head] != 0x02 {
+		return nil, nil, 0, false
+	}
+	sec := pkt[head:]
+	secLen := int(sec[1]&0x0F)<<8 | int(sec[2])
+	if 3+secLen > len(sec) || secLen < 13 {
+		return nil, nil, 0, false
+	}
+	pcr := binary.BigEndian.Uint16(sec[8:10]) & 0x1FFF
+	infoLen := int(sec[10]&0x0F)<<8 | int(sec[11])
+	end := 3 + secLen - 4
+	if 12+infoLen > end {
+		return nil, nil, 0, false
+	}
+	body := append([]byte(nil), sec[:12+infoLen]...)
+	var kept []uint16
+	for off := 12 + infoLen; off+5 <= end; {
+		esLen := int(sec[off+3]&0x0F)<<8 | int(sec[off+4])
+		if off+5+esLen > end {
+			return nil, nil, 0, false
+		}
+		if keep(sec[off]) {
+			kept = append(kept, binary.BigEndian.Uint16(sec[off+1:off+3])&0x1FFF)
+			body = append(body, sec[off:off+5+esLen]...)
+		}
+		off += 5 + esLen
+	}
+	if len(kept) == 0 {
+		return nil, nil, 0, false
+	}
+	n := len(body) - 3 + 4
+	body[1] = body[1]&0xF0 | byte(n>>8)&0x0F
+	body[2] = byte(n)
+	body = binary.BigEndian.AppendUint32(body, mpegTSCRC32(body))
+	out := make([]byte, tsPacketSize)
+	copy(out, pkt[:head])
+	copy(out[head:], body)
+	for i := head + len(body); i < tsPacketSize; i++ {
+		out[i] = 0xFF
+	}
+	return out, kept, pcr, true
+}
+
+func pcrOnly(pkt []byte) ([]byte, bool) {
+	afc := (pkt[3] >> 4) & 3
+	if afc != 2 && afc != 3 || pkt[4] == 0 || pkt[5]&0x10 == 0 {
+		return nil, false
+	}
+	out := make([]byte, tsPacketSize)
+	copy(out, pkt[:4])
+	out[3] = out[3]&0xCF | 0x20
+	out[4] = 183
+	n := min(int(pkt[4]), 183)
+	copy(out[5:], pkt[5:5+n])
+	for i := 5 + n; i < tsPacketSize; i++ {
+		out[i] = 0xFF
+	}
+	return out, true
+}
+
 // newTSLivePlan reads the live MPEG-TS in resp's body, as long as ctx lets
 // it, up to its first keyframe, then follows the rest as newFLVPlan does a
 // live FLV. keep tells the body to outlast the preflight.
-func newTSLivePlan(ctx, routeCtx context.Context, client *http.Client, source string, hdrs map[string]string, resp *http.Response, keep func() bool) (*flvPlan, error) {
+func newTSLivePlan(ctx, routeCtx context.Context, client *http.Client, source string, hdrs map[string]string, resp *http.Response, keep func() bool, mfRawMP2 bool) (*flvPlan, error) {
 	body := resp.Body
 	d := &tsReader{r: body}
 	pending, err := firstKeyframe(ctx, d, body, "MPEG-TS")
@@ -43,8 +187,51 @@ func newTSLivePlan(ctx, routeCtx context.Context, client *http.Client, source st
 	p := &flvPlan{ctx: routeCtx, client: client, source: source, hdrs: hdrs, grew: make(chan struct{}), live: true,
 		reader: func(r io.Reader) (frameReader, error) { return &tsReader{r: r}, nil }}
 	p.hevcFMP4 = enableHEVCToFMP4 && d.video.Codec == "hevc"
+	p.avcRecovery = d.recovery
+	p.recoveryAudio = p.avcRecovery && d.aPID != 0
+	p.mfRawMP2 = p.recoveryAudio && mfRawMP2
 	go p.follow(newTSCutter(p), d, pending, body, true)
 	return p, nil
+}
+
+// avcRecoveryFragment carries the sync flags a decoder needs to start on a
+// non-IDR recovery point.
+func avcRecoveryFragment(ch *flvChunk, seq int) []byte {
+	start := ch.v[0].DTS
+	for i := range ch.v {
+		sample := &ch.v[i]
+		end := start + ch.dur
+		if i+1 < len(ch.v) {
+			end = ch.v[i+1].DTS
+		}
+		sample.Dur = uint32(max(1, end-sample.DTS) * 90)
+		sample.DTS *= 90
+		sample.PTS *= 90
+	}
+	return muxFMP4Fragment(uint32(seq+1), ch.v, nil)
+}
+
+// recoveryMP2 returns the audio as MPEG Layer II frames. Media Foundation
+// stalls on this track in a TS rendition or with an ID3 prefix, but plays
+// the raw frames as an alternate HLS audio rendition.
+func (ch *flvChunk) recoveryMP2() []byte {
+	header := ch.a[0].Data
+	// Eleven sync bits followed by version, then layer bits 10 (Layer II).
+	if ch.audio.Codec != "mp3" || len(header) < 4 || header[0] != 0xff || header[1]&0xe6 != 0xe4 {
+		return nil
+	}
+	var data []byte
+	for _, sample := range ch.a {
+		data = append(data, sample.Data...)
+	}
+	return data
+}
+
+// sameMP2Format compares the MPEG version, sampling frequency, and whether
+// the stream is mono. The bitrate and stereo mode can vary by frame.
+func sameMP2Format(a, b []byte) bool {
+	return a[1]&0x18 == b[1]&0x18 && a[2]&0x0c == b[2]&0x0c &&
+		(a[3]&0xc0 == 0xc0) == (b[3]&0xc0 == 0xc0)
 }
 
 // tsReader reads an MPEG-TS's frames in order, as flvReader an FLV's: H.264
@@ -62,6 +249,7 @@ type tsReader struct {
 	ready         []flvFrame
 	ref           int64 // the latest time read, in 90 kHz ticks past its wraps
 	haveRef       bool
+	recovery      bool // the latest video access unit starts at an AVC recovery point
 }
 
 func (d *tsReader) tracks() (video, audio *InitTrackMeta) { return d.video, d.audio }
@@ -214,6 +402,7 @@ func (d *tsReader) flushVideo() {
 	hevc := d.vType == tsStreamHEVC
 	var sample []byte
 	key, changed := false, false
+	avcSlice, avcRecovery := false, false
 	param := func(cur *[]byte, nal []byte) {
 		if !bytes.Equal(*cur, nal) {
 			*cur, changed = append([]byte(nil), nal...), true
@@ -251,6 +440,10 @@ func (d *tsReader) flushVideo() {
 				continue
 			case 5:
 				key = true
+			case 1, 2:
+				avcSlice = true
+			case 6:
+				avcRecovery = avcRecovery || hasImmediateAVCRecovery(nal[1:])
 			}
 		}
 		sample = binary.BigEndian.AppendUint32(sample, uint32(len(nal)))
@@ -267,7 +460,37 @@ func (d *tsReader) flushVideo() {
 	if d.video == nil || len(sample) == 0 {
 		return
 	}
-	d.ready = append(d.ready, flvFrame{video: true, key: key, dts: d.ms(dts), pts: d.ms(pts), data: sample})
+	d.recovery = !key && avcSlice && avcRecovery
+	d.ready = append(d.ready, flvFrame{video: true, key: key || d.recovery, dts: d.ms(dts), pts: d.ms(pts), data: sample})
+}
+
+// hasImmediateAVCRecovery recognizes an SEI recovery point whose
+// recovery_frame_cnt is zero. Some IPTV encoders send these instead of IDRs.
+func hasImmediateAVCRecovery(sei []byte) bool {
+	data := removeEmulationPrevention(sei)
+	readValue := func() int {
+		value := 0
+		for len(data) > 0 {
+			b := data[0]
+			data = data[1:]
+			value += int(b)
+			if b != 0xff {
+				return value
+			}
+		}
+		return -1
+	}
+	for len(data) > 1 { // the last byte holds the RBSP stop bit
+		kind, size := readValue(), readValue()
+		if size < 0 || size >= len(data) {
+			return false
+		}
+		if kind == 6 && size > 0 && data[0]&0x80 != 0 { // Exp-Golomb code for zero
+			return true
+		}
+		data = data[size:]
+	}
+	return false
 }
 
 func (d *tsReader) flushAudio() {
@@ -279,7 +502,14 @@ func (d *tsReader) flushAudio() {
 	}
 	if d.aType != tsStreamAAC {
 		if d.audio == nil {
-			d.audio = &InitTrackMeta{Timescale: 1000, Codec: "mp3"}
+			meta := &InitTrackMeta{Timescale: 1000, Codec: "mp3"}
+			if cfg, _, ok := parseMP3FrameHeader(payload); ok {
+				meta.AudioObjectType = cfg.objectTypeIndication
+				meta.ChannelConfig = uint8(cfg.channels)
+				meta.SampleRate = cfg.sampleRate
+				meta.SamplesPerFrame = cfg.samplesPerFrame
+			}
+			d.audio = meta
 		}
 		t := d.ms(pts)
 		d.ready = append(d.ready, flvFrame{dts: t, pts: t, data: append([]byte(nil), payload...)})

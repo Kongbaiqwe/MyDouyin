@@ -60,6 +60,33 @@ func TestLiveRoomCommentsGiftsAndControls(t *testing.T) {
 	}
 }
 
+func TestLiveLotteryShowsOnStageUntilDraw(t *testing.T) {
+	p := stub("直播", 1)
+	p.liveOnly = true
+	s := p.list[0]
+	s.v.Live = &dy.Live{WebRID: "123"}
+	now := time.Now()
+	a := withRoots(&app{pages: []*page{p}, theater: true, now: func() time.Time { return now }})
+	chat := &liveRoomView{room: s.v.Live, started: now}
+	a.liveChat = chat
+	lottery := dy.LiveLottery{ID: 42, DrawAt: now.Add(35 * time.Second), Prize: "小礼物"}
+	a.addLiveMessages(chat, s, []dy.LiveMessage{{Lottery: lottery}}, now)
+	tt := newTester(a)
+	if !tt.HasText("福袋 · 00:35") || !tt.HasText("小礼物") || len(s.danmaku) != 0 {
+		t.Fatalf("stage: %q, danmaku %v", tt.Texts(), s.danmaku)
+	}
+	now = now.Add(10 * time.Second)
+	tt.Frame()
+	if !tt.HasText("福袋 · 00:25") {
+		t.Fatalf("countdown: %q", tt.Texts())
+	}
+	a.addLiveMessages(chat, s, []dy.LiveMessage{{Lottery: dy.LiveLottery{ID: lottery.ID}}}, now)
+	tt.Frame()
+	if tt.HasText("福袋 · 00:25") || tt.HasText("小礼物") {
+		t.Fatalf("after draw: %q", tt.Texts())
+	}
+}
+
 func TestLiveCommentSendRetainsDraftAndDeduplicatesEcho(t *testing.T) {
 	p := stub("直播", 2)
 	p.liveOnly = true

@@ -10,16 +10,18 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
-// LiveMessage is either a comment (GiftCount is zero) or a gift and its combo count.
+// LiveMessage is a comment, a gift combo, or a change to the room's 福袋.
 type LiveMessage struct {
 	ID        uint64
 	User      string
 	Text      string
 	GiftCount uint64
 	Badges    []LiveBadge
+	Lottery   LiveLottery
 }
 
 type LiveBadge struct {
@@ -70,7 +72,9 @@ func liveMessages(batch []field) []LiveMessage {
 			continue
 		}
 		kind := string(protoField(msg, 1).raw)
-		if kind != "WebcastChatMessage" && kind != "WebcastGiftMessage" {
+		switch kind {
+		case "WebcastChatMessage", "WebcastGiftMessage", "WebcastLotteryEventMessage", "WebcastLotteryEventNewMessage", "WebcastLotteryDrawResultEventMessage":
+		default:
 			continue
 		}
 		payload, err := fields(protoField(msg, 2).raw)
@@ -81,16 +85,24 @@ func liveMessages(batch []field) []LiveMessage {
 		// is its Common's; the envelope's (field 3) is the push's alone (#17).
 		common, _ := fields(protoField(payload, 1).raw)
 		m := LiveMessage{ID: cmp.Or(protoField(common, 2).v, protoField(msg, 3).v)}
-		if kind == "WebcastChatMessage" {
+		switch kind {
+		case "WebcastChatMessage":
 			m.User, m.Badges = liveUser(protoField(payload, 2).raw)
 			m.Text = string(protoField(payload, 3).raw)
-		} else {
+		case "WebcastGiftMessage":
 			m.User, m.Badges = liveUser(protoField(payload, 7).raw)
 			gift, _ := fields(protoField(payload, 15).raw)
 			m.Text = string(protoField(gift, 16).raw)
 			m.GiftCount = max(uint64(1), protoField(payload, 6).v)
+		case "WebcastLotteryEventMessage", "WebcastLotteryEventNewMessage", "WebcastLotteryDrawResultEventMessage":
+			m.Lottery.ID = protoField(payload, 2).v
+			draw := protoField(payload, 5).v
+			if kind != "WebcastLotteryDrawResultEventMessage" && protoField(payload, 3).v == lotteryInProgress && draw > 0 {
+				m.Lottery.DrawAt = time.Unix(int64(draw), 0)
+				m.Lottery.Prize = strings.ToValidUTF8(string(protoField(payload, 18).raw), "")
+			}
 		}
-		if m.Text != "" && utf8.ValidString(m.Text) {
+		if m.Lottery.ID != 0 || m.Text != "" && utf8.ValidString(m.Text) {
 			out = append(out, m)
 		}
 	}

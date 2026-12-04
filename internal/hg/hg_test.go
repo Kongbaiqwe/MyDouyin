@@ -496,6 +496,14 @@ func TestClassifyError(t *testing.T) {
 			wantInstall: true,
 		},
 		{
+			// The paid extension sideloaded without a purchase (#84).
+			name:        "mf hevc extension unlicensed",
+			err:         errors.New("video: Media Foundation could not play the video (error 4, 0xc00db3b3)"),
+			wantKind:    ErrKindCodecUnsupported,
+			wantRetry:   true,
+			wantInstall: true,
+		},
+		{
 			name:        "mf decode error",
 			err:         errors.New("video: Media Foundation could not play the video (error 3, 0xc00d36b4)"),
 			wantKind:    ErrKindCodecUnsupported,

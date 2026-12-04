@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestLiveMessagesDecodeChatAndGift(t *testing.T) {
@@ -31,6 +32,23 @@ func TestLiveMessagesDecodeChatAndGift(t *testing.T) {
 	want := []LiveMessage{{ID: 10, User: "观众甲", Text: "你好 👋"}, {ID: 11, User: "观众甲", Text: "小心心", GiftCount: 3}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, error %v", got, err)
+	}
+}
+
+func TestLiveMessagesDecodeLottery(t *testing.T) {
+	const draw = 1796314320
+	const lottery = 7002348001234439123
+	msg := func(kind string, payload pb) pb { return pb(nil).str(1, kind).bytes(2, payload) }
+	batch := pb(nil).
+		bytes(1, msg("WebcastLotteryEventNewMessage", pb(nil).uint(2, lottery).uint(3, 1).uint(5, draw).str(18, "小礼物"))).
+		bytes(1, msg("WebcastLotteryDrawResultEventMessage", pb(nil).uint(2, lottery)))
+	got, err := LiveMessages(pb(nil).bytes(8, batch))
+	want := []LiveMessage{
+		{Lottery: LiveLottery{ID: lottery, DrawAt: time.Unix(draw, 0), Prize: "小礼物"}},
+		{Lottery: LiveLottery{ID: lottery}},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, error %v", got, err)
 	}
 }
 

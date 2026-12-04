@@ -77,6 +77,7 @@ type dashTrackState struct {
 	cacheStart int64
 	cacheData  []byte
 	initBytes  []byte
+	hevcDiag   string
 
 	videoRange    string // "PQ", "HLG", or ""
 	audioChannels int    // detected channel count (e.g. 2)
@@ -301,7 +302,11 @@ func (p *dashPlan) initTrack(ctx context.Context, ts *dashTrackState, parseInit 
 		// into the clear sample entry and sinf/pssh into free, in place.
 		plan.transformChunk(ts.cacheData, uint64(ts.cacheStart))
 	}
-	lowerInitHEVCLevel(initBytes)
+	ts.hevcDiag = lowerInitHEVCLevel(initBytes)
+	if ts.cenc != nil && ts.cenc.hevcDiag.Len() != 0 {
+		// Decryption already patched hvcC before the clear init was scanned.
+		ts.hevcDiag = ts.cenc.hevcDiag.String()
+	}
 	ts.initBytes = initBytes
 
 	sidx, err := ParseSIDX(indexBytes, uint64(ts.indexStart))

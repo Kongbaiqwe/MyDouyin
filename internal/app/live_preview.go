@@ -69,6 +69,12 @@ func alignPreviewStreams(s *slot, opened dy.Video, quality string) {
 }
 
 func updateLiveInfo(s *slot, fresh dy.Video) {
+	if s.v.Desc == "" {
+		s.v.Desc = fresh.Desc
+	}
+	if s.v.Poster == "" {
+		s.v.Poster = fresh.Poster
+	}
 	live := s.v.Live
 	if fresh.Live.RoomID != "" {
 		live.RoomID = fresh.Live.RoomID

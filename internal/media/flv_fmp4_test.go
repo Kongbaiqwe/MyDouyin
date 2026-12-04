@@ -292,7 +292,9 @@ func TestLiveFLVFragments(t *testing.T) {
 		size                 [2]uint16
 	}{
 		{"h264 b-frames aac", "avc1", "avcC", readFLVFixture(t, "avc_aac.flv"), [2]uint16{128, 72}},
+		{"h264 mp3", "avc1", "avcC", readFLVFixture(t, "avc_mp3.flv"), [2]uint16{128, 72}},
 		{"hevc aac", "hvc1", "hvcC", readFLVFixture(t, "hevc_aac.flv"), [2]uint16{128, 72}},
+		{"hevc mp3", "hvc1", "hvcC", mixFLVVideoAudio(readFLVFixture(t, "hevc_aac.flv"), readFLVFixture(t, "avc_mp3.flv")), [2]uint16{128, 72}},
 		{"hevc codec 12", "hvc1", "hvcC", rewriteFLV(readFLVFixture(t, "hevc_aac.flv"), legacyHEVC), [2]uint16{128, 72}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -308,7 +310,11 @@ func TestLiveFLVFragments(t *testing.T) {
 				t.Fatalf("first playlist:\n%s", w.first)
 			}
 			init := w.inits["flv/init0.mp4"]
-			for _, box := range []string{"ftyp", tc.fourCC, tc.config, "mp4a", "esds", "trex"} {
+			wantBoxes := []string{"ftyp", tc.fourCC, tc.config, "mp4a", "esds", "trex"}
+			if strings.Contains(tc.name, "mp3") {
+				wantBoxes = []string{"ftyp", tc.fourCC, tc.config, ".mp3", "trex"}
+			}
+			for _, box := range wantBoxes {
 				if !bytes.Contains(init, []byte(box)) {
 					t.Fatalf("init.mp4 has no %s", box)
 				}
@@ -359,7 +365,7 @@ func TestLiveFLVFragments(t *testing.T) {
 				}
 				bframes = bframes || run.pts[i] != run.dts[i]
 			}
-			if !bframes {
+			if !bframes && tc.name == "h264 b-frames aac" {
 				t.Fatal("no composition offsets: the fixture's B-frames are lost")
 			}
 			// Audio keeps to the FLV's clock, each frame within a ms of its
@@ -434,5 +440,95 @@ func TestLiveFLVReconnect(t *testing.T) {
 	seq, _ := strconv.Atoi(after[1])
 	if v := readFragment(t, w.frags[seq])[1]; v.tfdt != 5000*90 || !v.samples[0].sync {
 		t.Fatalf("after the break: tfdt %d sync %v, want the keyframe at 5000 ms", v.tfdt/90, v.samples[0].sync)
+	}
+}
+
+// Late-arriving audio (past the initial 1 s probe window) switches to a new
+// init.mp4 with audio rather than staying silent for the whole session.
+func TestLiveFLVLateAudio(t *testing.T) {
+	file := readFLVFixture(t, "avc_mp3.flv")
+	head, tags := flvTags(file)
+	var late []byte
+	late = append(late, head...)
+	for _, tg := range tags {
+		if tg.raw[0]&0x1f == flvTagAudio && tg.ts < 1500 {
+			continue
+		}
+		late = append(late, tg.raw...)
+	}
+	w := watchLive(t, late, func(w *liveWatch) bool {
+		_, audio := w.video(t)
+		return len(audio) > 0 && len(w.inits) >= 2
+	}, flvConn{0, 4000, 1500})
+	if len(w.inits) < 2 {
+		t.Fatalf("expected init1.mp4 for late audio, got %d inits", len(w.inits))
+	}
+	if _, audio := w.video(t); len(audio) == 0 {
+		t.Fatal("late audio was dropped")
+	}
+}
+
+func TestParseMP3FrameHeader(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hdr      []byte
+		wantOK   bool
+		wantOTI  byte
+		wantSR   uint32
+		wantCh   uint16
+		wantSPF  uint32
+		wantLen  int
+		wantRate uint32
+	}{
+		{
+			// MPEG-1 (ver=3), Layer III (layer=1), 128 kbps (brIdx=9), 44100 Hz (srIdx=0), pad=0, stereo (chMode=0)
+			name:   "mpeg1_l3_44100_128k_stereo",
+			hdr:    []byte{0xFF, 0xFB, 0x90, 0x00},
+			wantOK: true, wantOTI: 0x6B, wantSR: 44100, wantCh: 2, wantSPF: 1152, wantLen: 417, wantRate: 128000,
+		},
+		{
+			// MPEG-1 (ver=3), Layer III (layer=1), 192 kbps (brIdx=11), 48000 Hz (srIdx=1), pad=1, mono (chMode=3)
+			name:   "mpeg1_l3_48000_192k_mono_pad",
+			hdr:    []byte{0xFF, 0xFB, 0xB6, 0xC0},
+			wantOK: true, wantOTI: 0x6B, wantSR: 48000, wantCh: 1, wantSPF: 1152, wantLen: 577, wantRate: 192000,
+		},
+		{
+			// MPEG-2 (ver=2), Layer III (layer=1), 64 kbps (brIdx=8), 22050 Hz (srIdx=0), pad=0, mono (chMode=3)
+			name:   "mpeg2_l3_22050_64k_mono",
+			hdr:    []byte{0xFF, 0xF3, 0x80, 0xC0},
+			wantOK: true, wantOTI: 0x69, wantSR: 22050, wantCh: 1, wantSPF: 576, wantLen: 208, wantRate: 64000,
+		},
+		{
+			// MPEG-1 (ver=3), Layer II (layer=2), 192 kbps (brIdx=10), 48000 Hz (srIdx=1), pad=0, stereo (chMode=0)
+			name:   "mpeg1_l2_48000_192k_stereo",
+			hdr:    []byte{0xFF, 0xFD, 0xA4, 0x00},
+			wantOK: true, wantOTI: 0x6B, wantSR: 48000, wantCh: 2, wantSPF: 1152, wantLen: 576, wantRate: 192000,
+		},
+		{
+			name: "invalid_sync", hdr: []byte{0x00, 0xFB, 0x90, 0x00}, wantOK: false,
+		},
+		{
+			name: "reserved_version", hdr: []byte{0xFF, 0xEB, 0x90, 0x00}, wantOK: false,
+		},
+		{
+			name: "invalid_bitrate", hdr: []byte{0xFF, 0xFB, 0xF0, 0x00}, wantOK: false,
+		},
+		{
+			name: "truncated", hdr: []byte{0xFF, 0xFB, 0x90}, wantOK: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, n, ok := parseMP3FrameHeader(tc.hdr)
+			if ok != tc.wantOK {
+				t.Fatalf("ok=%v, want %v (cfg=%+v len=%d)", ok, tc.wantOK, cfg, n)
+			}
+			if !ok {
+				return
+			}
+			if cfg.objectTypeIndication != tc.wantOTI || cfg.sampleRate != tc.wantSR || cfg.channels != tc.wantCh || cfg.samplesPerFrame != tc.wantSPF || n != tc.wantLen || cfg.bitrate != tc.wantRate {
+				t.Fatalf("got cfg=%+v len=%d, want oti=0x%02X sr=%d ch=%d spf=%d len=%d br=%d",
+					cfg, n, tc.wantOTI, tc.wantSR, tc.wantCh, tc.wantSPF, tc.wantLen, tc.wantRate)
+			}
+		})
 	}
 }

@@ -176,7 +176,14 @@ type Message struct {
 	Mine, Tip bool
 	Text      string
 	Share     Share // what it shares, its ID "" for none
+	Sticker   *Sticker
 	Time      time.Time
+}
+
+// Sticker is a standalone DM emoji with the preview addresses supplied by Douyin.
+type Sticker struct {
+	URLs          []string
+	Width, Height int
 }
 
 // Share is a work a message shares, or a comment on one, as the message
@@ -402,6 +409,17 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 			Cover      addr                         `json:"cover_url"`
 			Comment    string                       // a shared comment's, on the work
 			Commenter  string                       `json:"comment_user_name"`
+			AweType    int                          `json:"aweType"`
+			Name       string                       `json:"display_name"`
+			Width      int                          `json:"width"`
+			Height     int                          `json:"height"`
+			URL        struct {
+				addr
+				URI string `json:"uri"`
+			} `json:"url"`
+			Animate struct {
+				Static addr `json:"static_url"`
+			} `json:"animate_url"`
 		}
 		json.Unmarshal(content, &body)
 		for _, t := range body.Template {
@@ -410,6 +428,24 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		switch {
 		case kind == 1 || body.Tips != "":
 			m.Tip, m.Text = true, body.Tips
+		case kind == 5 || kind == 51 || body.AweType >= 500 && body.AweType <= 508 || body.AweType == 510:
+			m.Text = strings.TrimSpace("[表情] " + body.Name)
+			var urls []string
+			if body.AweType == 507 {
+				urls = append(urls, body.URL.URI)
+			}
+			urls = append(urls, body.URL.URLs...)
+			urls = append(urls, body.Animate.Static.URLs...)
+			if body.AweType != 507 {
+				urls = append(urls, body.URL.URI)
+			}
+			m.Sticker = &Sticker{Width: max(body.Width, body.URL.W), Height: max(body.Height, body.URL.H)}
+			for _, raw := range urls {
+				u, err := url.Parse(raw)
+				if err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") {
+					m.Sticker.URLs = append(m.Sticker.URLs, raw)
+				}
+			}
 		case body.ItemID != "" && (kind == 8 || kind == 77 || kind == 105):
 			m.Share = Share{ID: body.ItemID, Album: kind == 77, Title: strings.TrimSpace(body.Title), Cover: body.Cover.first(),
 				Comment: body.Comment, Commenter: body.Commenter}

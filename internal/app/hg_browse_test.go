@@ -20,7 +20,7 @@ type stubHGService struct {
 	mu sync.Mutex
 
 	discoverFn       func(ctx context.Context, channel, cursor string) (hg.Page[hg.Series], error)
-	searchFn         func(ctx context.Context, query, cursor string, filters []string) (hg.Page[hg.Series], error)
+	searchFn         func(ctx context.Context, query, cursor string, filter hg.SearchFilter) (hg.Page[hg.Series], error)
 	suggestFn        func(ctx context.Context, prefix string) ([]string, error)
 	hotSearchFn      func(ctx context.Context) (hg.HotSearch, error)
 	shortRankFn      func(ctx context.Context, content, board, cursor string) (hg.ShortRankPage, error)
@@ -44,8 +44,8 @@ type stubHGService struct {
 	discoverCalls []string
 	hotCalls      int
 	searchCalls   []struct {
-		query   string
-		filters []string
+		query  string
+		filter hg.SearchFilter
 	}
 }
 
@@ -60,16 +60,16 @@ func (s *stubHGService) Discover(ctx context.Context, channel, cursor string) (h
 	return hg.Page[hg.Series]{}, nil
 }
 
-func (s *stubHGService) Search(ctx context.Context, query, cursor string, filters []string) (hg.Page[hg.Series], error) {
+func (s *stubHGService) Search(ctx context.Context, query, cursor string, filter hg.SearchFilter) (hg.Page[hg.Series], error) {
 	s.mu.Lock()
 	s.searchCalls = append(s.searchCalls, struct {
-		query   string
-		filters []string
-	}{query: query, filters: slices.Clone(filters)})
+		query  string
+		filter hg.SearchFilter
+	}{query: query, filter: filter})
 	fn := s.searchFn
 	s.mu.Unlock()
 	if fn != nil {
-		return fn(ctx, query, cursor, filters)
+		return fn(ctx, query, cursor, filter)
 	}
 	return hg.Page[hg.Series]{}, nil
 }
@@ -628,8 +628,8 @@ func TestHGFindSearchSuggestGenreAndClear(t *testing.T) {
 		suggestFn: func(_ context.Context, prefix string) ([]string, error) {
 			return []string{prefix + "总裁", prefix + "战神"}, nil
 		},
-		searchFn: func(_ context.Context, query, cursor string, filters []string) (hg.Page[hg.Series], error) {
-			if len(filters) == 1 && filters[0] == "漫剧" {
+		searchFn: func(_ context.Context, query, cursor string, filter hg.SearchFilter) (hg.Page[hg.Series], error) {
+			if filter == hg.SearchComic {
 				return hg.Page[hg.Series]{
 					Items: []hg.Series{{ID: "sm1", Title: "霸总漫剧版"}},
 				}, nil
@@ -675,7 +675,7 @@ func TestHGFindSearchSuggestGenreAndClear(t *testing.T) {
 	tt.Frame()
 	waitUntil(t, a, tt, "filtered search loaded", func() bool {
 		top := a.hg.findSearch
-		return top != nil && top.searchFilter == "漫剧" && top.results.loaded && !top.results.loading
+		return top != nil && top.searchFilter == hg.SearchComic && top.results.loaded && !top.results.loading
 	})
 	if !tt.HasText("霸总漫剧版") {
 		t.Fatalf("expected filtered search result 霸总漫剧版: %q", tt.Texts())

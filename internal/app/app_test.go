@@ -147,6 +147,52 @@ func TestControls(t *testing.T) {
 	}
 }
 
+func TestVideoPictureMouseSwipe(t *testing.T) {
+	for _, theater := range []bool{false, true} {
+		t.Run(fmt.Sprintf("theater=%t", theater), func(t *testing.T) {
+			p := stub("推荐", 3)
+			a := withRoots(&app{pages: []*page{p}, theater: theater})
+			tt := newTester(a)
+			tt.Frame()
+			const x, y = 610, 350
+			assert := func(idx int, paused bool) {
+				t.Helper()
+				tt.Frame()
+				if p.idx != idx || a.paused != paused {
+					t.Fatalf("video=%d paused=%t, want video=%d paused=%t", p.idx, a.paused, idx, paused)
+				}
+			}
+			drag := func(dx, dy float32) {
+				tt.Press(x, y)
+				tt.Move(x+dx, y+dy)
+				tt.Release(x+dx, y+dy)
+			}
+
+			drag(2, -3)
+			assert(0, true)
+			drag(0, 100) // dragging past the first video leaves it paused
+			assert(0, true)
+			drag(100, -55)
+			assert(0, true)
+			tt.Press(x, y)
+			tt.Move(x, y-130)
+			assert(0, true) // release is what advances
+			tt.CancelPress()
+			assert(0, true)
+
+			drag(15, -130)
+			assert(1, false)
+			drag(0, 130)
+			assert(0, false)
+			tt.Press(x, y)
+			tt.Move(x, y-110)
+			tt.Move(x, y)
+			tt.Release(x, y)
+			assert(0, false) // a drag that comes back does not become a click
+		})
+	}
+}
+
 // Closing the window quits, unless 关闭窗口时缩到托盘 is on: then it pauses
 // the video and the app stays in the tray, though a quit still closes it.
 func TestCloseToTray(t *testing.T) {
@@ -1337,6 +1383,110 @@ func TestLikeSave(t *testing.T) {
 	if len(sent) != 2 || sent[0] != "like 42 true" || sent[1] != "save 42 true" {
 		t.Fatalf("sent %q", sent)
 	}
+}
+
+func TestVideoFeedbackMenuAndSkip(t *testing.T) {
+	p := stub("推荐", 3)
+	for i, s := range p.list {
+		s.v.ID = fmt.Sprint(i + 1)
+	}
+	ready(t, p.list[0])
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8), signedIn: true})
+	tt := newTester(a)
+	a.now = tt.Now
+	sent, reply := make(chan string, 8), make(chan error, 8)
+	a.setRecommended = func(id string, on bool) error {
+		sent <- fmt.Sprintf("recommend %s %t", id, on)
+		return <-reply
+	}
+	a.markNotInterested = func(id string) error {
+		sent <- "skip " + id
+		return <-reply
+	}
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	checkSent := func(want string) {
+		t.Helper()
+		select {
+		case got := <-sent:
+			if got != want {
+				t.Fatalf("sent %q, want %q", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("nothing sent, want %q", want)
+		}
+	}
+	click("更多")
+	click("推荐给朋友")
+	checkSent("recommend 1 true")
+	if a.videoRecommended(p.list[0]) {
+		t.Fatal("recommendation changed before acknowledgement")
+	}
+	reply <- nil
+	waitFor(t, a, tt, func() bool { return tt.HasText("已推荐给朋友") })
+	click("更多")
+	if !tt.HasText("取消推荐") {
+		t.Fatal("confirmed recommendation did not update the menu")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	tt.Key(0, ui.KeyP)
+	tt.Frame()
+	checkSent("recommend 1 false")
+	reply <- nil
+	waitFor(t, a, tt, func() bool { return tt.HasText("已取消推荐") })
+
+	click("更多")
+	click("不感兴趣")
+	checkSent("skip 1")
+	reply <- errors.New("请求失败")
+	waitFor(t, a, tt, func() bool { return tt.HasText("不感兴趣没成功：请求失败") })
+	if p.idx != 0 {
+		t.Fatal("rejected feedback advanced the video")
+	}
+	tt.Key(0, ui.KeyR)
+	tt.Frame()
+	checkSent("skip 1")
+	if !tt.HasText("正在标记不感兴趣…") || p.idx != 0 {
+		t.Fatalf("R should acknowledge the press without advancing: %v", tt.Texts())
+	}
+	reply <- nil
+	waitFor(t, a, tt, func() bool { return p.idx == 1 && tt.HasText("已标记不感兴趣") })
+	tt.Advance(videoFeedbackNoticeTime)
+	if tt.HasText("已标记不感兴趣") {
+		t.Fatal("the centered notice did not close")
+	}
+
+	a.lastNav = time.Time{}
+	tt.Key(0, ui.KeyR)
+	tt.Frame()
+	checkSent("skip 2")
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if p.idx != 2 {
+		t.Fatal("manual navigation did not advance the video")
+	}
+	reply <- nil
+	waitFor(t, a, tt, func() bool { return a.videoFeedback["2"] == nil })
+	if p.idx != 2 {
+		t.Fatal("late feedback advanced the currently playing video")
+	}
+	next := make(chan []dy.Video, 1)
+	t.Cleanup(func() { close(next) })
+	p.next = func() ([]dy.Video, error) { return <-next, nil }
+	p.done = false
+	tt.Key(0, ui.KeyR)
+	tt.Frame()
+	checkSent("skip 3")
+	reply <- nil
+	waitFor(t, a, tt, func() bool { return p.idx == len(p.list) && p.fetching && tt.HasText("已标记不感兴趣") })
+	next <- []dy.Video{{ID: "4"}}
+	waitFor(t, a, tt, func() bool { return a.shownVideo() != nil && a.shownVideo().v.ID == "4" })
 }
 
 // waitFor runs what a posts and frames, as the window would, until ok or a

@@ -224,57 +224,140 @@ func withHEVCToFMP4(t *testing.T, on bool) {
 }
 
 // For AVPlayer, which plays HEVC in fMP4 and not in MPEG-TS, an HEVC FLV's
-// segments are fMP4 after an init segment.
+// segments (with AAC or MP3 audio) are fMP4 after an init segment.
 func TestFLVHEVCAsFMP4(t *testing.T) {
 	withHEVCToFMP4(t, true)
-	file := readFLVFixture(t, "hevc_aac.flv")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.ServeContent(w, r, "v.flv", time.Time{}, bytes.NewReader(file))
-	}))
-	defer srv.Close()
-	pu, release, err := localProxy.register(context.Background(), srv.URL+"/v.flv", nil, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	var playlist string
-	for deadline := time.Now().Add(10 * time.Second); !ended(playlist); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("never ended:\n%s", playlist)
-		}
-		playlist = string(get(t, pu))
-	}
-	base := strings.TrimSuffix(pu, "stream.m3u8")
-	segs := regexp.MustCompile(`flv/\d+\.m4s`).FindAllString(playlist, -1)
-	if !strings.Contains(playlist, `#EXT-X-MAP:URI="flv/init.mp4"`) || len(segs) == 0 {
-		t.Fatalf("no fMP4:\n%s", playlist)
-	}
-	if init := get(t, base+"flv/init.mp4"); !bytes.Equal(init[4:8], []byte("ftyp")) || !bytes.Contains(init, []byte("hvcC")) {
-		t.Fatalf("init segment begins % x", init[:16])
-	}
-	if seg := get(t, base+segs[0]); !bytes.Contains(seg[:64], []byte("moof")) {
-		t.Fatalf("segment begins % x", seg[:16])
+	hevcAAC := readFLVFixture(t, "hevc_aac.flv")
+	hevcMP3 := mixFLVVideoAudio(hevcAAC, readFLVFixture(t, "avc_mp3.flv"))
+	for _, tc := range []struct {
+		name string
+		file []byte
+		oti  byte
+	}{
+		{"hevc_aac", hevcAAC, 0x40},
+		{"hevc_mp3", hevcMP3, 0x6B},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.ServeContent(w, r, "v.flv", time.Time{}, bytes.NewReader(tc.file))
+			}))
+			defer srv.Close()
+			pu, release, err := localProxy.register(context.Background(), srv.URL+"/v.flv", nil, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			var playlist string
+			for deadline := time.Now().Add(10 * time.Second); !ended(playlist); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("never ended:\n%s", playlist)
+				}
+				playlist = string(get(t, pu))
+			}
+			base := strings.TrimSuffix(pu, "stream.m3u8")
+			segs := regexp.MustCompile(`flv/\d+\.m4s`).FindAllString(playlist, -1)
+			if !strings.Contains(playlist, `#EXT-X-MAP:URI="flv/init.mp4"`) || len(segs) == 0 {
+				t.Fatalf("no fMP4:\n%s", playlist)
+			}
+			init := get(t, base+"flv/init.mp4")
+			if !bytes.Equal(init[4:8], []byte("ftyp")) || !bytes.Contains(init, []byte("hvcC")) {
+				t.Fatalf("init segment missing ftyp/hvcC: %x", init[:min(64, len(init))])
+			}
+			if tc.oti != 0x40 {
+				if !bytes.Contains(init, []byte(".mp3")) {
+					t.Fatalf("init segment missing .mp3 sample entry")
+				}
+			} else {
+				if !bytes.Contains(init, []byte("mp4a")) {
+					t.Fatalf("init segment missing mp4a box")
+				}
+				esdsIdx := bytes.Index(init, []byte("esds"))
+				if esdsIdx < 0 || !bytes.Contains(init[esdsIdx:], []byte{0x04, 0x0D, tc.oti}) && !bytes.Contains(init[esdsIdx:], []byte{tc.oti, 0x15}) {
+					t.Fatalf("esds missing objectTypeIndication 0x%02X", tc.oti)
+				}
+			}
+			seg := get(t, base+segs[0])
+			if !bytes.Contains(seg[:64], []byte("moof")) {
+				t.Fatalf("segment begins % x", seg[:16])
+			}
+			runs := readFragment(t, seg)
+			if len(runs[1].samples) == 0 || len(runs[2].samples) == 0 {
+				t.Fatalf("expected both video (%d) and audio (%d) samples in %s", len(runs[1].samples), len(runs[2].samples), tc.name)
+			}
+		})
 	}
 }
 
-// A live FLV whose audio is not AAC plays as live HLS of MPEG-TS; where it
-// breaks, it is opened again and its timeline goes on after a discontinuity.
+// mixFLVVideoAudio combines video tags from vFile with audio tags from aFile,
+// sorted by timestamp so tests can exercise HEVC+MP3 without extra binary fixtures.
+func mixFLVVideoAudio(vFile, aFile []byte) []byte {
+	head, vTags := flvTags(vFile)
+	_, aTags := flvTags(aFile)
+	var out []byte
+	out = append(out, head...)
+	var configs, frames []flvTag
+	for _, tg := range vTags {
+		kind := tg.raw[0] & 0x1f
+		if kind != flvTagVideo {
+			continue
+		}
+		if tg.config {
+			configs = append(configs, tg)
+		} else {
+			frames = append(frames, tg)
+		}
+	}
+	for _, tg := range aTags {
+		kind := tg.raw[0] & 0x1f
+		if kind != flvTagAudio {
+			continue
+		}
+		if tg.config {
+			configs = append(configs, tg)
+		} else {
+			frames = append(frames, tg)
+		}
+	}
+	for _, tg := range configs {
+		out = append(out, tg.raw...)
+	}
+	// Stable timestamp merge.
+	vi, ai := 0, 0
+	var vFrames, aFrames []flvTag
+	for _, tg := range frames {
+		if tg.raw[0]&0x1f == flvTagVideo {
+			vFrames = append(vFrames, tg)
+		} else {
+			aFrames = append(aFrames, tg)
+		}
+	}
+	for vi < len(vFrames) || ai < len(aFrames) {
+		if ai >= len(aFrames) || (vi < len(vFrames) && vFrames[vi].ts <= aFrames[ai].ts) {
+			out = append(out, vFrames[vi].raw...)
+			vi++
+		} else {
+			out = append(out, aFrames[ai].raw...)
+			ai++
+		}
+	}
+	return out
+}
+
+// A live FLV with MP3 audio plays as short fMP4 fragments, and reconnects on
+// stream drop with a discontinuity.
 func TestFLVLiveReconnects(t *testing.T) {
 	file := readFLVFixture(t, "avc_mp3.flv")
-	var conns atomic.Int32
-	serve := func(w http.ResponseWriter, r *http.Request) {
-		conns.Add(1)
-		w.Header().Set("Content-Type", "video/x-flv")
-		w.Write(file) // then the stream breaks
-	}
-	playlist, video, _, types := playFLV(t, "/live/room.flv", serve, false, func(p string) bool {
-		return strings.Contains(p, "#EXT-X-DISCONTINUITY\n")
-	})
-	if ended(playlist) || strings.Contains(playlist, "PLAYLIST-TYPE") {
-		t.Fatalf("not live:\n%s", playlist)
-	}
-	if conns.Load() < 2 || video == 0 || !bytes.Equal(types, []byte{tsStreamAVC, tsStreamMP3}) {
-		t.Fatalf("%d connections, %d frames, types % x", conns.Load(), video, types)
+	w := watchLive(t, file, func(w *liveWatch) bool {
+		for _, pl := range w.playlists {
+			if strings.Contains(pl, "#EXT-X-DISCONTINUITY\n") {
+				return true
+			}
+		}
+		return false
+	}, flvConn{0, 2500, 1000}, flvConn{1500, 4000, 1000})
+	run, audio := w.video(t)
+	if len(run.dts) == 0 || len(audio) == 0 {
+		t.Fatalf("expected video (%d) and audio (%d) samples on MP3 live FLV", len(run.dts), len(audio))
 	}
 }
 

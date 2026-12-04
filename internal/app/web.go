@@ -861,6 +861,8 @@ func (a *app) logout() {
 	}
 	a.me, a.follows, a.mine, a.later, a.stacks = dy.User{}, nil, nil, nil, nil
 	a.followState, a.followBusy = nil, nil
+	a.followLive, a.followLiveSync = nil, syncGate{}
+	a.videoFeedback, a.feedbackNotice = nil, nil
 	a.watched = nil // the account's, not the next one's
 	if a.watchTimer != nil {
 		a.watchTimer.Stop()

@@ -106,6 +106,7 @@ type Video struct {
 	Pinned           bool // the author pinned it atop their posts
 
 	Liked, Saved bool // whether the user logged in has liked it and saved it (收藏)
+	Recommended  bool // whether the user logged in has recommended it to friends
 
 	AwemeType int         // Douyin's aweme_type: 0 a video, 68 (legacy 2) a 图文 post; the writes about it pass it on
 	Album     *PhotoAlbum // a 图文 post's pictures and music; nil for a video or a live room
@@ -551,7 +552,17 @@ func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Qu
 
 // room decodes a live room. A feed's entry may be a room that has ended,
 // whose status is not 2; the live list's say 0 and are all on air.
-func room(raw []byte, onAir bool) (v Video, ok bool) {
+func room(raw []byte, onAir bool) (Video, bool) {
+	v, ok := decodeRoom(raw, onAir)
+	if !ok || v.Live.HLS == "" {
+		return Video{}, false
+	}
+	return v, true
+}
+
+// decodeRoom also accepts room previews without a stream. Clicking them
+// fetches the current stream by WebRID through LiveRoom.
+func decodeRoom(raw []byte, onAir bool) (v Video, ok bool) {
 	var r struct {
 		ID     string `json:"id_str"`
 		Status int
@@ -563,20 +574,21 @@ func room(raw []byte, onAir bool) (v Video, ok bool) {
 			SecUID   string `json:"sec_uid"`
 			WebRID   string `json:"web_rid"`
 			Avatar   addr   `json:"avatar_thumb"`
+			Follow   struct {
+				Status int `json:"follow_status"`
+			} `json:"follow_info"`
 		}
 		Stats struct {
 			Viewers string `json:"user_count_str"`
 		}
 		Stream rawStreamURL `json:"stream_url"`
 	}
-	if json.Unmarshal(raw, &r) != nil || !onAir && r.Status != 2 { // 2: on air
+	if json.Unmarshal(raw, &r) != nil || (r.Status != 2 && !(onAir && r.Status == 0)) {
 		return v, false
 	}
 	streams, qualities, defaultQuality, hls, h264 := parseLiveStreams(r.Stream)
-	if hls == "" {
-		return v, false
-	}
 	return Video{ID: "live:" + r.ID, Desc: r.Title, Author: r.Owner.Nickname, AuthorID: r.Owner.SecUID,
+		AuthorUID: r.Owner.ID, AuthorFollow: r.Owner.Follow.Status,
 		Cover: r.Cover.first(), Poster: r.Cover.first(), Avatar: r.Owner.Avatar.first(), Qualities: qualities,
 		Live: &Live{RoomID: r.ID, WebRID: r.Owner.WebRID, OwnerID: r.Owner.ID,
 			HLS: hls, H264HLS: h264, DefaultQuality: defaultQuality, Streams: streams, Viewers: r.Stats.Viewers}}, true
@@ -931,12 +943,13 @@ type aweme struct {
 		End    int `json:"end_time"`
 		Volume int `json:"volume"` // 100 on 图文 posts, -1 on videos
 	} `json:"image_album_music_info"`
-	Desc    string
-	Created int64 `json:"create_time"`
-	Digged  int   `json:"user_digged"`
-	Saved   int   `json:"collect_stat"`
-	Top     int   `json:"is_top"`
-	Author  struct {
+	Desc        string
+	Created     int64 `json:"create_time"`
+	Digged      int   `json:"user_digged"`
+	Saved       int   `json:"collect_stat"`
+	Recommended int   `json:"user_recommend_status"`
+	Top         int   `json:"is_top"`
+	Author      struct {
 		Nickname     string
 		UID          string `json:"uid"`
 		SecUID       string `json:"sec_uid"`
@@ -1040,7 +1053,7 @@ func appendVideos(out []Video, list []aweme) []Video {
 			Likes: a.Stats.Likes, Comments: a.Stats.Comments, Collects: a.Stats.Collects, Shares: a.Stats.Shares,
 			Cover: a.Video.Cover.first(), Poster: firstNonEmpty(a.Video.Origin.first(), a.Video.Cover.first()), WideCover: a.Video.Wide.first(),
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
-			Liked: a.Digged == 1, Saved: a.Saved == 1, Pinned: a.Top == 1, CommentSearch: a.commentSearchPrompt()}
+			Liked: a.Digged == 1, Saved: a.Saved == 1, Recommended: a.Recommended == 2, Pinned: a.Top == 1, CommentSearch: a.commentSearchPrompt()}
 		if album := a.album(); album != nil {
 			first := album.Photos[0]
 			v.Album, v.W, v.H = album, first.W, first.H
@@ -1470,6 +1483,7 @@ func (c *Client) Profile(secUID string) (User, error) {
 type profile struct {
 	SecUID       string `json:"sec_uid"`
 	Nickname     string
+	Remark       string `json:"remark_name"`
 	Signature    string
 	Avatar       addr `json:"avatar_thumb"`
 	Following    int  `json:"following_count"`
@@ -1478,10 +1492,13 @@ type profile struct {
 	Works        int  `json:"aweme_count"`
 	Saves        int  `json:"favoriting_count"`
 	UID          string
-	UniqueID     string `json:"unique_id"`
-	ShortID      string `json:"short_id"`
-	Place        string `json:"ip_location"`
-	FollowStatus int    `json:"follow_status"`
+	UniqueID     string          `json:"unique_id"`
+	ShortID      string          `json:"short_id"`
+	Place        string          `json:"ip_location"`
+	FollowStatus int             `json:"follow_status"`
+	LiveStatus   int             `json:"live_status"`
+	RoomID       string          `json:"room_id_str"`
+	RoomData     json.RawMessage `json:"room_data"`
 }
 
 func (p profile) user() User {
@@ -1489,9 +1506,30 @@ func (p profile) user() User {
 	if handle == "" {
 		handle = p.ShortID
 	}
-	return User{ID: p.SecUID, Name: p.Nickname, Signature: p.Signature, Avatar: p.Avatar.first(), Works: p.Works, Saves: p.Saves,
+	u := User{ID: p.SecUID, Name: p.Nickname, Remark: p.Remark, Signature: p.Signature, Avatar: p.Avatar.first(), Works: p.Works, Saves: p.Saves,
 		Following: p.Following, Followers: p.Followers, Liked: p.Liked, UID: p.UID,
 		Handle: handle, Place: strings.TrimPrefix(p.Place, "IP属地："), FollowStatus: p.FollowStatus}
+	if p.LiveStatus != 1 || len(p.RoomData) == 0 {
+		return u
+	}
+	raw := []byte(p.RoomData)
+	if raw[0] == '"' {
+		var data string
+		if json.Unmarshal(raw, &data) != nil {
+			return u
+		}
+		raw = []byte(data)
+	}
+	if v, ok := decodeRoom(raw, false); ok && v.Live.WebRID != "" {
+		if v.Live.RoomID == "" && p.RoomID != "0" {
+			v.Live.RoomID = p.RoomID
+		}
+		v.ID = "live:" + firstNonEmpty(v.Live.RoomID, v.Live.WebRID)
+		v.Author, v.AuthorID, v.AuthorUID, v.Avatar = u.Name, u.ID, u.UID, u.Avatar
+		v.AuthorFollow = u.FollowStatus
+		u.Live = &v
+	}
+	return u
 }
 
 // Posts pages through a user's videos, with their pinned posts first.
@@ -1532,6 +1570,7 @@ type User struct {
 	UID                         string // the numeric ID, which Self and Profile fill in
 	Handle, Place               string // 抖音号 and IP属地, which the same fill in
 	FollowStatus                int    // 0: not following, 1: following, 2: mutual
+	Live                        *Video // a room the account is broadcasting in now
 }
 
 // Self returns the logged-in user.
@@ -1555,14 +1594,8 @@ func (c *Client) Following(secUID string) Pager[User] {
 	return pager(func() ([]User, bool, error) {
 		var r struct {
 			status
-			List []struct {
-				SecUID    string `json:"sec_uid"`
-				Nickname  string
-				Remark    string `json:"remark_name"`
-				Signature string
-				Avatar    addr `json:"avatar_thumb"`
-			} `json:"followings"`
-			HasMore bool `json:"has_more"`
+			List    []profile `json:"followings"`
+			HasMore bool      `json:"has_more"`
 		}
 		q := fmt.Sprintf("user_id=&sec_user_id=%s&offset=%d&min_time=0&max_time=0&count=20&source_type=4&gps_access=0&address_book_access=0", url.QueryEscape(secUID), offset)
 		if err := c.getJSON("/aweme/v1/web/user/following/list/", q, &r); err != nil {
@@ -1570,7 +1603,7 @@ func (c *Client) Following(secUID string) Pager[User] {
 		}
 		out := make([]User, len(r.List))
 		for i, u := range r.List {
-			out[i] = User{ID: u.SecUID, Name: u.Nickname, Remark: u.Remark, Signature: u.Signature, Avatar: u.Avatar.first()}
+			out[i] = u.user()
 		}
 		offset += len(out)
 		return out, r.HasMore && len(out) > 0, nil
@@ -2322,6 +2355,37 @@ func (c *Client) LiveRoom(ctx context.Context, webRID string) (Video, error) {
 		v.Live.WebRID = webRID
 	}
 	return v, nil
+}
+
+// FollowLive returns the live room previews shown above the followed feed.
+func (c *Client) FollowLive() ([]Video, error) {
+	var r struct {
+		status
+		Data []struct {
+			WebRID string          `json:"web_rid"`
+			Room   json.RawMessage `json:"data"`
+		}
+	}
+	const body = "follow_session_id=0&need_pinned_info=0&enter_source=homepage_pc_followtop&source_key=web_homepage_follow_top&need_map=1"
+	if err := c.callJSON("POST", "/webcast/feed/follow_top/", "webcast_sdk_version=170400&webcast_version_code=170400", body, &r); err != nil {
+		return nil, err
+	}
+	var rooms []Video
+	seen := make(map[string]bool, len(r.Data))
+	for _, entry := range r.Data {
+		v, ok := decodeRoom(entry.Room, true)
+		if !ok {
+			continue
+		}
+		v.Live.WebRID = firstNonEmpty(entry.WebRID, v.Live.WebRID)
+		if v.Live.WebRID == "" || v.Author == "" || seen[v.Live.WebRID] {
+			continue
+		}
+		seen[v.Live.WebRID] = true
+		v.ID = "live:" + firstNonEmpty(v.Live.RoomID, v.Live.WebRID)
+		rooms = append(rooms, v)
+	}
+	return rooms, nil
 }
 
 // LiveRooms pages through the rooms on air that the live list recommends.

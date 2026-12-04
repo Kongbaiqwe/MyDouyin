@@ -275,8 +275,12 @@ func (a *app) hgSuspend() {
 // hgClose cleans up Hongguo resources on window close.
 func (a *app) hgClose() {
 	a.hgSuspend()
-	if a.hg != nil && a.hg.hist != nil {
-		_ = a.hg.hist.Flush()
+	if a.hg != nil {
+		a.hg.closeStackPrefetch()
+		a.hg.stack = nil
+		if a.hg.hist != nil {
+			_ = a.hg.hist.Flush()
+		}
 	}
 	a.hg = nil
 }
@@ -442,6 +446,7 @@ func (a *app) switchMode(next appMode) {
 		}
 		a.setPip(false)
 		a.preload.close()
+		a.clipPreload.close()
 		a.closeLiveRoom()
 		if a.held != nil {
 			a.release(a.held)

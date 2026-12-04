@@ -70,6 +70,21 @@ type Item struct {
 // Key identifies the item across local and server lists.
 func (i Item) Key() string { return string(i.Source) + ":" + i.ID }
 
+// finishedMargin is how close to the end of a video counts as watched through.
+const finishedMargin = 3 * time.Second
+
+// Finished reports whether the item has been watched through (within
+// finishedMargin when its duration is known).
+func (i Item) Finished() bool {
+	return !i.Live && i.Progress > 0 && i.Duration > 0 && i.Progress >= i.Duration-finishedMargin
+}
+
+// Unfinished reports whether the item has mid-playback progress that can be
+// resumed: not a live stream, played past the start, and not yet finished.
+func (i Item) Unfinished() bool {
+	return !i.Live && i.Progress > 0 && !i.Finished()
+}
+
 // Provider is one mode's way in: its search and, when signed in, its history.
 // A mode with neither (or not ready) returns nil, nil from both.
 type Provider interface {
@@ -174,9 +189,22 @@ func Merge(local, server []Item) []Item {
 	return out
 }
 
-// mergeItem joins two records of one item. The later play decides which
-// episode and how far; the further progress stands only within one episode.
+// mergeItem joins two records of one item for cross-source Merge. The later
+// play decides which episode and how far; within one episode the further
+// progress stands so stale remote snapshots never rewind local playback.
 func mergeItem(a, b Item) Item {
+	return mergeItemWith(a, b, true)
+}
+
+// mergeRecord joins an incoming local record into an existing log entry.
+// Within one episode, a positive progress from the newer record directly
+// overwrites the old one so seeking backwards is preserved; zero progress
+// (unknown) falls back to the earlier known position.
+func mergeRecord(old, cur Item) Item {
+	return mergeItemWith(old, cur, false)
+}
+
+func mergeItemWith(a, b Item, keepMaxProgress bool) Item {
 	if a.WatchedAt.After(b.WatchedAt) {
 		a, b = b, a
 	}
@@ -208,7 +236,11 @@ func mergeItem(a, b Item) Item {
 	if m.Duration == 0 {
 		m.Duration = a.Duration
 	}
-	m.Progress = max(a.Progress, b.Progress)
+	if keepMaxProgress {
+		m.Progress = max(a.Progress, b.Progress)
+	} else if m.Progress == 0 {
+		m.Progress = a.Progress
+	}
 	return m
 }
 

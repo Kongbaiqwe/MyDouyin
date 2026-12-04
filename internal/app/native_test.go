@@ -1,11 +1,25 @@
 package app
 
 import (
+	"errors"
 	"testing"
 
 	"douyin/internal/media"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestNativeVideoLayerReleasedBeforePaint(t *testing.T) {
+	surface := nativeSurface{window: &mygo.Window{}}
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Fill().Children(func() {
+			stream := &streamPlayer{native: true, layer: &media.Layer{}, err: errors.New("playback failed")}
+			surface.video(c, stream, false, ui.Element{}, 0).Size(100, 100)
+			stream.layer = nil
+		})
+	}, 200, 160)
+	tt.Frame()
+}
 
 func TestNativeBackgroundMasksWebPageAndScrollCorners(t *testing.T) {
 	surface := nativeSurface{player: &streamPlayer{layer: &media.Layer{}}, radius: 12}

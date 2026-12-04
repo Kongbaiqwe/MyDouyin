@@ -747,7 +747,7 @@ func TestFollowingPaginatesWithRemarks(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}}
 	next := client.Following("self")
-	for _, want := range [][]User{{{ID: "a", Name: "甲"}}, {{ID: "b", Name: "乙", Remark: "同事"}}, nil} {
+	for _, want := range [][]User{{{ID: "a", Name: "甲"}}, {{ID: "b", Name: "乙", Remark: "同事", FollowStatus: 2}}, nil} {
 		got, err := next()
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("page = %+v, %v, want %+v", got, err, want)
@@ -999,6 +999,20 @@ func TestVideosCommentSearchPrompt(t *testing.T) {
 		}
 		if vs := videos(list.List); len(vs) != 1 || vs[0].CommentSearch != tc.want {
 			t.Errorf("%s: got %+v, want %+v", tc.name, vs, tc.want)
+		}
+	}
+}
+
+func TestVideosRecommendationStatus(t *testing.T) {
+	const play = `"video":{"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=a"]}}`
+	for _, status := range []int{0, 1, 2} {
+		var list awemeList
+		raw := fmt.Sprintf(`{"aweme_list":[{"aweme_id":"v","user_recommend_status":%d,%s}]}`, status, play)
+		if err := json.Unmarshal([]byte(raw), &list); err != nil {
+			t.Fatal(err)
+		}
+		if vs := videos(list.List); len(vs) != 1 || vs[0].Recommended != (status == 2) {
+			t.Errorf("user_recommend_status %d decoded to %+v", status, vs)
 		}
 	}
 }

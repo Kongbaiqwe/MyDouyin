@@ -430,11 +430,22 @@ func (c *Client) Discover(ctx context.Context, channel, cursor string) (Page[Ser
 	return mapSummaryPage(page), nil
 }
 
-func (c *Client) Search(ctx context.Context, query, cursor string, filters []string) (Page[Series], error) {
-	page, err := c.sdkClient().Search(ctx, query, sdk.SearchOptions{
-		Cursor:  cursor,
-		Filters: filters,
-	})
+type SearchFilter string
+
+const (
+	SearchAll       SearchFilter = ""
+	SearchShortPlay SearchFilter = sdk.SearchFilterShortPlay
+	SearchComic     SearchFilter = sdk.SearchFilterComic
+	SearchAIComic   SearchFilter = sdk.SearchFilterAIComic
+	SearchFilm      SearchFilter = sdk.SearchFilterFilm
+)
+
+func (c *Client) Search(ctx context.Context, query, cursor string, filter SearchFilter) (Page[Series], error) {
+	opts := sdk.SearchOptions{Cursor: cursor}
+	if filter != SearchAll {
+		opts.Filters = []string{string(filter)}
+	}
+	page, err := c.sdkClient().Search(ctx, query, opts)
 	if err != nil {
 		return Page[Series]{}, err
 	}

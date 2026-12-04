@@ -124,7 +124,8 @@ type cencPlan struct {
 	block     cipher.Block
 	totalSize int64
 
-	cached []cachedBlock
+	cached   []cachedBlock
+	hevcDiag strings.Builder // sample descriptions, filled while parsing moov
 
 	// Immutable for progressive MP4s; guarded by fragMu when fragmented is true.
 	fragmented bool
@@ -937,7 +938,7 @@ func (p *cencPlan) parseStsd(moovBuf []byte, moovOffset uint64, stsd mp4Box) ([]
 			case c.typ == fourCC("hvcC") && len(ePayload) >= 28:
 				orig := c.payload(moovBuf, moovOffset)
 				cfg := bytes.Clone(orig)
-				lowerHEVCLevel(cfg, int(binary.BigEndian.Uint16(ePayload[24:])), int(binary.BigEndian.Uint16(ePayload[26:])))
+				p.hevcDiag.WriteString(lowerEntryHEVCLevel(cfg, ePayload, origFmt))
 				if !bytes.Equal(cfg, orig) {
 					p.patches = append(p.patches, bytePatch{offset: c.payloadOffset(), data: cfg})
 				}

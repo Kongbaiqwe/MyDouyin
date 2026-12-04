@@ -37,16 +37,18 @@ type InitTrackMeta struct {
 	DefaultSampleSize     uint32
 	DefaultSampleFlags    uint32
 
-	Codec         string // "avc", "hevc", "av1", "aac"
+	Codec         string // "avc", "hevc", "av1", "aac", "mp3"
 	NALLengthSize int    // 1..4 for AVC/HEVC
 	VPS           [][]byte
 	SPS           [][]byte
 	PPS           [][]byte
 
-	// AAC AudioSpecificConfig fields for 7-byte ADTS headers.
+	// AAC AudioSpecificConfig fields for 7-byte ADTS headers, or MP3 parameters.
 	AudioObjectType uint8
 	SampleRateIndex uint8
 	ChannelConfig   uint8
+	SampleRate      uint32
+	SamplesPerFrame uint32
 }
 
 // fMP4Sample is one elementary video or audio access unit parsed from a

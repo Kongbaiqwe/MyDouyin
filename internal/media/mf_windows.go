@@ -19,6 +19,7 @@ import (
 	"io"
 	"math"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -193,6 +194,7 @@ type Live struct {
 	seeking     bool
 	seekTarget  time.Duration
 	seekSince   time.Time
+	diagRoute   *proxyRoute // cleared after logging an asynchronous Media Engine failure
 
 	// Loudness levelling (loudness_windows.go): the leveler drives the
 	// engine's volume, from LoudnessMeta or, without it, from the peaks
@@ -264,8 +266,9 @@ func openStreamOptions(ctx context.Context, source string, opts StreamOptions, v
 		}
 	}
 	var (
-		vp      *ui.VideoPlayer
-		release func()
+		vp        *ui.VideoPlayer
+		release   func()
+		diagRoute *proxyRoute
 	)
 	if isLocal {
 		if len(opts.DecryptKey) != 0 {
@@ -279,18 +282,26 @@ func openStreamOptions(ctx context.Context, source string, opts StreamOptions, v
 			return nil, err
 		}
 	} else {
+		opts.mfRawMP2 = !vod
 		proxyURL, rel, err := localProxy.registerOptions(ctx, norm, opts, vod)
 		if err != nil {
 			return nil, err
 		}
+		route := localProxy.routeOf(proxyURL)
 		vp, err = openVideoURL(proxyURL)
 		if err != nil {
+			if route != nil {
+				route.logMFPlaybackFailure(strings.ReplaceAll(err.Error(), proxyURL, "<proxy>"))
+			}
 			rel()
 			return nil, err
 		}
 		release = rel
+		diagRoute = route
 	}
-	return newLive(vp, release, vod, opts), nil
+	l := newLive(vp, release, vod, opts)
+	l.diagRoute = diagRoute
+	return l, nil
 }
 
 // Player returns the underlying mygo/ui/video player so ui.Video presents the
@@ -308,6 +319,12 @@ func (l *Live) Sync() {
 	defer l.mu.Unlock()
 	if l.closed || l.vp == nil {
 		return
+	}
+	if l.diagRoute != nil {
+		if err := l.vp.Err(); err != nil {
+			l.diagRoute.logMFPlaybackFailure(err.Error())
+			l.diagRoute = nil
+		}
 	}
 	if l.normEnabled {
 		l.levelLocked()
@@ -602,6 +619,7 @@ func (l *Live) Close() error {
 	l.vp = nil
 	rel := l.release
 	l.release = nil
+	l.diagRoute = nil
 	l.mu.Unlock()
 
 	// Cancel the loopback proxy route first so a read the engine is blocked

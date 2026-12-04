@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -203,6 +204,7 @@ func decodePictureEdge(data []byte, maxEdge int) (*ui.Bitmap, error) {
 }
 
 func decodePictureEdgeBytes(data []byte, maxEdge int) (*ui.Bitmap, []byte, error) {
+	data = webPPreview(data)
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		rgba, nerr := decodeNativeImage(data, maxEdge)
@@ -260,6 +262,39 @@ func decodePictureEdgeBytes(data []byte, maxEdge int) (*ui.Bitmap, []byte, error
 		}
 	}
 	return ui.NewBitmap(small), nil, nil
+}
+
+// webPPreview rewrites the first frame of an animated WebP as a still WebP.
+// The shared image cache keeps a single preview, as it does for a GIF.
+func webPPreview(data []byte) []byte {
+	const headerSize, frameHeaderSize = 30, 16
+	if len(data) < headerSize || string(data[:4]) != "RIFF" || string(data[8:16]) != "WEBPVP8X" ||
+		binary.LittleEndian.Uint32(data[16:20]) != 10 || data[20]&0x02 == 0 {
+		return data
+	}
+	for chunks := data[headerSize:]; len(chunks) >= 8; {
+		size := uint64(binary.LittleEndian.Uint32(chunks[4:8]))
+		padded := size + size%2
+		if padded > uint64(len(chunks)-8) {
+			break
+		}
+		if string(chunks[:4]) == "ANMF" && size >= frameHeaderSize+8 {
+			frame := chunks[8 : 8+size]
+			imageData := frame[frameHeaderSize:]
+			still := make([]byte, headerSize, headerSize+len(imageData))
+			copy(still, data[:headerSize])
+			still[20] = 0
+			if string(imageData[:4]) == "ALPH" {
+				still[20] = 0x10
+			}
+			copy(still[24:30], frame[6:12]) // the frame's dimensions, without its canvas offset
+			still = append(still, imageData...)
+			binary.LittleEndian.PutUint32(still[4:8], uint32(len(still)-8))
+			return still
+		}
+		chunks = chunks[8+padded:]
+	}
+	return data
 }
 
 func isOpaqueRGBA(img *image.RGBA) bool {

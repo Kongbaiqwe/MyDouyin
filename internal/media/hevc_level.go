@@ -1,6 +1,10 @@
 package media
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"fmt"
+	"strings"
+)
 
 // HEVC from ByteDance's encoder (红果's episodes, #52) declares Level 6.2,
 // the level of 8K, in its hvcC and its VPS and SPS, though it is 1080p at
@@ -90,9 +94,26 @@ func rbspByte(nal []byte, n int) int {
 	return -1
 }
 
+// lowerEntryHEVCLevel keeps the sample description beside the measured change
+// for the player that will consume it (including preloaded episodes).
+func lowerEntryHEVCLevel(cfg, entry []byte, format [4]byte) string {
+	w, h := int(binary.BigEndian.Uint16(entry[24:])), int(binary.BigEndian.Uint16(entry[26:]))
+	if !VideoDiag() {
+		lowerHEVCLevel(cfg, w, h)
+		return ""
+	}
+	if len(cfg) < 13 {
+		return fmt.Sprintf(" entry=%q size=%dx%d general_level_idc=unknown rewrite=false", format, w, h)
+	}
+	before := cfg[12]
+	lowerHEVCLevel(cfg, w, h)
+	return fmt.Sprintf(" entry=%q size=%dx%d general_level_idc=%d->%d rewrite=%t", format, w, h, before, cfg[12], before != cfg[12])
+}
+
 // lowerInitHEVCLevel applies lowerHEVCLevel, in place, to each HEVC sample
 // entry of init, at the size the entry gives.
-func lowerInitHEVCLevel(init []byte) {
+func lowerInitHEVCLevel(init []byte) string {
+	var diag strings.Builder
 	entries, payload := findInitStsdEntries(init)
 	for _, e := range entries {
 		switch string(e.typ[:]) {
@@ -104,7 +125,7 @@ func lowerInitHEVCLevel(init []byte) {
 		if len(ep) < 78 {
 			continue
 		}
-		w, h := int(binary.BigEndian.Uint16(ep[24:])), int(binary.BigEndian.Uint16(ep[26:]))
-		lowerHEVCLevel(sampleEntryChild(ep, 78, "hvcC"), w, h)
+		diag.WriteString(lowerEntryHEVCLevel(sampleEntryChild(ep, 78, "hvcC"), ep, e.typ))
 	}
+	return diag.String()
 }

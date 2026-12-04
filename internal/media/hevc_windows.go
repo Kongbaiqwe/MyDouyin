@@ -126,7 +126,17 @@ func d3d11DecodeProfile(profile mfGUID) bool {
 // Store listing of Microsoft's HEVC decoder.
 const hevcProductID = "9N4WGH0Z6VHQ"
 
-const hevcInstalledScript = `if (Get-AppxPackage -Name 'Microsoft.HEVCVideoExtension*') { 'installed' } else { 'missing' }`
+// hevcInstalledScript looks for the free package by its exact name: the paid
+// listing's is Microsoft.HEVCVideoExtensions, which a wildcard took for the
+// free one even when it failed its license check (#84).
+const hevcInstalledScript = `if (Get-AppxPackage -Name 'Microsoft.HEVCVideoExtension') { 'installed' } else { 'missing' }`
+
+// hevcRemoveScript removes this user's HEVC extensions, the paid and the free
+// one, for an install to replace one Windows refused. No admin rights needed.
+const hevcRemoveScript = `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try { Get-AppxPackage -Name 'Microsoft.HEVCVideoExtension*' | Remove-AppxPackage; 'done' } catch { 'error 0x{0:X8}' -f $_.Exception.HResult }
+`
 
 // hevcAddScript deploys a downloaded package. AppX deployment needs neither
 // the Store nor the Windows Update service.
@@ -177,17 +187,26 @@ try {
 
 // InstallHEVC installs Microsoft's free HEVC Video Extension and reports its
 // progress (0-100). already is true when it was installed before, in which
-// case a decode failure has some other cause.
+// case a decode failure has some other cause. replace first removes the HEVC
+// extensions there, for one Windows refused as unlicensed or corrupt.
 //
 // It downloads the package the Store would fetch straight from Microsoft's
 // CDN and deploys it, so it works where the Store does not (Windows Update
 // disabled, LTSC, Store blocked by policy); the Store install is the
 // fallback.
-func InstallHEVC(ctx context.Context, progress func(int)) (already bool, err error) {
+func InstallHEVC(ctx context.Context, replace bool, progress func(int)) (already bool, err error) {
 	if progress == nil {
 		progress = func(int) {}
 	}
-	if res, _ := runPowerShell(ctx, hevcInstalledScript, nil); res == "installed" {
+	if replace {
+		res, err := runPowerShell(ctx, hevcRemoveScript, nil)
+		if err != nil {
+			return false, err
+		}
+		if res != "done" {
+			return false, fmt.Errorf("media: remove HEVC extension: %s", strings.TrimPrefix(res, "error "))
+		}
+	} else if res, _ := runPowerShell(ctx, hevcInstalledScript, nil); res == "installed" {
 		return true, nil
 	}
 	downloadErr := sideloadHEVC(ctx, progress)

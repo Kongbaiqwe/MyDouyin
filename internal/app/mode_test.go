@@ -31,7 +31,7 @@ type fakeHGService struct {
 func (f *fakeHGService) Discover(context.Context, string, string) (hg.Page[hg.Series], error) {
 	return hg.Page[hg.Series]{}, nil
 }
-func (f *fakeHGService) Search(context.Context, string, string, []string) (hg.Page[hg.Series], error) {
+func (f *fakeHGService) Search(context.Context, string, string, hg.SearchFilter) (hg.Page[hg.Series], error) {
 	return hg.Page[hg.Series]{}, nil
 }
 func (f *fakeHGService) Suggest(context.Context, string) ([]string, error) { return nil, nil }

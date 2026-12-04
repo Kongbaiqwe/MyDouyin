@@ -1,23 +1,29 @@
 package media
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // AVPlayer plays a live MPEG-TS, which it cannot fetch itself, through the
 // proxy, whether its address has no extension or .ts (#30).
 func TestTSLivePlaysInAVPlayer(t *testing.T) {
-	file := readTSFixture(t, "avc_aac.ts")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "video/mp2t")
-		w.Write(file)
-	}))
-	defer srv.Close()
-	for _, path := range []string{"/live/user/pass/88", "/live/88.ts"} {
-		t.Run(path, func(t *testing.T) {
-			l, err := OpenLiveWithOptions(t.Context(), srv.URL+path, StreamOptions{})
+	for _, tc := range []struct{ path, fixture string }{
+		{"/live/user/pass/88", "avc_aac.ts"},
+		{"/live/88.ts", "avc_aac.ts"},
+		{"/live/91", "avc_recovery_mp2.ts"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			file := readTSFixture(t, tc.fixture)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "video/mp2t")
+				http.ServeContent(w, r, "channel.ts", time.Time{}, bytes.NewReader(file))
+			}))
+			defer srv.Close()
+			l, err := OpenLiveWithOptions(t.Context(), srv.URL+tc.path, StreamOptions{Client: srv.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}

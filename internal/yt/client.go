@@ -49,7 +49,9 @@ type Client struct {
 	mu              sync.RWMutex
 	watchRetryAt    time.Time
 	oauthMu         sync.Mutex
+	sessionSaveMu   sync.Mutex
 	session         persistedSession
+	sessionGen      uint64
 	visitorData     string
 	clientVersion   string
 	playerJSURL     string
@@ -1302,7 +1304,7 @@ func (c *Client) AddToWatchLater(ctx context.Context, videoID string) error {
 
 func (c *Client) Logout() error {
 	c.mu.Lock()
-	c.session = persistedSession{}
+	c.replaceSessionLocked(persistedSession{})
 	c.mu.Unlock()
 	return c.saveSession()
 }
@@ -1361,37 +1363,48 @@ func parseAccountFromDoc(doc map[string]any) Account {
 }
 
 func (c *Client) Account(ctx context.Context) (Account, error) {
-	if !c.HasSession() {
+	tok, gen := c.oauthSession()
+	if !hasOAuthSession(tok) {
 		return Account{}, ErrNeedLogin
 	}
-	c.mu.RLock()
-	token := c.session.OAuth
-	c.mu.RUnlock()
-	doc, err := c.postTVInnerTube(ctx, "account/accounts_list", map[string]any{})
+	return c.accountForSession(ctx, gen)
+}
+
+func (c *Client) accountForSession(ctx context.Context, gen uint64) (Account, error) {
+	accessToken := func(ctx context.Context, forceRefresh bool) (string, error) {
+		tok, currentGen := c.oauthSession()
+		if currentGen != gen {
+			return "", ErrNeedLogin
+		}
+		return c.accessTokenForSession(ctx, forceRefresh, tok, gen)
+	}
+	doc, err := c.postTVWithToken(ctx, "account/accounts_list", map[string]any{}, accessToken)
 	if errors.Is(err, ErrNeedLogin) {
 		return Account{}, err
 	}
 	acc := parseAccountFromDoc(doc)
 	if err == nil && acc.Name == "" {
-		doc, err = c.postTVInnerTube(ctx, "account/account_menu", map[string]any{"deviceTheme": "DEVICE_THEME_SUPPORTED"})
+		doc, err = c.postTVWithToken(ctx, "account/account_menu", map[string]any{"deviceTheme": "DEVICE_THEME_SUPPORTED"}, accessToken)
 		if errors.Is(err, ErrNeedLogin) {
 			return Account{}, err
 		}
 		acc = parseAccountFromDoc(doc)
 	}
+	c.mu.Lock()
+	if c.sessionGen != gen {
+		c.mu.Unlock()
+		return Account{}, ErrNeedLogin
+	}
 	if acc.Name == "" {
-		if cached := c.CurrentAccount(); cached.Name != "" {
+		cached := c.session.Account
+		c.mu.Unlock()
+		if cached.Name != "" {
 			return cached, nil
 		}
 		if err != nil {
 			return Account{}, err
 		}
 		return Account{}, errors.New("yt: account response did not identify a user")
-	}
-	c.mu.Lock()
-	if current := c.session.OAuth; token == nil || current == nil || current.DeviceID != token.DeviceID {
-		c.mu.Unlock()
-		return Account{}, errors.New("yt: session changed during account lookup")
 	}
 	c.session.Account = acc
 	c.mu.Unlock()

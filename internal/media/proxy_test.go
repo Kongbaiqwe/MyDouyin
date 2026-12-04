@@ -514,21 +514,28 @@ func (b *lockedBuffer) String() string {
 	return b.b.String()
 }
 
+func captureVideoDiag(t *testing.T) *lockedBuffer {
+	t.Helper()
+	var buf lockedBuffer
+	videoDiag.mu.Lock()
+	oldLog := videoDiag.log
+	videoDiag.log = log.New(&buf, "", 0)
+	videoDiag.mu.Unlock()
+	wasOn := videoDiag.on.Swap(true)
+	t.Cleanup(func() {
+		videoDiag.on.Store(wasOn)
+		videoDiag.mu.Lock()
+		videoDiag.log = oldLog
+		videoDiag.mu.Unlock()
+	})
+	return &buf
+}
+
 // MYDOUYIN_VIDEO_DIAG=1 logs each read of a VOD with where the bytes past
 // the head came from: the preflight's body the first time, a request of
 // its own after.
 func TestStreamProxyVideoDiagLogsReads(t *testing.T) {
-	var buf lockedBuffer
-	videoDiag.mu.Lock()
-	videoDiag.log = log.New(&buf, "", 0)
-	videoDiag.mu.Unlock()
-	videoDiag.on.Store(true)
-	t.Cleanup(func() {
-		videoDiag.on.Store(false)
-		videoDiag.mu.Lock()
-		videoDiag.log = nil
-		videoDiag.mu.Unlock()
-	})
+	buf := captureVideoDiag(t)
 	payload := bytes.Repeat([]byte("0123456789abcdef"), (1<<20)/16)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, "clip.mp4", time.Unix(1700000000, 0), bytes.NewReader(payload))

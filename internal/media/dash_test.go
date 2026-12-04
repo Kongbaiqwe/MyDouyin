@@ -925,6 +925,33 @@ func TestDASHRejectsBadDecryptKey(t *testing.T) {
 	}
 }
 
+func TestDASHCENCLevelDiagnostic(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	video, _ := buildHongguoLikeDASH(t, key)
+	for _, tc := range []struct {
+		level byte
+		want  string
+	}{{120, "general_level_idc=120->120 rewrite=false"}, {186, "general_level_idc=186->153 rewrite=true"}} {
+		t.Run(tc.want, func(t *testing.T) {
+			diag := captureVideoDiag(t)
+			enc := bytes.Clone(video.enc)
+			i := bytes.Index(enc, []byte("hvcC"))
+			enc[i+4+12] = tc.level
+			cdn := newDASHTestCDN(t, map[string][]byte{"/v.m4s": enc})
+			src := &DASHSource{Video: DASHTrack{URLs: []string{cdn.URL + "/v.m4s"}, DecryptKey: key}, ForceMuxedFMP4: true}
+			u, release, err := localProxy.registerOptions(t.Context(), "", StreamOptions{Client: cdn.Client(), DASH: src}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			localProxy.routeOf(u).logMFPlaybackFailure("fixture")
+			if !strings.Contains(diag.String(), tc.want) {
+				t.Fatalf("failure diagnostic = %q", diag.String())
+			}
+		})
+	}
+}
+
 func TestDASHDecryptsCENCTracks(t *testing.T) {
 	key := []byte("0123456789abcdef")
 	video, audio := buildHongguoLikeDASH(t, key)

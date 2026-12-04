@@ -852,12 +852,15 @@ func (a *app) biliReportProgress(bp *biliPlayer, pos time.Duration, force bool) 
 	if bp == nil {
 		return
 	}
-	// The cross-mode timeline keeps it whether or not Bilibili was told.
+	now := time.Now()
+	sec := int64(pos / time.Second)
+	// The cross-mode timeline keeps it whether or not Bilibili was told,
+	// throttled on per-frame ticks so playback doesn't lock or dirty the log 60x/s.
 	if bp.video.BVID != "" && pos > 0 {
 		it := hub.Item{
 			Source: hub.Bili, ID: bp.video.BVID, Title: bp.video.Title,
 			Author: bp.video.Owner.Name, Cover: bp.video.Cover,
-			Duration: bp.video.Duration, Progress: pos,
+			Duration: bp.duration(), Progress: pos,
 		}
 		if season := bp.pgcSeasonID; bp.pgc != nil || season > 0 {
 			// A Bangumi episode goes on as its season, as B站's own history has it.
@@ -872,7 +875,21 @@ func (a *app) biliReportProgress(bp *biliPlayer, pos time.Duration, force bool) 
 				it.Ref, it.Episode = ep.EPID, bp.pgcEpIdx+1
 			}
 		}
-		a.recordItem(it)
+		if it.ID != "" {
+			hubKey := fmt.Sprintf("%s:%d:%d", it.ID, it.Ref, it.Episode)
+			jump := sec - bp.lastHubSec
+			if jump < 0 {
+				jump = -jump
+			}
+			if force || bp.lastHubWall.IsZero() || bp.lastHubKey != hubKey ||
+				now.Sub(bp.lastHubWall) >= biliProgressReportInterval ||
+				jump >= int64(biliProgressReportInterval/time.Second) {
+				bp.lastHubWall = now
+				bp.lastHubKey = hubKey
+				bp.lastHubSec = sec
+				a.recordItem(it)
+			}
+		}
 	}
 	b := a.bili
 	if b == nil || b.svc == nil || !b.signedIn {
@@ -882,11 +899,9 @@ func (a *app) biliReportProgress(bp *biliPlayer, pos time.Duration, force bool) 
 	if aid <= 0 || cid <= 0 {
 		return
 	}
-	sec := int64(pos / time.Second)
 	if sec <= 0 {
 		return
 	}
-	now := time.Now()
 	if !force {
 		if !bp.lastReportWall.IsZero() && now.Sub(bp.lastReportWall) < biliProgressReportInterval {
 			return

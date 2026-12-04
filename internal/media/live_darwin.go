@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"io"
 	"math"
@@ -617,10 +618,17 @@ func (l *Live) ready() (int, int, error) {
 	return 0, 0, nil
 }
 
+func noCompatibleDisplayVideo(nserr objc.ID) bool {
+	// AVErrorNoCompatibleAlternatesForExternalDisplay.
+	return objc.Send[int](nserr, sel("code")) == -11868 &&
+		objc.Send[string](nserr.Send(sel("domain")), sel("UTF8String")) == "AVFoundationErrorDomain"
+}
+
 func itemError(item objc.ID) error {
 	if item != 0 {
 		if nserr := item.Send(sel("error")); nserr != 0 {
 			var parts []string
+			incompatibleDisplay := noCompatibleDisplayVideo(nserr)
 			if desc := nserr.Send(sel("localizedDescription")); desc != 0 {
 				if msg := objc.Send[string](desc, sel("UTF8String")); msg != "" {
 					parts = append(parts, msg)
@@ -628,6 +636,7 @@ func itemError(item objc.ID) error {
 			}
 			if uiDict := nserr.Send(sel("userInfo")); uiDict != 0 {
 				if under := uiDict.Send(sel("objectForKey:"), nsString("NSUnderlyingError")); under != 0 {
+					incompatibleDisplay = incompatibleDisplay || noCompatibleDisplayVideo(under)
 					if uDesc := under.Send(sel("localizedDescription")); uDesc != 0 {
 						if uMsg := objc.Send[string](uDesc, sel("UTF8String")); uMsg != "" && (len(parts) == 0 || uMsg != parts[0]) {
 							parts = append(parts, uMsg)
@@ -651,7 +660,13 @@ func itemError(item objc.ID) error {
 				for _, p := range parts[1:] {
 					msg += " (" + p + ")"
 				}
+				if incompatibleDisplay {
+					return fmt.Errorf("%w: %s", ErrNoCompatibleDisplayVideo, msg)
+				}
 				return errors.New("media: " + msg)
+			}
+			if incompatibleDisplay {
+				return ErrNoCompatibleDisplayVideo
 			}
 		}
 	}

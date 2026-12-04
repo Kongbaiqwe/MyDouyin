@@ -29,6 +29,7 @@ type liveRoomView struct {
 	messages  []dy.LiveMessage
 	seen      map[uint64]bool
 	seenOrder []uint64
+	lottery   dy.LiveLottery
 
 	draft     string
 	input     ui.Handle
@@ -36,6 +37,30 @@ type liveRoomView struct {
 	sendError string
 	send      func(string) (dy.LiveMessage, error)
 	gifts     liveGiftPanel
+}
+
+// refreshFollowLive reads one snapshot for the visible Follow page.
+func (a *app) refreshFollowLive() {
+	g := &a.followLiveSync
+	if !g.start() {
+		return
+	}
+	c, started := a.c, g.at
+	go func() {
+		rooms, _ := c.FollowLive()
+		a.post(func() {
+			if g.at == started { // logout may have reset it while the request was in flight
+				g.busy = false
+				a.followLive = rooms
+			}
+		})
+	}()
+}
+
+func (a *app) openAccountLive(v dy.Video) {
+	live := *v.Live // opening updates the slot's room, not its preview
+	v.Live = &live
+	a.open(&page{title: v.Author + "的直播", done: true, list: []*slot{{v: v}}})
 }
 
 func (a *app) syncLiveRoom(p *page) {
@@ -86,6 +111,20 @@ func (a *app) syncLiveRoom(p *page) {
 			defer done()
 			return dy.SendLiveGift(ctx, eval, *room, gift)
 		}
+	}
+	if a.c != nil {
+		go func() {
+			call, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			lottery, err := a.c.LiveLottery(call, *room)
+			if err == nil && lottery.ID != 0 {
+				a.post(func() {
+					if a.liveChat == chat && chat.lottery.ID == 0 {
+						chat.lottery = lottery
+					}
+				})
+			}
+		}()
 	}
 	if !chat.signedIn {
 		go a.readGuestLiveRoom(ctx, chat)
@@ -168,6 +207,18 @@ func (a *app) addLiveMessages(chat *liveRoomView, s *slot, messages []dy.LiveMes
 			chat.seen[msg.ID] = true
 			chat.seenOrder = append(chat.seenOrder, msg.ID)
 		}
+		if lottery := msg.Lottery; lottery.ID != 0 {
+			switch {
+			case lottery.DrawAt.After(now):
+				if lottery.ID == chat.lottery.ID && lottery.Prize == "" {
+					lottery.Prize = chat.lottery.Prize
+				}
+				chat.lottery = lottery
+			case lottery.ID == chat.lottery.ID || chat.lottery.ID == 0:
+				chat.lottery = dy.LiveLottery{ID: lottery.ID}
+			}
+			continue
+		}
 		chat.messages = append(chat.messages, msg)
 		if msg.GiftCount == 0 && !a.paused && !a.dmOff && !a.clear && len(s.danmaku) < 64 {
 			d := dy.Danmaku{At: at, Text: msg.Text}
@@ -189,6 +240,21 @@ func (a *app) addLiveMessages(chat *liveRoomView, s *slot, messages []dy.LiveMes
 		}
 		chat.seenOrder = chat.seenOrder[:copy(chat.seenOrder, chat.seenOrder[cut:])]
 	}
+}
+
+func (a *app) liveLotteryBadge(c *ui.Context, lottery dy.LiveLottery) {
+	left := lottery.DrawAt.Sub(a.clockNow())
+	if left <= 0 {
+		return
+	}
+	c.After(min(time.Second, left))
+	ui.Column(c.Key("live-lottery")).Absolute().Top(44).Right(16).MaxWidth(200).Padding(6, 10).Gap(3).
+		Radius(8).Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
+		ui.Text(c, "福袋 · "+clock(left.Round(time.Second))).FontSize(12).FontWeight(700).TextColor(white)
+		if lottery.Prize != "" {
+			ui.Text(c, lottery.Prize).FontSize(11).TextColor(white).SingleLine()
+		}
+	})
 }
 
 func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {

@@ -17,7 +17,11 @@ func TestCommentPictureClickOpensLightboxAndEscapeKeepsComments(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 800, 600))
 	for y := range 600 {
 		for x := range 800 {
-			img.SetRGBA(x, y, color.RGBA{R: 120, G: 180, B: 220, A: 255})
+			shade := uint8(120)
+			if x >= 400 {
+				shade = 220
+			}
+			img.SetRGBA(x, y, color.RGBA{R: shade, G: 180, B: 220, A: 255})
 		}
 	}
 	if err := png.Encode(&buf, img); err != nil {
@@ -78,6 +82,40 @@ func TestCommentPictureClickOpensLightboxAndEscapeKeepsComments(t *testing.T) {
 	}
 	if !tt.HasText("1 / 2") {
 		t.Fatalf("missing multi-image counter: %q", tt.Texts())
+	}
+	select {
+	case fn := <-done:
+		fn() // show the 800 × 600 original before testing the zoomed viewport
+	case <-time.After(2 * time.Second):
+		t.Fatal("origin image did not load")
+	}
+	tt.Frame()
+	canvas, ok := tt.Find("切换图片缩放")
+	if !ok {
+		t.Fatal("picture canvas missing")
+	}
+	x, y := canvas.X+canvas.W/2, canvas.Y+canvas.H/2
+	tt.Wheel(x, y, 0, -40)
+	tt.Frame()
+	if a.picViewer.zoom <= 1 {
+		t.Fatal("wheel up did not zoom in")
+	}
+	zoom := a.picViewer.zoom
+	colorAt := func() uint8 { return tt.Image().RGBAAt(int(x+12), int(y)).R }
+	canvas, _ = tt.Find("切换图片缩放")
+	x, y = canvas.X+canvas.W/2, canvas.Y+canvas.H/2
+	before := colorAt()
+	tt.Press(x, y)
+	tt.Move(x+48, y)
+	tt.Release(x+48, y)
+	tt.Frame()
+	if after := colorAt(); after >= before || a.picViewer.zoom != zoom {
+		t.Fatalf("drag did not pan the picture: pixel red %d -> %d, zoom %v -> %v", before, after, zoom, a.picViewer.zoom)
+	}
+	tt.Wheel(x, y, 0, 40)
+	tt.Frame()
+	if a.picViewer.zoom >= zoom {
+		t.Fatal("wheel down did not zoom out")
 	}
 	tt.Key(0, ui.KeyRight)
 	tt.Frame()

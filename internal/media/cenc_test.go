@@ -996,8 +996,8 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 
 	makeVis := func(typ string, extra ...[]byte) []byte {
 		body := make([]byte, 78)
-		binary.BigEndian.PutUint16(body[24:], 1920)
-		binary.BigEndian.PutUint16(body[26:], 1080)
+		binary.BigEndian.PutUint16(body[24:], 1080)
+		binary.BigEndian.PutUint16(body[26:], 1920)
 		for _, e := range extra {
 			body = append(body, e...)
 		}
@@ -1058,11 +1058,16 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, rel, err := localProxy.registerOptions(context.Background(), srv.URL+"/big.mp4", StreamOptions{DecryptKey: key}, true)
+	diag := captureVideoDiag(t)
+	proxyURL, rel, err := localProxy.registerOptions(context.Background(), srv.URL+"/big.mp4", StreamOptions{DecryptKey: key}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
+	localProxy.routeOf(proxyURL).logMFPlaybackFailure("video: Media Foundation could not play the video (error 4, 0xc00d36b4)")
 	rel()
+	if got := diag.String(); got != `MF playback failure: entry="hvc1" size=1080x1920 general_level_idc=186->153 rewrite=true decoder_input_subtype=unobserved (IMFMediaEngine) error=video: Media Foundation could not play the video (error 4, 0xc00d36b4)`+"\n" {
+		t.Fatalf("failure diagnostic = %q", got)
+	}
 	if got := bytesServed.Load(); got >= int64(encMP4.Len()/2) {
 		t.Fatalf("registration downloaded too much data: %d / %d bytes", got, encMP4.Len())
 	}

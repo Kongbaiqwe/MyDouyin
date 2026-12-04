@@ -26,14 +26,16 @@ type keyCombo struct {
 type keyScope uint8
 
 const (
-	scopePlayer keyScope = iota // every player
-	scopeDouyin                 // 抖音 and TikTok's short videos
-	scopeHG                     // 红果短剧's episodes
-	scopeGlobal                 // system wide, the app focused or not: 老板键
+	scopePlayer     keyScope = iota // every player
+	scopeDouyin                     // 抖音 and TikTok's short videos
+	scopeDouyinOnly                 // 抖音 only
+	scopeHG                         // 红果短剧's episodes
+	scopeGlobal                     // system wide, the app focused or not: 老板键
 )
 
 func (s keyScope) overlaps(o keyScope) bool {
-	return s == o || s == scopePlayer || o == scopePlayer || s == scopeGlobal || o == scopeGlobal
+	return s == o || s == scopePlayer || o == scopePlayer || s == scopeGlobal || o == scopeGlobal ||
+		s == scopeDouyin && o == scopeDouyinOnly || s == scopeDouyinOnly && o == scopeDouyin
 }
 
 type keyActionID int
@@ -60,6 +62,8 @@ const (
 	actDanmaku
 	actHGComments
 	actBoss
+	actNotInterested
+	actRecommend
 	actCount
 	actNone keyActionID = -1
 )
@@ -94,6 +98,12 @@ var keyActions = [actCount]keyAction{
 		if s.v.Live == nil && !s.liking {
 			a.like(s)
 		}
+	}},
+	actNotInterested: {"notInterested", scopeDouyinOnly, "不感兴趣（抖音推荐）", key1(ui.KeyR), func(a *app, s *slot) {
+		a.sendVideoFeedback(s, feedbackNotInterested)
+	}},
+	actRecommend: {"recommend", scopeDouyinOnly, "推荐给朋友 / 取消推荐（抖音）", key1(ui.KeyP), func(a *app, s *slot) {
+		a.sendVideoFeedback(s, feedbackRecommend)
 	}},
 	actComments: {"comments", scopeDouyin, "打开/关闭评论", key1(ui.KeyX), func(a *app, s *slot) {
 		switch {
@@ -190,7 +200,7 @@ var keyGroups = []struct {
 		{"↑ / ↓  或  W / S", "上一个/下一个（红果：上一集/下一集，刷剧里换一部）"},
 		{"?", "快捷键列表"},
 	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset}},
-	{"抖音 / TikTok", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku}},
+	{"抖音 / TikTok", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"红果短剧", nil, []keyActionID{actHGComments}},
 	{"窗口", []fixedKey{
 		{onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5", "Ctrl + 1 / 2 / 3 / 4 / 5"), "切换抖音 / 红果短剧 / TikTok / 哔哩哔哩 / YouTube"},
@@ -363,6 +373,12 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 			}
 		}
 		b[id] = bind(combos)
+	}
+	for _, id := range []keyActionID{actNotInterested, actRecommend} {
+		act := keyActions[id]
+		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
+			b[id] = bind([]keyCombo{})
+		}
 	}
 	return b
 }
@@ -586,6 +602,7 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 			a.applyRate()
 		case seek != nil:
 			seek(5 * time.Second)
+			a.indicate("快进", "+5秒")
 		}
 		a.fwd.held = false
 	}
@@ -614,7 +631,14 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 	}
 	for id := range actCount {
 		run, in := keyActions[id].run, keyActions[id].scope
-		if run == nil || in != scopePlayer && in != scope {
+		active := in == scopePlayer || in == scope
+		switch id {
+		case actNotInterested:
+			active = a.canMarkNotInterested(s)
+		case actRecommend:
+			active = a.canRecommend(s)
+		}
+		if run == nil || !active {
 			continue
 		}
 		for _, k := range a.bound(id).combos {
@@ -632,6 +656,7 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 		if now := time.Now(); !c.ShortcutRepeated() || now.Sub(a.fwd.backAt) >= backEvery {
 			a.fwd.backAt = now
 			seek(-5 * time.Second)
+			a.indicate("快退", "-5秒")
 		}
 	}
 	for _, k := range a.bound(actSeekBack).combos {

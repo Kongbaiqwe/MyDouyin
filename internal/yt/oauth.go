@@ -41,6 +41,12 @@ func hasOAuthSession(t *oauthToken) bool {
 	return t != nil && (t.RefreshToken != "" || t.AccessToken != "")
 }
 
+func (c *Client) oauthSession() (*oauthToken, uint64) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.session.OAuth, c.sessionGen
+}
+
 func (c *Client) hasOAuth() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -185,6 +191,7 @@ func (c *Client) PollDeviceLogin(ctx context.Context, deviceCode string) (Device
 		return DeviceAuthPollResult{}, errors.New("yt: empty device_code")
 	}
 	c.mu.RLock()
+	gen := c.sessionGen
 	cid, csec, devID := c.tvClientID, c.tvClientSecret, c.pendingDeviceID
 	c.mu.RUnlock()
 	if cid == "" || csec == "" {
@@ -260,17 +267,18 @@ func (c *Client) PollDeviceLogin(ctx context.Context, deviceCode string) (Device
 		DeviceID:     devID,
 	}
 	c.mu.Lock()
-	c.session.OAuth = tok
+	if c.sessionGen != gen {
+		c.mu.Unlock()
+		return DeviceAuthPollResult{}, ErrNeedLogin
+	}
+	c.replaceSessionLocked(persistedSession{OAuth: tok, Account: Account{Name: "YouTube 用户"}})
+	gen = c.sessionGen
 	c.mu.Unlock()
 	_ = c.saveSession()
 
-	acc, aerr := c.Account(ctx)
-	if aerr != nil || acc.Name == "" {
-		acc = Account{Name: "YouTube 用户"}
-		c.mu.Lock()
-		c.session.Account = acc
-		c.mu.Unlock()
-		_ = c.saveSession()
+	acc, err := c.accountForSession(ctx, gen)
+	if err != nil {
+		return DeviceAuthPollResult{}, err
 	}
 	return DeviceAuthPollResult{
 		Status:  DeviceAuthSuccess,
@@ -280,9 +288,11 @@ func (c *Client) PollDeviceLogin(ctx context.Context, deviceCode string) (Device
 }
 
 func (c *Client) ensureAccessToken(ctx context.Context, forceRefresh bool) (string, error) {
-	c.mu.RLock()
-	tok := c.session.OAuth
-	c.mu.RUnlock()
+	tok, gen := c.oauthSession()
+	return c.accessTokenForSession(ctx, forceRefresh, tok, gen)
+}
+
+func (c *Client) accessTokenForSession(ctx context.Context, forceRefresh bool, tok *oauthToken, gen uint64) (string, error) {
 	if tok == nil {
 		return "", ErrNeedLogin
 	}
@@ -299,10 +309,8 @@ func (c *Client) ensureAccessToken(ctx context.Context, forceRefresh bool) (stri
 	c.oauthMu.Lock()
 	defer c.oauthMu.Unlock()
 
-	c.mu.RLock()
-	tok = c.session.OAuth
-	c.mu.RUnlock()
-	if tok == nil || tok.RefreshToken == "" {
+	tok, currentGen := c.oauthSession()
+	if currentGen != gen || tok == nil || tok.RefreshToken == "" {
 		return "", ErrNeedLogin
 	}
 	if !forceRefresh && tok.AccessToken != "" && c.now().Add(5*time.Minute).Before(tok.ExpiresAt) {
@@ -348,39 +356,36 @@ func (c *Client) ensureAccessToken(ctx context.Context, forceRefresh bool) (stri
 	if err := json.Unmarshal(body, &res); err != nil {
 		return "", fmt.Errorf("yt: 刷新登录态失败：%w", err)
 	}
-	if resp.StatusCode == http.StatusBadRequest && res.Error == "invalid_grant" {
-		c.mu.Lock()
-		if c.session.OAuth != tok {
-			c.mu.Unlock()
-			return "", errors.New("yt: session changed during token refresh")
-		}
-		c.session.OAuth = nil
+	revoked := resp.StatusCode == http.StatusBadRequest && res.Error == "invalid_grant"
+	c.mu.Lock()
+	if c.sessionGen != gen || c.session.OAuth != tok {
 		c.mu.Unlock()
-		_ = c.saveSession()
 		return "", ErrNeedLogin
 	}
-	if resp.StatusCode != http.StatusOK || res.Error != "" || res.AccessToken == "" {
+	if !revoked && (resp.StatusCode != http.StatusOK || res.Error != "" || res.AccessToken == "") {
+		c.mu.Unlock()
 		return "", fmt.Errorf("yt: 刷新登录态失败 (%s HTTP %d)", res.Error, resp.StatusCode)
 	}
-	expSec := res.ExpiresIn
-	if expSec <= 0 {
-		expSec = 3600
+	if revoked {
+		c.replaceSessionLocked(persistedSession{})
+	} else {
+		if res.ExpiresIn <= 0 {
+			res.ExpiresIn = 3600
+		}
+		updated := *tok
+		updated.AccessToken = res.AccessToken
+		if res.RefreshToken != "" {
+			updated.RefreshToken = res.RefreshToken
+		}
+		updated.ExpiresAt = c.now().Add(time.Duration(res.ExpiresIn) * time.Second)
+		c.session.OAuth = &updated
 	}
-	updated := *tok
-	updated.AccessToken = res.AccessToken
-	if res.RefreshToken != "" {
-		updated.RefreshToken = res.RefreshToken
-	}
-	updated.ExpiresAt = c.now().Add(time.Duration(expSec) * time.Second)
-	c.mu.Lock()
-	if c.session.OAuth != tok {
-		c.mu.Unlock()
-		return "", errors.New("yt: session changed during token refresh")
-	}
-	c.session.OAuth = &updated
 	c.mu.Unlock()
 	_ = c.saveSession()
-	return updated.AccessToken, nil
+	if revoked {
+		return "", ErrNeedLogin
+	}
+	return res.AccessToken, nil
 }
 
 func (c *Client) tvContext() map[string]any {
@@ -404,8 +409,12 @@ func (c *Client) tvContext() map[string]any {
 }
 
 func (c *Client) postTVInnerTube(ctx context.Context, path string, body map[string]any) (map[string]any, error) {
+	return c.postTVWithToken(ctx, path, body, c.ensureAccessToken)
+}
+
+func (c *Client) postTVWithToken(ctx context.Context, path string, body map[string]any, accessToken func(context.Context, bool) (string, error)) (map[string]any, error) {
 	doOnce := func(forceRefresh bool) (int, []byte, error) {
-		token, err := c.ensureAccessToken(ctx, forceRefresh)
+		token, err := accessToken(ctx, forceRefresh)
 		if err != nil {
 			return 0, nil, err
 		}

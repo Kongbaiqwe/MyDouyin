@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// A live FLV with AAC or no audio plays near its edge (#41): as HLS of fMP4
+// A live FLV with AAC, MP3 or no audio plays near its edge (#41): as HLS of fMP4
 // fragments of about fragTarget each, which AVPlayer and Media Foundation
 // both fetch as soon as the playlist lists them. The first playlist starts
 // once the GOP cache the CDN sends on connecting ran out: at its newest
@@ -52,6 +52,7 @@ type fragCutter struct {
 	video, audio *InitTrackMeta // the configs init was made of
 	init         int            // p.inits' index of the fragments' init.mp4
 	rate         int64          // the audio's sample rate, 0 for none in init
+	spf          int64          // samples per audio frame (1024 for AAC, 1152/576 for MP3)
 	apos         int64          // where the next audio frame goes, in rate; -1 before the first
 
 	seq int
@@ -131,14 +132,19 @@ func (c *fragCutter) add(f flvFrame, d frameReader) (bool, error) {
 	return ended, nil
 }
 
-// addAudio adds an AAC frame at t ms, each frame right after the one before
-// unless its time is over 2 frames off it.
+// addAudio adds an AAC or MP3 audio tag at t ms, each frame right after the
+// one before unless its time is over 2 frames off it.
 func (c *fragCutter) addAudio(t int64, data []byte, d frameReader) {
 	if c.cur == nil || c.rate == 0 {
 		return
 	}
-	if _, a := d.tracks(); a == nil || a.Codec != "aac" {
+	_, a := d.tracks()
+	if a == nil || (a.Codec != "aac" && a.Codec != "mp3") {
 		return
+	}
+	spf := c.spf
+	if spf <= 0 {
+		spf = aacFrameSamples
 	}
 	pos := (t*c.rate + 500) / 1000
 	if c.apos >= 0 {
@@ -146,9 +152,9 @@ func (c *fragCutter) addAudio(t int64, data []byte, d frameReader) {
 		switch {
 		case gap > jump || gap < -jump: // a clock not the video's
 			return
-		case gap < -2*aacFrameSamples: // ahead of its time: let it catch up
+		case gap < -2*spf: // ahead of its time: let it catch up
 			return
-		case gap > 2*aacFrameSamples: // frames lost: the one before lasts up to this
+		case gap > 2*spf: // frames lost: the one before lasts up to this
 			if a := c.cur.a; len(a) > 0 {
 				a[len(a)-1].Dur = uint32(pos - a[len(a)-1].DTS)
 			}
@@ -159,8 +165,29 @@ func (c *fragCutter) addAudio(t int64, data []byte, d frameReader) {
 	if pos < 0 {
 		return
 	}
-	c.cur.a = append(c.cur.a, fMP4Sample{DTS: pos, PTS: pos, Dur: aacFrameSamples, IsSync: true, Data: data})
-	c.apos = pos + aacFrameSamples
+	if a.Codec == "mp3" {
+		for off := 0; off+4 <= len(data); {
+			if data[off] != 0xFF || (data[off+1]&0xE0) != 0xE0 {
+				off++
+				continue
+			}
+			cfg, frameLen, ok := parseMP3FrameHeader(data[off:])
+			if !ok || off+frameLen > len(data) {
+				break
+			}
+			dur := cfg.samplesPerFrame
+			if dur == 0 {
+				dur = uint32(spf)
+			}
+			c.cur.a = append(c.cur.a, fMP4Sample{DTS: pos, PTS: pos, Dur: dur, IsSync: true, Data: data[off : off+frameLen]})
+			pos += int64(dur)
+			c.apos = pos
+			off += frameLen
+		}
+		return
+	}
+	c.cur.a = append(c.cur.a, fMP4Sample{DTS: pos, PTS: pos, Dur: uint32(spf), IsSync: true, Data: data})
+	c.apos = pos + spf
 }
 
 // open starts a fragment at t ms, with an init.mp4 of its own where the
@@ -178,16 +205,17 @@ func (c *fragCutter) open(t int64, key bool, d frameReader) error {
 		return nil
 	}
 	c.video, c.audio = video, audio
-	if audio != nil && audio.Codec != "aac" {
+	if audio != nil && audio.Codec != "aac" && audio.Codec != "mp3" {
 		audio = nil
 	}
-	init, err := fragInit(video, audio)
+	init, audioCfg, err := fragInitConfig(video, audio)
 	if err != nil {
 		return err
 	}
-	c.rate = 0
-	if audio != nil {
-		c.rate = int64(aacSampleRates[audio.SampleRateIndex])
+	c.rate, c.spf = 0, 0
+	if audioCfg != nil {
+		c.rate = int64(audioCfg.sampleRate)
+		c.spf = int64(audioCfg.samplesPerFrame)
 	}
 	c.p.mu.Lock()
 	defer c.p.mu.Unlock()
@@ -338,23 +366,28 @@ func initLeaf(leaf string) (int, bool) {
 }
 
 // fragInit is the init.mp4 of a live stream's fragments: its video, H.264
-// or HEVC, on track 1 and its AAC audio, if any, on track 2.
+// or HEVC, on track 1 and its AAC or MP3 audio, if any, on track 2.
 func fragInit(video, audio *InitTrackMeta) ([]byte, error) {
+	init, _, err := fragInitConfig(video, audio)
+	return init, err
+}
+
+func fragInitConfig(video, audio *InitTrackMeta) ([]byte, *fmp4AudioConfig, error) {
 	if video == nil || len(video.SPS) == 0 || len(video.PPS) == 0 {
-		return nil, errors.New("media: live stream has no video config")
+		return nil, nil, errors.New("media: live stream has no video config")
 	}
 	var trak []byte
 	switch video.Codec {
 	case "avc":
 		info, err := parseAVCSPS(video.SPS[0])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		trak = buildVideoTrak(1, hevcTimescale, "avc1", info.width, info.height, buildAVCC(video, info), info.colour.colrBox())
 	case "hevc":
 		info, err := parseHEVCSPS(video.SPS[0])
 		if err != nil {
-			return nil, fmt.Errorf("media: parse HEVC SPS: %w", err)
+			return nil, nil, fmt.Errorf("media: parse HEVC SPS: %w", err)
 		}
 		var vps []byte
 		if len(video.VPS) > 0 {
@@ -364,25 +397,56 @@ func fragInit(video, audio *InitTrackMeta) ([]byte, error) {
 		hvcc[8+21] = hvcc[8+21]&^3 | byte(video.NALLengthSize-1) // as the frames have it
 		trak = buildVideoTrak(1, hevcTimescale, "hvc1", info.width, info.height, hvcc, info.colour.colrBox())
 	default:
-		return nil, fmt.Errorf("%w: live video is %s", ErrNeedsExternalPlayer, video.Codec)
+		return nil, nil, fmt.Errorf("%w: live video is %s", ErrNeedsExternalPlayer, video.Codec)
 	}
-	var aac *aacConfigInfo
+	var audioCfg *fmp4AudioConfig
 	if audio != nil {
-		ch := uint16(audio.ChannelConfig)
-		switch ch {
-		case 0:
-			ch = 2
-		case 7:
-			ch = 8
+		switch audio.Codec {
+		case "aac":
+			ch := uint16(audio.ChannelConfig)
+			switch ch {
+			case 0:
+				ch = 2
+			case 7:
+				ch = 8
+			}
+			idx, aot := audio.SampleRateIndex, audio.AudioObjectType
+			if int(idx) >= len(aacSampleRates) {
+				return nil, nil, errors.New("media: AAC sample rate index out of range")
+			}
+			audioCfg = &fmp4AudioConfig{
+				objectTypeIndication: 0x40,
+				sampleRate:           aacSampleRates[idx],
+				channels:             ch,
+				samplesPerFrame:      aacFrameSamples,
+				avgBitrate:           128000,
+				asc:                  []byte{aot<<3 | idx>>1, idx<<7 | audio.ChannelConfig<<3},
+			}
+		case "mp3":
+			if audio.SampleRate > 0 {
+				ch := uint16(audio.ChannelConfig)
+				if ch == 0 {
+					ch = 2
+				}
+				oti := audio.AudioObjectType
+				if oti == 0 {
+					oti = 0x6B
+				}
+				spf := audio.SamplesPerFrame
+				if spf == 0 {
+					spf = 1152
+				}
+				audioCfg = &fmp4AudioConfig{
+					objectTypeIndication: oti,
+					sampleRate:           audio.SampleRate,
+					channels:             ch,
+					samplesPerFrame:      spf,
+					avgBitrate:           128000,
+				}
+			}
 		}
-		idx, aot := audio.SampleRateIndex, audio.AudioObjectType
-		if int(idx) >= len(aacSampleRates) {
-			return nil, errors.New("media: AAC sample rate index out of range")
-		}
-		aac = &aacConfigInfo{audioObjectType: aot, freqIdx: idx, sampleRate: aacSampleRates[idx], channels: ch,
-			asc: [2]byte{aot<<3 | idx>>1, idx<<7 | audio.ChannelConfig<<3}}
 	}
-	return buildFMP4Init(trak, aac), nil
+	return buildFMP4Init(trak, audioCfg), audioCfg, nil
 }
 
 // buildAVCC is the avcC of an H.264 config whose first SPS reads as info.

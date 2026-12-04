@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -249,6 +250,47 @@ func TestWriteThroughWeb(t *testing.T) {
 	}
 }
 
+func TestVideoFeedbackWrites(t *testing.T) {
+	w := &fakeWeb{replies: []string{reply(`{"status_code":0}`)}}
+	c := &Client{}
+	c.SetWeb(w)
+	for _, tc := range []struct {
+		path, query, body string
+		send              func() error
+	}{
+		{"commit/dislike/item/", "aweme_id=42&device_platform=webapp", "aweme_id=42", func() error { return c.MarkNotInterested("42") }},
+		{"familiar/recommend/submit", "app_name=douyin_web&device_platform=", "is_friend_recommend=0&item_id=42&source=0&type=2", func() error { return c.SetRecommended("42", true) }},
+		{"familiar/recommend/cancel", "app_name=douyin_web&device_platform=", "item_id=42&source=0&type=2", func() error { return c.SetRecommended("42", false) }},
+	} {
+		w.scripts = nil
+		if err := tc.send(); err != nil {
+			t.Fatalf("%s: %v", tc.path, err)
+		}
+		if len(w.scripts) != 1 {
+			t.Fatalf("%s sent %d requests", tc.path, len(w.scripts))
+		}
+		args, _ := strings.CutPrefix(w.scripts[0], "const [u, type, body] = ")
+		args, _, _ = strings.Cut(args, ";\n")
+		var fields [3]string
+		if err := json.Unmarshal([]byte(args), &fields); err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(fields[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.Path != "/aweme/v1/web/"+tc.path || fields[1] != form || fields[2] != tc.body {
+			t.Fatalf("%s sent %q", tc.path, fields)
+		}
+		want, _ := url.ParseQuery(tc.query)
+		for key, value := range want {
+			if !u.Query().Has(key) || u.Query().Get(key) != value[0] {
+				t.Fatalf("%s query %q missing %s=%q", tc.path, u.RawQuery, key, value[0])
+			}
+		}
+	}
+}
+
 type blockingWeb struct {
 	mu      sync.Mutex
 	order   []string
@@ -351,7 +393,9 @@ func TestSetFollowedThroughWeb(t *testing.T) {
 		replies: []string{
 			`{"http":200,"code":0,"follow":2,"text":"{\"status_code\":0,\"follow_status\":2}"}`,
 			`{"http":200,"code":0,"follow":0,"text":"{\"status_code\":0,\"follow_status\":0}"}`,
-			`{"http":200,"code":8,"follow":null,"text":"{\"status_code\":8}"}`,
+			reply(`{"status_code":8}`),
+			`{"http":200,"code":0,"follow":1,"text":"{\"status_code\":0,\"follow_status\":1}"}`,
+			reply(`{"status_code":0}`),
 		},
 		cookies: []Cookie{{Name: "sessionid", Value: "s"}},
 	}
@@ -361,19 +405,35 @@ func TestSetFollowedThroughWeb(t *testing.T) {
 	if err != nil || st != 2 {
 		t.Fatalf("follow: st=%d err=%v", st, err)
 	}
-	if !strings.Contains(w.scripts[0], "/aweme/v1/web/commit/follow/user/") ||
-		!strings.Contains(w.scripts[0], "user_id=12345") ||
-		!strings.Contains(w.scripts[0], "sec_user_id=MS4wLjAB_test") ||
-		!strings.Contains(w.scripts[0], "type=1") {
-		t.Fatalf("follow script: %s", w.scripts[0])
-	}
-
 	st, err = c.SetFollowed("12345", "MS4wLjAB_test", false)
-	if err != nil || st != 0 || !strings.Contains(w.scripts[1], "type=0") {
-		t.Fatalf("unfollow: st=%d err=%v script=%s", st, err, w.scripts[1])
+	if err != nil || st != 0 {
+		t.Fatalf("unfollow: st=%d err=%v", st, err)
 	}
-
+	for i, wantBody := range []string{"type=1&user_id=12345", "type=0&user_id=12345"} {
+		line, _, _ := strings.Cut(w.scripts[i], ";\n")
+		_, argsJSON, _ := strings.Cut(line, " = ")
+		var args []string
+		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil || len(args) != 3 {
+			t.Fatalf("invalid fetch arguments %q: %v", argsJSON, err)
+		}
+		u, err := url.Parse(args[0])
+		if err != nil || u.Host != "www.douyin.com" || u.Path != "/aweme/v1/web/commit/follow/user/" ||
+			u.Query().Get("aid") != "6383" || args[1] != form || args[2] != wantBody {
+			t.Errorf("follow request: %q, want body %q", args, wantBody)
+		}
+		if !strings.Contains(w.scripts[i], `method: "POST", credentials: "include"`) {
+			t.Fatalf("expected a credentialed POST: %s", w.scripts[i])
+		}
+	}
 	if _, err := c.SetFollowed("12345", "MS4wLjAB_test", true); !errors.Is(err, ErrNeedLogin) {
 		t.Fatalf("need login: %v", err)
+	}
+	for _, label := range []string{"still followed", "missing follow status"} {
+		if _, err := c.SetFollowed("12345", "MS4wLjAB_test", false); err == nil {
+			t.Errorf("unfollow reported success with %s", label)
+		}
+	}
+	if _, err := c.SetFollowed("", "MS4wLjAB_test", false); err == nil || len(w.scripts) != 5 {
+		t.Fatalf("missing UID: err=%v, requests=%d", err, len(w.scripts))
 	}
 }

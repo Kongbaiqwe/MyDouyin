@@ -36,6 +36,41 @@ func TestRecordUpsertsByKey(t *testing.T) {
 	}
 }
 
+func TestRecordSeekBackOverwritesProgress(t *testing.T) {
+	l, err := OpenLog("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Record(Item{Source: YouTube, ID: "yt1", Title: "视频", Duration: 3 * time.Minute, Progress: 70 * time.Second, WatchedAt: at(1)})
+	l.Record(Item{Source: YouTube, ID: "yt1", Progress: 30 * time.Second, WatchedAt: at(2)})
+	got := l.Recent(0)
+	if len(got) != 1 {
+		t.Fatalf("want one entry, got %d", len(got))
+	}
+	if got[0].Progress != 30*time.Second {
+		t.Fatalf("progress after seek back = %v, want 30s", got[0].Progress)
+	}
+	if got[0].Duration != 3*time.Minute || got[0].Title != "视频" {
+		t.Fatalf("metadata lost after seek back: %+v", got[0])
+	}
+
+	// Unknown progress (0) on a metadata-only update still preserves known progress.
+	l.Record(Item{Source: YouTube, ID: "yt1", Author: "Creator", WatchedAt: at(3)})
+	got = l.Recent(0)
+	if got[0].Progress != 30*time.Second || got[0].Author != "Creator" {
+		t.Fatalf("zero progress should keep 30s, got %+v", got[0])
+	}
+
+	// Cross-source Merge still keeps max progress within one episode.
+	merged := Merge(
+		[]Item{{Source: YouTube, ID: "yt1", Progress: 70 * time.Second, WatchedAt: at(1)}},
+		[]Item{{Source: YouTube, ID: "yt1", Progress: 30 * time.Second, WatchedAt: at(2)}},
+	)
+	if len(merged) != 1 || merged[0].Progress != 70*time.Second {
+		t.Fatalf("Merge should keep max progress 70s, got %+v", merged)
+	}
+}
+
 func TestRecentNewestFirst(t *testing.T) {
 	l, _ := OpenLog("")
 	l.Record(Item{Source: Douyin, ID: "a", WatchedAt: at(1)})
@@ -284,6 +319,81 @@ func TestLegacySourcesHiddenButPreserved(t *testing.T) {
 	}
 }
 
+func TestLogWriteSerializesConcurrentFlush(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.json")
+	l, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var mu sync.Mutex
+	var calls int
+	var concurrent bool
+	var inFlight bool
+
+	l.writeFn = func(p string, data []byte) error {
+		mu.Lock()
+		calls++
+		call := calls
+		if inFlight {
+			concurrent = true
+		}
+		inFlight = true
+		mu.Unlock()
+
+		if call == 1 {
+			close(firstEntered)
+			<-releaseFirst
+		}
+		err := writeAtomic(p, data)
+
+		mu.Lock()
+		inFlight = false
+		mu.Unlock()
+		return err
+	}
+
+	l.Record(Item{Source: YouTube, ID: "v1", Title: "first"})
+	bgDone := make(chan error, 1)
+	go func() { bgDone <- l.write() }()
+	<-firstEntered
+
+	l.Record(Item{Source: YouTube, ID: "v2", Title: "second"})
+	flushDone := make(chan error, 1)
+	go func() { flushDone <- l.Flush() }()
+
+	select {
+	case err := <-flushDone:
+		t.Fatalf("Flush finished before in-flight write completed (err=%v)", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(releaseFirst)
+	if err := <-bgDone; err != nil {
+		t.Fatalf("background write: %v", err)
+	}
+	if err := <-flushDone; err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	mu.Lock()
+	gotConcurrent := concurrent
+	mu.Unlock()
+	if gotConcurrent {
+		t.Fatal("writeFn was invoked concurrently")
+	}
+
+	again, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(again.Recent(0)); got != "v2 v1" && got != "v1 v2" {
+		t.Fatalf("reloaded ids = %q, want both v1 and v2", got)
+	}
+}
+
 type fakeProvider struct {
 	src     Source
 	recent  []Item
@@ -352,5 +462,173 @@ func TestRecentAllKeepsGoingPastFailures(t *testing.T) {
 	items, errs := RecentAll(context.Background(), ps)
 	if len(items) != 1 || len(errs) != 1 {
 		t.Fatalf("items=%v errs=%v", items, errs)
+	}
+}
+
+func TestItemUnfinishedAndFinished(t *testing.T) {
+	cases := []struct {
+		name       string
+		it         Item
+		unfinished bool
+		finished   bool
+	}{
+		{
+			name:       "live with progress",
+			it:         Item{Source: Bili, ID: "live", Live: true, Progress: 30 * time.Second, Duration: 5 * time.Minute},
+			unfinished: false,
+			finished:   false,
+		},
+		{
+			name:       "zero progress",
+			it:         Item{Source: Douyin, ID: "z", Progress: 0, Duration: 30 * time.Second},
+			unfinished: false,
+			finished:   false,
+		},
+		{
+			name:       "negative progress",
+			it:         Item{Source: Douyin, ID: "neg", Progress: -time.Second, Duration: 30 * time.Second},
+			unfinished: false,
+			finished:   false,
+		},
+		{
+			name:       "mid playback known duration",
+			it:         Item{Source: Bili, ID: "mid", Progress: 30 * time.Second, Duration: 5 * time.Minute},
+			unfinished: true,
+			finished:   false,
+		},
+		{
+			name:       "just before finished margin",
+			it:         Item{Source: Bili, ID: "before", Progress: 5*time.Minute - 4*time.Second, Duration: 5 * time.Minute},
+			unfinished: true,
+			finished:   false,
+		},
+		{
+			name:       "at finished margin",
+			it:         Item{Source: Bili, ID: "margin", Progress: 5*time.Minute - 3*time.Second, Duration: 5 * time.Minute},
+			unfinished: false,
+			finished:   true,
+		},
+		{
+			name:       "at full duration",
+			it:         Item{Source: YouTube, ID: "done", Progress: 5 * time.Minute, Duration: 5 * time.Minute},
+			unfinished: false,
+			finished:   true,
+		},
+		{
+			name:       "unknown duration with progress",
+			it:         Item{Source: Hongguo, ID: "nodur", Progress: 15 * time.Second},
+			unfinished: true,
+			finished:   false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.it.Unfinished(); got != tc.unfinished {
+				t.Fatalf("Unfinished() = %v, want %v", got, tc.unfinished)
+			}
+			if got := tc.it.Finished(); got != tc.finished {
+				t.Fatalf("Finished() = %v, want %v", got, tc.finished)
+			}
+		})
+	}
+}
+
+func TestForgetItemPersistsTombstoneAndReappearsOnRewatch(t *testing.T) {
+	var nilLog *Log
+	if nilLog.Forget(Douyin, "x") {
+		t.Fatal("nil log should return false")
+	}
+
+	path := filepath.Join(t.TempDir(), "hub.json")
+	l, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Forget(Douyin, "") {
+		t.Fatal("empty id should return false")
+	}
+
+	l.now = func() time.Time { return at(10) }
+	l.Record(Item{Source: Bili, ID: "b1", Title: "视频1", WatchedAt: at(5)})
+	l.Record(Item{Source: Bili, ID: "b2", Title: "视频2", WatchedAt: at(6)})
+	l.Record(Item{Source: Douyin, ID: "d1", Title: "抖音1", WatchedAt: at(7)})
+
+	if !l.Forget(Bili, "b1") {
+		t.Fatal("Forget returned false")
+	}
+	if got := ids(l.Recent(0)); got != "d1 b2" {
+		t.Fatalf("local after Forget = %q, want %q", got, "d1 b2")
+	}
+
+	// Server copies at or before tombstone (and undated) are hidden; newer copies show.
+	server := []Item{
+		{Source: Bili, ID: "b1", WatchedAt: at(9)},
+		{Source: Bili, ID: "b1", WatchedAt: at(10)},
+		{Source: Bili, ID: "b1"},
+		{Source: Bili, ID: "b2", WatchedAt: at(6)},
+	}
+	if got := ids(l.Visible(server)); got != "b2" {
+		t.Fatalf("visible after Forget = %q, want %q", got, "b2")
+	}
+	newerServer := []Item{
+		{Source: Bili, ID: "b1", WatchedAt: at(11)},
+	}
+	if got := ids(l.Visible(newerServer)); got != "b1" {
+		t.Fatalf("newer server copy hidden: %q", got)
+	}
+
+	// Tombstone persists across Flush + OpenLog.
+	if err := l.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(again.Visible(server)); got != "b2" {
+		t.Fatalf("visible after reload = %q, want %q", got, "b2")
+	}
+
+	// Watching the forgotten item again clears its tombstone.
+	again.now = func() time.Time { return at(12) }
+	again.Record(Item{Source: Bili, ID: "b1", Title: "视频1重看", WatchedAt: at(10)})
+	if got := ids(again.Recent(0)); got != "b1 d1 b2" {
+		t.Fatalf("local after re-record = %q, want %q", got, "b1 d1 b2")
+	}
+	if got := ids(again.Visible([]Item{{Source: Bili, ID: "b1", WatchedAt: at(10)}})); got != "b1" {
+		t.Fatalf("visible after re-record = %q, want %q", got, "b1")
+	}
+}
+
+func TestForgetIgnoresUnchangedCheckpointUntilProgressChanges(t *testing.T) {
+	l, err := OpenLog("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.now = func() time.Time { return at(10) }
+	l.Record(Item{Source: YouTube, ID: "yt1", Title: "暂停中的视频", Progress: 30 * time.Second, Duration: 5 * time.Minute})
+	if !l.Forget(YouTube, "yt1") {
+		t.Fatal("Forget returned false")
+	}
+
+	// A passive checkpoint at the same position does not resurrect the item or clear its tombstone.
+	l.now = func() time.Time { return at(11) }
+	l.Record(Item{Source: YouTube, ID: "yt1", Title: "暂停中的视频", Progress: 30 * time.Second, Duration: 5 * time.Minute})
+	if got := l.Recent(0); len(got) != 0 {
+		t.Fatalf("unchanged checkpoint resurrected item: %+v", got)
+	}
+	if got := l.Visible([]Item{{Source: YouTube, ID: "yt1", WatchedAt: at(10)}}); len(got) != 0 {
+		t.Fatalf("tombstone cleared by unchanged checkpoint: %+v", got)
+	}
+
+	// Once playback actually advances, the item reappears and the tombstone clears.
+	l.now = func() time.Time { return at(12) }
+	l.Record(Item{Source: YouTube, ID: "yt1", Title: "暂停中的视频", Progress: 35 * time.Second, Duration: 5 * time.Minute})
+	got := l.Recent(0)
+	if len(got) != 1 || got[0].ID != "yt1" || got[0].Progress != 35*time.Second {
+		t.Fatalf("after progress advanced: %+v", got)
+	}
+	if vis := l.Visible([]Item{{Source: YouTube, ID: "yt1", WatchedAt: at(10)}}); len(vis) != 1 {
+		t.Fatalf("tombstone should clear after progress advances: %+v", vis)
 	}
 }

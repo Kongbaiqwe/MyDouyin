@@ -288,7 +288,12 @@ func TestSegmentAudioProxyThroughput(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer rel()
-		u := pu[:strings.LastIndex(pu, "/")] + "/seg.ts?u=" + base64.RawURLEncoding.EncodeToString([]byte(segURL))
+		base := pu[:strings.LastIndex(pu, "/")]
+		tok := base[strings.LastIndex(base, "/")+1:]
+		localProxy.mu.RLock()
+		sig := localProxy.routes[tok].signTarget(segURL)
+		localProxy.mu.RUnlock()
+		u := base + "/seg.ts?u=" + base64.RawURLEncoding.EncodeToString([]byte(segURL)) + "&s=" + sig
 		const n = 150
 		start := time.Now()
 		for range n {
