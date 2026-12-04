@@ -645,13 +645,18 @@ const currentPath = (node) => {
   const current = root?.stateNode?.current;
   return current && visit(current) ? path : [];
 };
-const recipientRow = (button, list, buttons) => {
+const recipientRow = (button, list, buttons, avatar) => {
+  let nestedRow;
   for (let row = button.parentElement; row && row !== list; row = row.parentElement) {
     if (buttons.some(other => other !== button && row.contains(other))) break;
     if (row.matches('li, [role="row"], [role="listitem"]') ||
         (row === button.parentElement &&
          [...row.querySelectorAll('img, [role="img"]')].some(img => !button.contains(img)))) return row;
+    // A wider unmarked subtree needs the avatar confirmed by the friend list.
+    if (!nestedRow && avatar && [...row.querySelectorAll('img')]
+        .some(img => !button.contains(img) && avatarKey(img) === avatar)) nestedRow = row;
   }
+  return nestedRow;
 };
 const recipientID = (button, row) => {
   const path = currentPath(button);
@@ -673,10 +678,10 @@ const recipientID = (button, row) => {
 const avatarKey = img => (String(img.currentSrc || img.src).match(new RegExp("` + shareAvatarPattern + `")) || [])[1];
 const rowAvatar = row => JSON.stringify([...new Set([...row.querySelectorAll('img')]
   .map(avatarKey).filter(Boolean))].sort());
-const recipientRows = (list, buttons) => {
+const recipientRows = (list, buttons, avatar) => {
   const actions = buttons.filter(button => list.contains(button));
   return actions.flatMap(button => {
-    const row = recipientRow(button, list, actions);
+    const row = recipientRow(button, list, actions, avatar);
     return row ? [{button, row, id: recipientID(button, row), avatar: rowAvatar(row)}] : [];
   });
 };
@@ -762,6 +767,7 @@ hover(icon);
 let activePanel, activeList, targetTop, target, height, top, scanned = false;
 let missed = 0, stable = 0, delay = 200;
 const images = new Map();
+const avatarsDiffer = (a, b) => a !== '[]' && b !== '[]' && a !== b;
 const scanStart = Date.now();
 const maxDeadline = scanStart + 120000;
 let deadline = scanStart + 35000;
@@ -785,16 +791,18 @@ for (let attempt = 0; Date.now() < deadline; attempt++) {
     stable = 0;
     if (list.scrollTop) { list.scrollTop = 0; continue; }
   }
-  const rows = recipientRows(list, buttons);
+  const rows = recipientRows(list, buttons, avatar);
   const matches = rows.filter(({id}) => id && id === secUID);
   if (matches.length > 1 || (matches.length && target &&
-      (target.avatar !== matches[0].avatar || (target.avatar === '[]' && target.row !== matches[0].row)))) {
+      (avatarsDiffer(target.avatar, matches[0].avatar) ||
+       ((target.avatar === '[]' || matches[0].avatar === '[]') && target.row !== matches[0].row)))) {
     return { reply: "分享面板里有多个相同账号，无法确认收件人" };
   }
   if (matches.length && !target) {
     target = matches[0];
     targetTop = list.scrollTop;
   }
+  if (matches.length && target.avatar === '[]') target.avatar = matches[0].avatar;
   if (avatarConflict(list, avatar, rows, images)) return { reply: "分享面板里有多个相同头像，无法确认收件人" };
   const end = Math.max(0, list.scrollHeight - list.clientHeight);
   const step = Math.max(1, Math.floor(list.clientHeight / 2));
@@ -818,13 +826,13 @@ if (activeList.scrollTop !== targetTop) {
 }
 const finalButtons = leaves(activePanel, "分享");
 if (panelOf() !== activePanel || listOf(activePanel, finalButtons) !== activeList) return { reply: "分享名单已变更" };
-const finalRows = recipientRows(activeList, finalButtons);
+const finalRows = recipientRows(activeList, finalButtons, avatar);
 const finalMatches = finalRows.filter(({id}) => id && id === secUID);
 if (avatarConflict(activeList, avatar, finalRows, images)) return { reply: "分享面板里有多个相同头像，无法确认收件人" };
 if (finalMatches.length !== 1) return { reply: "分享名单已变更，无法确认收件人" };
 const {button, row} = finalMatches[0];
-if (recipientRow(button, activeList, finalButtons) !== row || recipientID(button, row) !== secUID ||
-    rowAvatar(row) !== target.avatar) {
+if (recipientRow(button, activeList, finalButtons, avatar) !== row || recipientID(button, row) !== secUID ||
+    avatarsDiffer(rowAvatar(row), target.avatar)) {
   return { reply: "分享名单已变更，无法确认收件人" };
 }
 button.click();
