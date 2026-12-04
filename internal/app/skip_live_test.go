@@ -305,6 +305,56 @@ func TestDouyinFollowingPause(t *testing.T) {
 	}
 }
 
+func TestDouyinFollowingPauseAcrossRounds(t *testing.T) {
+	live := testLiveVideo("room", "主播")
+	first := testNormalVideo("first", "第一条")
+	second := testNormalVideo("second", "第二条")
+	for _, tc := range []struct {
+		name     string
+		video    dy.Video
+		wantLive int
+		wantText string
+	}{
+		{"live", live, maxEmptySkipBatches, "都是直播"},
+		{"duplicate", first, 0, "没有新内容"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			follow := stub("关注", 2)
+			follow.done = false
+			follow.list[0].v, follow.list[1].v = first, second
+			var calls atomic.Int32
+			follow.next = func() ([]dy.Video, error) {
+				if calls.Add(1) <= maxEmptySkipBatches {
+					return []dy.Video{live}, nil
+				}
+				return []dy.Video{tc.video}, nil
+			}
+			a := withRoots(&app{pages: []*page{stub("推荐", 0), follow}, skipLive: true, posted: make(chan func(), 16)})
+			a.follow = follow
+			a.fill()
+			waitPosted(t, a, func() bool { return !follow.fetching })
+			if follow.idx != 0 || calls.Load() != maxEmptySkipBatches || follow.emptyBatches != maxEmptySkipBatches ||
+				follow.liveOnlyBatches != maxEmptySkipBatches || !strings.Contains(follow.msg, "都是直播") {
+				t.Fatalf("first pause: idx=%d calls=%d empty=%d live=%d msg=%q",
+					follow.idx, calls.Load(), follow.emptyBatches, follow.liveOnlyBatches, follow.msg)
+			}
+
+			a.step(1)
+			waitPosted(t, a, func() bool { return !follow.fetching })
+			tt := newTester(a)
+			tt.Frame()
+			r, found := tt.Find(follow.msg)
+			t.Logf("second pause: idx=%d calls=%d empty=%d live=%d msg=%q textY=%v found=%v",
+				follow.idx, calls.Load(), follow.emptyBatches, follow.liveOnlyBatches, follow.msg, r.Y, found)
+			if follow.idx != 1 || len(follow.list) != 2 || calls.Load() != 2*maxEmptySkipBatches ||
+				follow.emptyBatches != maxEmptySkipBatches || follow.liveOnlyBatches != tc.wantLive ||
+				!strings.Contains(follow.msg, tc.wantText) || !found || r.Y-8 < 94 || r.Y-8 > 98 {
+				t.Fatalf("expected a second-round top pause notice containing %q with live=%d", tc.wantText, tc.wantLive)
+			}
+		})
+	}
+}
+
 func TestDouyinFollowingEmptyResponseEndsPagination(t *testing.T) {
 	var calls atomic.Int32
 	follow := &page{title: "关注", next: func() ([]dy.Video, error) {

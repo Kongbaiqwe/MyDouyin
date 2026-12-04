@@ -3323,10 +3323,10 @@ func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 	}
 	p.idx, a.paused = i, false
 	if p != a.feed {
-		p.emptyBatches = 0
+		p.emptyBatches, p.liveOnlyBatches = 0, 0
 	}
 	if p.from != nil && p.from != a.feed {
-		p.from.emptyBatches = 0
+		p.from.emptyBatches, p.from.liveOnlyBatches = 0, 0
 	}
 	if i >= len(p.list) {
 		a.slide, a.sheet = nil, nil
