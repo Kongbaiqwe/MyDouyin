@@ -1946,7 +1946,7 @@ func (a *app) earlierEpisodes(sh *sheet) {
 func (a *app) playSheetVideo(sh *sheet, t sheetTab, i int) {
 	f := sh.feed(t)
 	if p := a.cur(); p == f.page && p.plays() && i < len(p.list) {
-		p.idx, p.emptyBatches, a.paused = i, 0, false
+		p.idx, p.emptyBatches, p.liveOnlyBatches, a.paused = i, 0, 0, false
 		a.followSheet(p.list[i], sh)
 		a.fill()
 		return
