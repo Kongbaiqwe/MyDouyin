@@ -268,6 +268,7 @@ type hgCandidate struct {
 	url           string
 	dash          *media.DASHSource
 	nextRendition int
+	rendition     hg.Stream
 }
 
 func hgCandidates(pb hg.Playback, quality string, key []byte) []hgCandidate {
@@ -297,6 +298,7 @@ func hgCandidates(pb hg.Playback, quality string, key []byte) []hgCandidate {
 		}
 		for i := start; i < len(out); i++ {
 			out[i].nextRendition = len(out)
+			out[i].rendition = st
 		}
 	}
 	return out
@@ -1084,6 +1086,13 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 	gen := hp.loadGen
 	svc := h.svc
 	quality := hp.quality
+	var rejected []hg.Stream
+	if first > 0 && cachedPB != nil {
+		previous := hgCandidates(*cachedPB, quality, nil)
+		for _, candidate := range previous[:min(first, len(previous))] {
+			rejected = append(rejected, candidate.rendition)
+		}
+	}
 	feedWarm := hp.feedWarm
 	hp.feedWarm = nil
 	native := a.win != nil && media.NativeAvailable
@@ -1114,12 +1123,15 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				}
 			}
 			candidates := hgCandidates(pb, quality, key)
-			if first >= len(candidates) {
-				return players{}, hgNoFeedSource
-			}
-			var lastErr error
-			for i := first; i < len(candidates); i++ {
+			var lastErr error = hgNoFeedSource
+			for i := 0; i < len(candidates); i++ {
 				cand := candidates[i]
+				if slices.ContainsFunc(rejected, func(previous hg.Stream) bool {
+					current := cand.rendition
+					return previous.Definition == current.Definition && previous.Quality == current.Quality && previous.Codec == current.Codec && previous.Width == current.Width && previous.Height == current.Height && previous.Dash == current.Dash
+				}) {
+					continue
+				}
 				u := cand.url
 				opts := media.StreamOptions{Client: svc.MediaClient(), DASH: cand.dash}
 				if cand.dash == nil {
@@ -1197,6 +1209,9 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			pb = *cachedPB
 		} else if err == nil {
 			pb, err = resolveFresh()
+			if err != nil && ctx.Err() == nil && cachedPB != nil && (cachedPB.ExpiresAt.IsZero() || time.Now().Before(cachedPB.ExpiresAt)) {
+				pb, err, cached = *cachedPB, nil, true
+			}
 		}
 		if cached {
 			hgTracef("stage=stream-resolve elapsed=%s series=%s episode=%s cached=true dur=%s err=%v",
@@ -1231,8 +1246,10 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 							hgTraceElapsed(hp), hp.series.ID, ep.ID, retryResolveDur, hgTraceDur(openStart), kind, codec, definition, err)
 					}
 				} else {
-					err = ferr
-					stage = "resolve"
+					if hg.ClassifyError(err).Kind != hg.ErrKindCodecUnsupported {
+						err = ferr
+						stage = "resolve"
+					}
 					hgTracef("stage=stream-retry elapsed=%s series=%s episode=%s dur=%s err=%v",
 						hgTraceElapsed(hp), hp.series.ID, ep.ID, hgTraceDur(retryStart), err)
 				}

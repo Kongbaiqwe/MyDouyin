@@ -45,6 +45,7 @@ type Log struct {
 	// (e.g. a paused player) does not clear its tombstone until playback
 	// actually moves on.
 	forgottenAt map[string]forgottenPos
+	session     uint64
 	dirty       bool
 	timer       *time.Timer
 	now         func() time.Time
@@ -54,6 +55,17 @@ type Log struct {
 type forgottenPos struct {
 	episode  int
 	progress time.Duration
+	session  uint64
+}
+
+func (l *Log) NewWatchSession() uint64 {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.session++
+	return l.session
 }
 
 type logFile struct {
@@ -124,7 +136,11 @@ func (l *Log) Record(it Item) {
 	defer l.mu.Unlock()
 	key := it.Key()
 	if _, hidden := l.hidden[key]; hidden {
-		if fp, ok := l.forgottenAt[key]; ok && it.Episode == fp.episode && (it.Progress-fp.progress).Abs() < time.Second {
+		if it.WatchSession != 0 {
+			if fp, ok := l.forgottenAt[key]; ok && it.WatchSession <= fp.session {
+				return
+			}
+		} else if fp, ok := l.forgottenAt[key]; ok && it.Episode == fp.episode && (it.Progress-fp.progress).Abs() < time.Second {
 			return
 		}
 	}
@@ -221,9 +237,9 @@ func (l *Log) Forget(src Source, id string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if old, ok := l.watched[key]; ok {
-		l.forgottenAt[key] = forgottenPos{episode: old.Episode, progress: old.Progress}
+		l.forgottenAt[key] = forgottenPos{episode: old.Episode, progress: old.Progress, session: l.session}
 	} else {
-		delete(l.forgottenAt, key)
+		l.forgottenAt[key] = forgottenPos{session: l.session}
 	}
 	delete(l.watched, key)
 	l.hidden[key] = l.now()

@@ -49,6 +49,8 @@ func TestVerifyYTStaleAccountAfterReloginUI(t *testing.T) {
 				}
 			}
 			fmt.Fprintf(w, `{"accountItem":{"accountName":{"simpleText":%q}}}`, name)
+		case "/youtubei/v1/browse":
+			http.Error(w, "no home follow-up callbacks", http.StatusBadGateway)
 		default:
 			fmt.Fprint(w, `{}`)
 		}

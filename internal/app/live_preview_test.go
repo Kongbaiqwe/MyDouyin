@@ -175,7 +175,7 @@ func TestDouyinLivePreviewStreamsAndEntersRoom(t *testing.T) {
 	// The tester has no native window. Supply an active room interaction view
 	// to exercise its UI and cancellation when returning to the feed.
 	cancelled := false
-	a.liveChat = &liveRoomView{room: s.v.Live, signedIn: true, started: time.Now(), cancel: func() { cancelled = true }}
+	a.liveChat = &liveRoomView{room: s.v.Live, roomID: s.v.Live.RoomID, signedIn: true, started: time.Now(), cancel: func() { cancelled = true }}
 	tt.Frame()
 	if !tt.HasText("直播互动") || !tt.HasText("直播中 · 256 人在看") {
 		t.Fatalf("room player or interaction missing: %v", tt.Texts())

@@ -65,6 +65,8 @@ type Item struct {
 	Duration  time.Duration `json:"dur,omitempty"`
 	Progress  time.Duration `json:"pos,omitempty"` // where playback stopped; 0 unknown
 	WatchedAt time.Time     `json:"at,omitempty"`
+
+	WatchSession uint64 `json:"-"`
 }
 
 // Key identifies the item across local and server lists.

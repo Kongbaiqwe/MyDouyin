@@ -16,6 +16,7 @@ import (
 
 type liveRoomView struct {
 	room      *dy.Live
+	roomID    string
 	view      *mygo.WebView
 	webIdle   *time.Timer
 	webGen    int
@@ -75,7 +76,7 @@ func (a *app) syncLiveRoom(p *page) {
 			room = s.v.Live
 		}
 	}
-	if a.liveChat != nil && a.liveChat.room == room && a.liveChat.signedIn == a.signedIn {
+	if a.liveChat != nil && a.liveChat.room == room && (room == nil || a.liveChat.roomID == room.RoomID) && a.liveChat.signedIn == a.signedIn {
 		return
 	}
 	a.closeLiveRoom()
@@ -84,7 +85,8 @@ func (a *app) syncLiveRoom(p *page) {
 	}
 	p.list[p.idx].clearDanmaku()
 	ctx, cancel := context.WithCancel(context.Background())
-	chat := &liveRoomView{room: room, cancel: cancel, started: time.Now(), signedIn: a.signedIn, status: "正在连接直播消息…"}
+	chat := &liveRoomView{room: room, roomID: room.RoomID, cancel: cancel, started: time.Now(), signedIn: a.signedIn, status: "正在连接直播消息…"}
+	boundRoom := *room
 	a.liveChat = chat
 	if chat.signedIn {
 		chat.send = func(text string) (dy.LiveMessage, error) {
@@ -116,7 +118,7 @@ func (a *app) syncLiveRoom(p *page) {
 		go func() {
 			call, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
-			lottery, err := a.c.LiveLottery(call, *room)
+			lottery, err := a.c.LiveLottery(call, boundRoom)
 			if err == nil && lottery.ID != 0 {
 				a.post(func() {
 					if a.liveChat == chat && chat.lottery.ID == 0 {
@@ -129,7 +131,7 @@ func (a *app) syncLiveRoom(p *page) {
 	if !chat.signedIn {
 		go a.readGuestLiveRoom(ctx, chat)
 	} else if a.c != nil {
-		go a.readLiveRoom(ctx, chat, a.c.LivePoll(*room))
+		go a.readLiveRoom(ctx, chat, a.c.LivePoll(boundRoom))
 	}
 }
 

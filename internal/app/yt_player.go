@@ -332,6 +332,7 @@ type ytPlayer struct {
 
 	// Local hub timeline reporting (throttled on per-frame ticks)
 	lastHubWall time.Time
+	hubSession  uint64
 }
 
 func (yp *ytPlayer) isLive() bool {
@@ -549,7 +550,8 @@ func (a *app) ytCheckpointAt(pos time.Duration, force bool) {
 		a.recordItem(hub.Item{
 			Source: hub.YouTube, ID: yp.video.ID, Title: yp.video.Title,
 			Author: yp.video.Author, Cover: yp.video.Cover,
-			Live: true,
+			Live:         true,
+			WatchSession: yp.hubSession,
 		})
 		return
 	}
@@ -561,6 +563,7 @@ func (a *app) ytCheckpointAt(pos time.Duration, force bool) {
 		Source: hub.YouTube, ID: yp.video.ID, Title: yp.video.Title,
 		Author: yp.video.Author, Cover: yp.video.Cover,
 		Duration: yp.duration(), Progress: pos,
+		WatchSession: yp.hubSession,
 	})
 }
 
@@ -631,6 +634,7 @@ func (a *app) ytOpenVideoAt(v yt.Video, resume time.Duration) {
 
 	yp := &ytPlayer{
 		video:        v,
+		hubSession:   a.hub.NewWatchSession(),
 		detail:       yt.VideoDetail{Video: v},
 		drawerTab:    ytDrawerTabRelated,
 		activeSubIdx: -1,

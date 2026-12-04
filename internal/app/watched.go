@@ -39,6 +39,7 @@ func (a *app) markWatched(v dy.Video) {
 		a.recordItem(hub.Item{
 			Source: a.shortVideoSource(), ID: v.ID, Title: v.Desc, Author: v.Author,
 			UID: v.AuthorUID, Cover: v.Cover, Duration: v.Duration,
+			WatchSession: a.hub.NewWatchSession(),
 		})
 	}
 	if a.sendWatched == nil || !a.signedIn || a.isTikTok() { // sendWatched is Douyin's
