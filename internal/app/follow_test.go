@@ -64,9 +64,14 @@ func TestFollowFromVideoRailAndProfileHeaderSyncsState(t *testing.T) {
 	}
 
 	tt := newTester(a)
+	a.now = tt.Now
 	tt.Frame()
 	if err := tt.Click("关注作者"); err != nil {
 		t.Fatalf("click rail follow: %v", err)
+	}
+	tt.Advance(time.Second)
+	if _, ok := tt.AccessByRole(ui.RoleStatus, "关注成功"); ok {
+		t.Fatal("rail confirmed the follow before Douyin replied")
 	}
 	pump()
 	tt.Frame()
@@ -76,8 +81,20 @@ func TestFollowFromVideoRailAndProfileHeaderSyncsState(t *testing.T) {
 	if a.followStatus("sec-author", 0) != 2 || a.me.Following != 11 {
 		t.Fatalf("follow status=%d following=%d", a.followStatus("sec-author", 0), a.me.Following)
 	}
-	if _, ok := tt.Find("取消关注作者"); !ok {
-		t.Fatalf("rail badge did not switch to followed state: %q", tt.Texts())
+	if _, ok := tt.AccessByRole(ui.RoleStatus, "关注成功"); !ok {
+		t.Fatalf("rail did not confirm the successful follow: %q", tt.Texts())
+	}
+	tt.Move(500, 300)
+	tt.Advance(700 * time.Millisecond)
+	if _, ok := tt.AccessByRole(ui.RoleStatus, "关注成功"); !ok {
+		t.Fatal("follow confirmation disappeared too soon to read")
+	}
+	tt.Advance(200 * time.Millisecond)
+	if _, ok := tt.AccessByRole(ui.RoleStatus, "关注成功"); ok {
+		t.Fatal("follow confirmation stayed under the avatar")
+	}
+	if _, ok := tt.Find("取消关注作者"); ok {
+		t.Fatal("a badge stayed under the avatar after the pointer left")
 	}
 
 	// Open the author's profile and verify it immediately reflects 互相关注.
@@ -118,6 +135,19 @@ func TestFollowFromVideoRailAndProfileHeaderSyncsState(t *testing.T) {
 	if _, ok := tt.Find("关注作者"); !ok {
 		t.Fatalf("video rail did not reflect unfollow from profile: %q", tt.Texts())
 	}
+
+	failNext = true
+	if err := tt.Click("关注作者"); err != nil {
+		t.Fatalf("click rail follow (fail): %v", err)
+	}
+	pump()
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleStatus, "关注成功"); ok {
+		t.Fatal("rail confirmed a failed follow")
+	}
+	if _, ok := tt.Find("关注作者"); !ok {
+		t.Fatal("failed follow did not restore the follow button")
+	}
 }
 
 func TestRecommendedLiveShowsHostFollowStatus(t *testing.T) {
@@ -142,12 +172,48 @@ func TestRecommendedLiveShowsHostFollowStatus(t *testing.T) {
 	p := stub("推荐", 1)
 	a := withRoots(&app{pages: []*page{p}, signedIn: true, me: dy.User{ID: "sec-me"}})
 	tt := ui.NewTester(func(c *ui.Context) { a.rail(c, p, p.list[0], 760, 1, true) }, 1100, 760)
-	for i, label := range []string{"取消关注作者", "关注作者"} {
-		p.list[0].v = vs[i+1]
-		tt.Frame()
-		if _, ok := tt.Find(label); !ok {
-			t.Errorf("%s missing %q on the rail", vs[i+1].ID, label)
-		}
+	p.list[0].v = vs[1]
+	tt.Frame()
+	if _, ok := tt.Find("取消关注作者"); ok {
+		t.Error("already-followed host has a badge under the avatar at rest")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleStatus, "关注成功"); ok {
+		t.Error("already-followed host shows a new follow confirmation")
+	}
+	avatar, ok := tt.Find("作者主页")
+	if !ok {
+		t.Fatal("missing live host's avatar")
+	}
+	tt.Move(avatar.X+avatar.W/2, avatar.Y+avatar.H/2)
+	if _, ok := tt.Find("取消关注作者"); !ok {
+		t.Error("hovering over the followed host's avatar did not offer unfollow")
+	}
+	tt.Move(500, 300)
+	if _, ok := tt.Find("取消关注作者"); ok {
+		t.Error("unfollow stayed visible after leaving the avatar")
+	}
+	tt.Key(0, ui.KeyTab)
+	if !tt.Focused("作者主页") {
+		t.Fatal("Tab did not focus the host's avatar")
+	}
+	tt.Key(0, ui.KeyTab)
+	if !tt.Focused("取消关注作者") {
+		t.Error("Tab did not reach the unfollow control from the avatar")
+	}
+	var opened string
+	a.openAuthorFn = func(_ *page, _, id, _ string) { opened = id }
+	if err := tt.Click("作者主页"); err != nil || opened != vs[1].AuthorID {
+		t.Fatalf("clicking the avatar did not open the author's profile: id=%q, err=%v", opened, err)
+	}
+	tt.Move(500, 300)
+	if _, ok := tt.Find("取消关注作者"); ok {
+		t.Error("mouse focus kept the unfollow control visible after leaving the avatar")
+	}
+
+	p.list[0].v = vs[2]
+	tt.Frame()
+	if _, ok := tt.Find("关注作者"); !ok {
+		t.Error("missing follow button for the unfollowed host")
 	}
 }
 
@@ -215,7 +281,13 @@ func TestDouyinUnfollowAfterOpeningFollowingVideo(t *testing.T) {
 			}
 			click("关注的视频")
 			label := "取消关注作者"
-			if entry != "视频作者徽标" {
+			if entry == "视频作者徽标" {
+				avatar, ok := tt.Find("TA的作品")
+				if !ok {
+					t.Fatal("missing video author's avatar")
+				}
+				tt.Move(avatar.X+avatar.W/2, avatar.Y+avatar.H/2)
+			} else {
 				click("TA的作品")
 				label = "取消关注"
 				if entry == "作者主页" {

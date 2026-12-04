@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -74,6 +75,7 @@ type cachedBlock struct {
 type trackEncInfo struct {
 	protected       bool
 	perSampleIVSize uint8
+	hevcLengthBytes int // nonzero when hvcC was lowered for this description
 	hasConstIV      bool
 	constIV         [16]byte
 }
@@ -135,6 +137,7 @@ type cencPlan struct {
 	fragScanPos uint64
 	parsedMoofs map[uint64]bool
 	sidx        []sidxEntry
+	hevcSamples []hevcSample
 	spans       []cencSpan
 	patches     []bytePatch
 }
@@ -940,6 +943,7 @@ func (p *cencPlan) parseStsd(moovBuf []byte, moovOffset uint64, stsd mp4Box) ([]
 				cfg := bytes.Clone(orig)
 				p.hevcDiag.WriteString(lowerEntryHEVCLevel(cfg, ePayload, origFmt))
 				if !bytes.Equal(cfg, orig) {
+					infos[i].hevcLengthBytes = int(cfg[21]&3) + 1
 					p.patches = append(p.patches, bytePatch{offset: c.payloadOffset(), data: cfg})
 				}
 			case c.offset == sinfBox.offset:
@@ -1429,6 +1433,9 @@ func (p *cencPlan) appendSampleSpans(tm *trackMeta, samples []sampleLoc, entries
 		if !enc.protected {
 			continue
 		}
+		if enc.hevcLengthBytes != 0 {
+			p.hevcSamples = append(p.hevcSamples, hevcSample{s.offset, s.offset + s.size, enc.hevcLengthBytes})
+		}
 		var entry sencEntry
 		if i < len(entries) {
 			entry = entries[i]
@@ -1519,6 +1526,7 @@ func (p *cencPlan) parseSIDX(buf []byte, box mp4Box) {
 }
 
 func (p *cencPlan) sortIndexLocked() {
+	slices.SortFunc(p.hevcSamples, func(a, b hevcSample) int { return cmp.Compare(a.start, b.start) })
 	slices.SortFunc(p.spans, func(a, b cencSpan) int {
 		if a.fileStart < b.fileStart {
 			return -1
@@ -1830,6 +1838,23 @@ func (p *cencPlan) parseTrafLocked(ctx context.Context, moofBuf []byte, moofOffs
 	return cursor, nil
 }
 
+// hevcCursor selects the samples intersecting this request. Fragment indices
+// can change as another request parses a moof; a progressive index is immutable.
+func (p *cencPlan) hevcCursor(start, end uint64) hevcSampleCursor {
+	if p.fragmented {
+		p.fragMu.RLock()
+		defer p.fragMu.RUnlock()
+	}
+	i := sort.Search(len(p.hevcSamples), func(i int) bool { return p.hevcSamples[i].end > start })
+	samples := p.hevcSamples[i:]
+	j := sort.Search(len(samples), func(i int) bool { return samples[i].start >= end })
+	samples = samples[:j]
+	if p.fragmented {
+		samples = slices.Clone(samples)
+	}
+	return hevcSampleCursor{samples: samples}
+}
+
 // transformChunk applies header patches and AES-128-CTR decryption in place to buf representing [fileOffset, fileOffset+len(buf)).
 func (p *cencPlan) transformChunk(buf []byte, fileOffset uint64) {
 	if len(buf) == 0 {
@@ -2013,113 +2038,93 @@ func (p *cencPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	cursor := p.hevcCursor(uint64(start), uint64(end+1))
+	pos := uint64(start)
+	if len(cursor.samples) > 0 {
+		pos = min(pos, cursor.samples[0].start)
+	}
+	committed := false
+	writeChunk := func(b []byte) error {
+		p.transformChunk(b, pos)
+		cursor.lower(b, pos)
+		skip := min(uint64(len(b)), max(pos, uint64(start))-pos)
+		pos += uint64(len(b))
+		if skip == uint64(len(b)) {
+			return nil
+		}
+		if !committed {
+			writeHeaders()
+			committed = true
+		}
+		_, err := w.Write(b[skip:])
+		return err
+	}
+	var buf [32 << 10]byte
 	// Fast path: serve any cached prefix immediately (0 ms TTFB), then fetch
 	// only the uncached tail from upstream if the request extends further.
-	if prefix := p.lookupCachedPrefix(uint64(start), uint64(reqLen)); len(prefix) > 0 {
-		writeHeaders()
-		var stackBuf [32 << 10]byte
-		pos := uint64(start)
+	prefix := p.lookupCachedPrefix(pos, uint64(end+1)-pos)
+	if len(prefix) > 0 {
 		remPrefix := prefix
 		for len(remPrefix) > 0 {
-			n := copy(stackBuf[:], remPrefix)
-			p.transformChunk(stackBuf[:n], pos)
-			if _, err := w.Write(stackBuf[:n]); err != nil {
+			n := copy(buf[:], remPrefix)
+			if err := writeChunk(buf[:n]); err != nil {
 				return
 			}
 			remPrefix = remPrefix[n:]
-			pos += uint64(n)
 		}
-		if int64(len(prefix)) >= reqLen {
+		if pos > uint64(end) {
 			return
 		}
-		if fl, ok := w.(http.Flusher); ok {
+		if fl, ok := w.(http.Flusher); ok && committed {
 			fl.Flush()
 		}
-		tailStart := start + int64(len(prefix))
-		remaining := end - tailStart + 1
-		upReq, err := http.NewRequestWithContext(ctx, http.MethodGet, p.source, nil)
-		if err != nil {
-			return
-		}
-		for k, v := range p.headers {
-			upReq.Header.Set(k, v)
-		}
-		upReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", tailStart, end))
-		resp, err := fetch(p.client, upReq)
-		if err != nil {
-			return
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-			return
-		}
-		if resp.StatusCode == http.StatusOK && tailStart > 0 {
-			if _, err := io.CopyN(io.Discard, resp.Body, tailStart); err != nil {
-				return
-			}
-		}
-		reader := io.LimitReader(resp.Body, remaining)
-		for remaining > 0 {
-			n, rerr := reader.Read(stackBuf[:min(int64(len(stackBuf)), remaining)])
-			if n > 0 {
-				p.transformChunk(stackBuf[:n], pos)
-				if _, werr := w.Write(stackBuf[:n]); werr != nil {
-					return
-				}
-				pos += uint64(n)
-				remaining -= int64(n)
-			}
-			if rerr != nil {
-				return
-			}
-		}
-		return
 	}
 
-	// Stream from upstream with Range and decrypt on the fly.
+	// After a cached prefix the headers are committed; a short body signals an error.
+	upstreamError := func(err error) {
+		if !committed {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+		}
+	}
 	upReq, err := http.NewRequestWithContext(ctx, http.MethodGet, p.source, nil)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		upstreamError(err)
 		return
 	}
 	for k, v := range p.headers {
 		upReq.Header.Set(k, v)
 	}
-	upReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	upReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", pos, end))
 	resp, err := fetch(p.client, upReq)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		upstreamError(err)
 		return
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-		http.Error(w, fmt.Sprintf("upstream HTTP %d", resp.StatusCode), http.StatusBadGateway)
+		upstreamError(fmt.Errorf("upstream HTTP %d", resp.StatusCode))
 		return
 	}
-	if resp.StatusCode == http.StatusOK && start > 0 {
-		if _, err := io.CopyN(io.Discard, resp.Body, start); err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+	if resp.StatusCode == http.StatusOK && pos > 0 {
+		if _, err := io.CopyN(io.Discard, resp.Body, int64(pos)); err != nil {
+			upstreamError(err)
 			return
 		}
 	}
 
-	writeHeaders()
-	var buf [32 << 10]byte
-	remaining := reqLen
-	pos := uint64(start)
+	remaining := end + 1 - int64(pos)
 	reader := io.LimitReader(resp.Body, remaining)
 	for remaining > 0 {
 		n, rerr := reader.Read(buf[:min(int64(len(buf)), remaining)])
 		if n > 0 {
-			p.transformChunk(buf[:n], pos)
-			if _, werr := w.Write(buf[:n]); werr != nil {
+			if werr := writeChunk(buf[:n]); werr != nil {
 				return
 			}
-			pos += uint64(n)
 			remaining -= int64(n)
 		}
 		if rerr != nil {
+			upstreamError(rerr)
 			return
 		}
 	}

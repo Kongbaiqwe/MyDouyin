@@ -335,6 +335,51 @@ func idle(t *testing.T, tt *ui.Tester) {
 	}
 }
 
+func TestVideoSheetShortcuts(t *testing.T) {
+	for _, theater := range []bool{false, true} {
+		t.Run(fmt.Sprintf("theater=%t", theater), func(t *testing.T) {
+			p := stub("推荐", 1)
+			s := p.list[0]
+			s.v = dy.Video{ID: "video", Author: "作者", AuthorID: "author", Comments: 1}
+			s.comments = &sheet{v: s.v, total: 1, done: true, items: []dy.Comment{{Text: "这一条视频的评论"}}}
+			ready(t, s)
+			player := s.vp
+			a := withRoots(&app{pages: []*page{p}, theater: theater})
+			tt := newTester(a)
+
+			press := func(key ui.Key, text string) {
+				t.Helper()
+				tt.Key(0, key)
+				tt.Advance(500 * time.Millisecond)
+				_, panel := tt.Find("关闭评论")
+				if panel != (text != "") || text != "" && !tt.HasText(text) {
+					t.Fatalf("key %v: want panel with %q, got %q", key, text, tt.Texts())
+				}
+				if a.cur() != p || a.paused || p.list[p.idx].vp != player {
+					t.Fatalf("key %v changed the video or paused playback", key)
+				}
+			}
+
+			tt.Key(0, ui.KeyF)
+			tt.Advance(videoSheetMotion.Duration / 2)
+			moving, ok := tt.Find("关闭评论")
+			if !ok {
+				t.Fatal("F did not open the side panel")
+			}
+			tt.Advance(videoSheetMotion.Duration)
+			settled, ok := tt.Find("关闭评论")
+			if !ok || moving.X <= settled.X || !tt.HasText("还没有作品") {
+				t.Fatalf("works did not slide in: from %+v to %+v, texts %q", moving, settled, tt.Texts())
+			}
+			press(ui.KeyX, "这一条视频的评论")
+			press(ui.KeyF, "还没有作品")
+			press(ui.KeyF, "")
+			press(ui.KeyX, "这一条视频的评论")
+			press(ui.KeyX, "")
+		})
+	}
+}
+
 // A tab pressed dissolves in under the bar. A second press before the first
 // has faded lands on its own tab, the one still on screen included, with
 // the bar under it and no frame asked for after. Only the comments have the

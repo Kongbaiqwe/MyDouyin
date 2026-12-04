@@ -632,3 +632,36 @@ func clickScrolledIntoView(t *testing.T, a *app, tt *ui.Tester, label string) {
 	}
 	t.Fatalf("could not scroll %q into view", label)
 }
+
+func TestVideoSheetKeepsReboundFullscreen(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	previous := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	previous.loadSettings(file)
+	previous.bindKey(actFullscreen, keyCombo{0, ui.KeyF})
+	previous.saveSettings()
+
+	p := stub("推荐", 1)
+	s := p.list[0]
+	s.v = dy.Video{ID: "video", AuthorID: "author"}
+	s.comments = &sheet{v: s.v, done: true}
+	ready(t, s)
+	a := withRoots(&app{pages: []*page{p}})
+	a.loadSettings(file)
+	tt := newTester(a)
+	tt.Frame()
+	tt.Key(0, ui.KeyF)
+	tt.Frame()
+	if !a.theater || a.sheet != nil {
+		t.Fatal("F should enter fullscreen without opening the author panel")
+	}
+	tt.Key(0, ui.KeyH)
+	tt.Frame()
+	if a.sheet == nil || a.sheet.tab != sheetTabAuthor {
+		t.Fatal("the swapped author key H did not open the panel")
+	}
+	tt.Key(0, ui.KeyH)
+	tt.Frame()
+	if a.sheet != nil || !a.theater {
+		t.Fatal("H should close the panel and keep the player fullscreen")
+	}
+}

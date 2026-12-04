@@ -958,6 +958,7 @@ func (a *app) biliStopPlayer() {
 		bp.relatedGen++
 		a.bili.player = nil
 	}
+	a.clearDanmakuCanvases()
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
 	if a.theater || a.fullScreen() {
@@ -975,7 +976,7 @@ func (a *app) biliTogglePlay() {
 	}
 	if bp.finished {
 		bp.finished = false
-		bp.jump(0)
+		a.biliSeek(bp, 0)
 		bp.paused = false
 		bp.playMedia(a.loudness(), a.muted)
 		return
@@ -1590,6 +1591,9 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			top, height := biliPictureBand(bp.pl.vp, bounds)
 			ui.Box(c.Key("bili-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, "bili-danmaku-layer", !bp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+					if bp.seeking && bp.isSeeking() {
+						return nil, seekPollEvery
+					}
 					if overBar || bp.hud.overlayHovered {
 						pt = dmPointer{}
 					}

@@ -1300,6 +1300,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 					ep.Duration = dur
 				}
 				_ = h.hist.RecordProgressAsync(hp.series, ep, startPos)
+				h.trackRev++
 				hp.savedAt = time.Now()
 				a.hgRecordWatch(hp.series, ep, startPos, dur)
 			}
@@ -1368,6 +1369,7 @@ func (a *app) hgCheckpoint(force bool) {
 	hp.resume = pos
 	hp.savedAt = now
 	_ = h.hist.RecordProgressAsync(hp.series, ep, pos)
+	h.trackRev++
 	a.hgRecordWatch(hp.series, ep, pos, dur)
 	a.hgSyncProgress(hp.series, ep, pos, dur, force)
 }
@@ -1398,6 +1400,7 @@ func (a *app) hgReleaseActivePlayer() {
 		hp.dmGen++
 		a.hg.player = nil
 	}
+	a.clearDanmakuCanvases()
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
 }
@@ -1414,7 +1417,7 @@ func (a *app) hgTogglePlay() {
 		// Replay current episode from start when user clicks play after ending.
 		hp.finished = false
 		hp.seasonAdvance = false
-		hp.jump(0)
+		a.hgSeek(hp, 0)
 		hp.paused = false
 		hp.playMedia(a.loudness(), a.muted)
 		return
@@ -1690,6 +1693,7 @@ func (a *app) hgCompleteEpisode(hp *hgPlayer, at, dur time.Duration) {
 		}
 		if h.hist != nil {
 			h.hist.ClearEpisodePositionAsync(hp.series.ID, ep.ID)
+			h.trackRev++
 		}
 	}
 	if hp.feed != nil && !a.hgReadFeedPreferences().AutoPlay {
@@ -1922,6 +1926,9 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) bool {
 		ui.Box(c.Key("hg-danmaku-area")).Absolute().Left(area.X).Top(area.Y).
 			Width(area.W).Height(area.H).Clip().PassThrough().Children(func() {
 			a.danmakuLayer(c, "hg-danmaku-layer", !hp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+				if hp.seeking && hp.isSeeking() {
+					return nil, seekPollEvery
+				}
 				if py >= bounds.H-72 || px >= bounds.W-80 || py < 74 {
 					pt = dmPointer{}
 				}

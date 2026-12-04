@@ -241,6 +241,9 @@ type hgApp struct {
 	trackTab    int  // 0 = 我的追剧, 1 = 最近观看, 2 = 我的预约
 	trackPicked bool // the user tapped a tab; until then an empty 我的追剧 yields to 最近观看
 	trackList   ui.ListState
+	trackRev    uint64
+	resRev      uint64
+	trackCache  hgTrackCache
 
 	// Reservations of series to come, and the check whether they are out.
 	res          *hg.ReservationStore
@@ -1600,6 +1603,7 @@ func (a *app) hgSetFavorite(series hg.Series, on bool) {
 		return
 	}
 	if h.hist.IsFavorited(series.ID) != on {
+		h.trackRev++
 		if _, err := h.hist.ToggleFavorite(series); err != nil {
 			a.toast = "追剧操作失败：" + err.Error()
 			return
@@ -1614,6 +1618,7 @@ func (a *app) hgRemoveHistory(seriesID string) {
 	if h.hist == nil || seriesID == "" {
 		return
 	}
+	h.trackRev++
 	if err := h.hist.RemoveHistory(seriesID); err != nil {
 		a.toast = "删除观看记录失败：" + err.Error()
 		return

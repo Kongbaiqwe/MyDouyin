@@ -109,6 +109,7 @@ func OpenLog(path string) (*Log, error) {
 		l.watched[it.Key()] = it
 	}
 	l.searches = f.Searches
+	sort.SliceStable(l.searches, func(i, j int) bool { return l.searches[i].At.After(l.searches[j].At) })
 	for src, t := range f.Cleared {
 		l.cleared[src] = t
 	}
@@ -144,13 +145,19 @@ func (l *Log) Record(it Item) {
 			return
 		}
 	}
-	if old, ok := l.watched[key]; ok {
+	old, exists := l.watched[key]
+	if exists {
 		it = mergeRecord(old, it)
+		if _, hidden := l.hidden[key]; !hidden && it == old {
+			return
+		}
 	}
 	l.watched[key] = it
 	delete(l.hidden, key)
 	delete(l.forgottenAt, key)
-	l.pruneLocked()
+	if !exists {
+		l.pruneLocked()
+	}
 	l.scheduleLocked()
 }
 
@@ -190,6 +197,7 @@ func (l *Log) RecordSearch(q string, source Source) {
 		kept = append(kept, old)
 	}
 	l.searches = kept
+	sort.SliceStable(l.searches, func(i, j int) bool { return l.searches[i].At.After(l.searches[j].At) })
 	l.scheduleLocked()
 }
 
@@ -284,6 +292,7 @@ func (l *Log) ForgetSearch(q string) {
 		}
 	}
 	l.searches = kept
+	sort.SliceStable(l.searches, func(i, j int) bool { return l.searches[i].At.After(l.searches[j].At) })
 	l.scheduleLocked()
 }
 
@@ -297,13 +306,12 @@ func (l *Log) Searches(limit int) []Query {
 	for _, s := range l.searches {
 		if s.Source.Supported() {
 			out = append(out, s)
+			if limit > 0 && len(out) == limit {
+				break
+			}
 		}
 	}
 	l.mu.Unlock()
-	sort.SliceStable(out, func(i, j int) bool { return out[i].At.After(out[j].At) })
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
 	return out
 }
 

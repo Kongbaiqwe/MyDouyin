@@ -151,6 +151,7 @@ func (c *mp3ConfigInfo) fmp4Config() *fmp4AudioConfig {
 // tsDemuxResult holds demuxed video/audio samples and codec headers from an
 // MPEG-TS buffer.
 type tsDemuxResult struct {
+	avcOnly  bool
 	hasHEVC  bool
 	videoPID uint16
 	audioPID uint16
@@ -187,6 +188,10 @@ func probeTSHasHEVC(tsData []byte) (*tsFMP4Plan, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	return buildHEVCProbePlan(res)
+}
+
+func buildHEVCProbePlan(res *tsDemuxResult) (*tsFMP4Plan, bool, error) {
 	if !res.hasHEVC {
 		return nil, false, nil
 	}
@@ -584,6 +589,10 @@ func demuxTS(data []byte, probeOnly bool) (*tsDemuxResult, error) {
 		}
 		if pmtPID != 0 && pid == pmtPID && !havePMT {
 			vPID, aPID, aTyp, hasHEVC := parsePMT(payload, pusi)
+			if probeOnly && !hasHEVC && pusi && completeAVCPMT(payload) {
+				res.avcOnly = true
+				return res, nil
+			}
 			if vPID != 0 || aPID != 0 {
 				havePMT = true
 				res.hasHEVC = hasHEVC
@@ -716,6 +725,36 @@ func parsePMT(payload []byte, pusi bool) (videoPID, audioPID uint16, audioType b
 	return videoPID, audioPID, audioType, hasHEVC
 }
 
+func completeAVCPMT(payload []byte) bool {
+	if len(payload) == 0 || 1+int(payload[0]) >= len(payload) {
+		return false
+	}
+	payload = payload[1+int(payload[0]):]
+	if len(payload) < 16 || payload[0] != 2 || payload[6] != 0 || payload[7] != 0 {
+		return false
+	}
+	end := 3 + (int(payload[1]&15)<<8 | int(payload[2])) - 4
+	off := 12 + (int(payload[10]&15)<<8 | int(payload[11]))
+	if end+4 > len(payload) || off > end || mpegTSCRC32(payload[:end+4]) != 0 {
+		return false
+	}
+	avc := false
+	for off < end {
+		if end-off < 5 {
+			return false
+		}
+		switch payload[off] {
+		case tsStreamAVC:
+			avc = true
+		case tsStreamAAC, tsStreamMP3a, tsStreamMP3b:
+		default:
+			return false
+		}
+		off += 5 + (int(payload[off+3]&15)<<8 | int(payload[off+4]))
+	}
+	return avc && off == end
+}
+
 func parsePES(pes []byte) (pts, dts int64, payload []byte, ok bool) {
 	if len(pes) < 9 || pes[0] != 0x00 || pes[1] != 0x00 || pes[2] != 0x01 {
 		return 0, 0, nil, false
@@ -772,50 +811,26 @@ func unwrapAudioTimestamps(samps []tsAudioSample, videoRef int64) {
 // splitAnnexBNALUs splits an Annex-B byte stream into individual NAL units
 // (without start codes).
 func splitAnnexBNALUs(data []byte) [][]byte {
-	var nals [][]byte
-	n := len(data)
-	i := 0
-	// Find first start code.
-	for i+2 < n {
-		if data[i] == 0x00 && data[i+1] == 0x00 {
-			if data[i+2] == 0x01 {
-				i += 3
-				break
-			}
-			if i+3 < n && data[i+2] == 0x00 && data[i+3] == 0x01 {
-				i += 4
-				break
-			}
-		}
-		i++
-	}
-	if i >= n {
+	startCode := annexBStartCode[1:]
+	first := bytes.Index(data, startCode)
+	if first < 0 {
 		return nil
 	}
-	nalStart := i
-	for i+2 < n {
-		if data[i] == 0x00 && data[i+1] == 0x00 {
-			if data[i+2] == 0x01 {
-				if i > nalStart {
-					nals = append(nals, data[nalStart:i])
-				}
-				i += 3
-				nalStart = i
-				continue
-			}
-			if i+3 < n && data[i+2] == 0x00 && data[i+3] == 0x01 {
-				if i > nalStart {
-					nals = append(nals, data[nalStart:i])
-				}
-				i += 4
-				nalStart = i
-				continue
-			}
+	data = data[first+len(startCode):]
+	var nals [][]byte
+	for len(data) > 0 {
+		next := bytes.Index(data, startCode)
+		if next < 0 {
+			return append(nals, data)
 		}
-		i++
-	}
-	if nalStart < n {
-		nals = append(nals, data[nalStart:n])
+		end := next
+		if end > 0 && data[end-1] == 0 {
+			end-- // four-byte start code
+		}
+		if end > 0 {
+			nals = append(nals, data[:end])
+		}
+		data = data[next+len(startCode):]
 	}
 	return nals
 }
@@ -1778,9 +1793,18 @@ func (route *proxyRoute) rewritePlaylist(ctx context.Context, playlistText strin
 	}
 	// If this route already detected HEVC-in-TS (e.g. live playlist reload),
 	// reuse the existing plan without re-probing.
+	key := base.String()
+	_, tail, _ := strings.Cut(playlistText, "#EXT-X-DISCONTINUITY-SEQUENCE:")
+	generation, _, _ := strings.Cut(tail, "\n")
+	generation = strings.TrimSpace(generation)
+	cacheable := !strings.Contains(playlistText, "#EXT-X-DISCONTINUITY\n") && !strings.Contains(playlistText, "#EXT-X-DISCONTINUITY\r")
 	route.mu.Lock()
 	existing := route.hevcRemux
+	previous, probed := route.avcProbeGeneration[key]
 	route.mu.Unlock()
+	if existing == nil && cacheable && probed && previous == generation {
+		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
+	}
 	if existing != nil && strings.Contains(playlistText, "#EXTINF:") && !strings.Contains(playlistText, "#EXT-X-MAP:") {
 		return route.rewriteM3U8ToFMP4(playlistText, base, proxyAddr, token)
 	}
@@ -1816,7 +1840,19 @@ func (route *proxyRoute) rewritePlaylist(ctx context.Context, playlistText strin
 		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
 	}
 
-	plan, hasHEVC, err := probeTSHasHEVC(head)
+	result, err := demuxTS(head, true)
+	if err == nil && result.avcOnly && cacheable {
+		route.mu.Lock()
+		if route.avcProbeGeneration == nil {
+			route.avcProbeGeneration = make(map[string]string)
+		}
+		route.avcProbeGeneration[key] = generation
+		route.mu.Unlock()
+	}
+	if err != nil || !result.hasHEVC {
+		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
+	}
+	plan, hasHEVC, err := buildHEVCProbePlan(result)
 	if err != nil || !hasHEVC || plan == nil {
 		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
 	}

@@ -179,6 +179,18 @@ func TestHGDiscoverStaleCacheKeptOnRefreshError(t *testing.T) {
 	}
 }
 
+func waitCoverFile(t testing.TB, path string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("cover cache did not write %s", path)
+}
+
 func TestImagesDiskCoverCacheAndPrune(t *testing.T) {
 	dir := testutil.PersistentTempDir(t)
 	var buf bytes.Buffer
@@ -197,6 +209,8 @@ func TestImagesDiskCoverCacheAndPrune(t *testing.T) {
 	if fetches.Load() != 1 {
 		t.Fatalf("first load fetches=%d, want 1", fetches.Load())
 	}
+
+	waitCoverFile(t, coverCacheFile(dir, "https://example.com/c1.png", coverEdge))
 
 	// Second images instance with the same cacheDir serves from disk without fetching.
 	im2 := newImages(func(url string) ([]byte, error) {

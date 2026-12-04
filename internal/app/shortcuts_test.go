@@ -60,6 +60,7 @@ func TestPlayerKeys(t *testing.T) {
 func TestAuthorShortcutCarriesTikTokHandle(t *testing.T) {
 	var gotName, gotID, gotHandle string
 	a := withRoots(&app{
+		mode:  modeTikTok,
 		pages: []*page{stub("推荐", 1)},
 		openAuthorFn: func(_ *page, name, id, handle string) {
 			gotName, gotID, gotHandle = name, id, handle
@@ -283,5 +284,48 @@ func TestSeekKeysIndicator(t *testing.T) {
 	tt.Frame()
 	if s.seeking || a.indicator.label != "" {
 		t.Fatalf("→ held release: seeking %v, indicator %+v; want no seek/indicator", s.seeking, a.indicator)
+	}
+}
+
+func TestShortVideoShortcutsBlockedByModals(t *testing.T) {
+	cases := []struct {
+		name string
+		open func(a *app)
+	}{
+		{"settings", func(a *app) { a.settingsOpen = true }},
+		{"hub", func(a *app) { a.hubUI.open = true }},
+		{"login", func(a *app) { a.loginOpen = true }},
+		{"group", func(a *app) { a.group = groupPreview{open: true, data: &groupDetails{loading: true}} }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := withRoots(&app{pages: []*page{stub("推荐", 3)}})
+			tt := newTester(a)
+			tt.Frame()
+			tc.open(a)
+			tt.Frame()
+
+			p := a.cur()
+			a.lastNav = time.Time{}
+			tt.Key(0, ui.KeyDown)
+			tt.Frame()
+			if p.idx != 1-1 {
+				t.Fatalf("%s open: Down stepped to idx %d, want 0", tc.name, p.idx)
+			}
+
+			a.lastNav = time.Time{}
+			tt.Key(0, ui.KeyUp)
+			tt.Frame()
+			if p.idx != 0 {
+				t.Fatalf("%s open: Up stepped to idx %d, want 0", tc.name, p.idx)
+			}
+
+			wasPaused := a.paused
+			tt.Key(0, ui.KeySpace)
+			tt.Frame()
+			if a.paused != wasPaused {
+				t.Fatalf("%s open: Space toggled paused %v -> %v", tc.name, wasPaused, a.paused)
+			}
+		})
 	}
 }

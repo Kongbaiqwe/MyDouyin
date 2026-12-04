@@ -294,6 +294,7 @@ type ytPlayer struct {
 	resume      time.Duration
 	lastAt      time.Duration
 	seekTo      time.Duration
+	seekFrom    time.Duration
 	seeking     bool
 	seekWait    seekWait
 	finished    bool
@@ -370,6 +371,22 @@ func (yp *ytPlayer) duration() time.Duration {
 	return 0
 }
 
+func (yp *ytPlayer) resolveLivePos(pos time.Duration, liveSeeking bool) time.Duration {
+	if yp.seeking {
+		// Media Foundation may clear Seeking on timeout with its old clock.
+		if liveSeeking || pos == yp.seekFrom && pos != yp.seekTo {
+			return yp.seekTo
+		}
+		yp.seeking = false
+		yp.resume = pos
+		return pos
+	}
+	if pos > 0 {
+		return pos
+	}
+	return yp.resume
+}
+
 func (yp *ytPlayer) at() time.Duration {
 	if yp == nil {
 		return 0
@@ -379,17 +396,7 @@ func (yp *ytPlayer) at() time.Duration {
 			if sp, ok := yp.pl.vp.(*streamPlayer); ok {
 				sp.update()
 			}
-			pos := yp.pl.live.Position()
-			if yp.seeking {
-				if !yp.pl.live.Seeking() && (pos-yp.seekTo).Abs() < 2*time.Second {
-					yp.seeking = false
-				} else {
-					return yp.seekTo
-				}
-			}
-			if pos > 0 {
-				return pos
-			}
+			return yp.resolveLivePos(yp.pl.live.Position(), yp.pl.live.Seeking())
 		} else if cp, ok := yp.pl.vp.(hgClockPlayer); ok {
 			if pos := cp.Position(); pos > 0 {
 				return pos
@@ -473,6 +480,7 @@ func (yp *ytPlayer) seekMedia(t time.Duration) {
 		return
 	}
 	if yp.pl.live != nil {
+		yp.seekFrom = yp.pl.live.Position()
 		yp.pl.live.Seek(t)
 	}
 	if cp, ok := yp.pl.vp.(hgClockPlayer); ok {

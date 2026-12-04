@@ -540,6 +540,8 @@ func (a *app) rebuildHGStores() {
 	if h == nil {
 		return
 	}
+	h.trackRev++
+	h.resRev++
 	cfg := a.hgConfig()
 	if h.svc != nil {
 		if err := h.svc.Reconfigure(cfg); err != nil {

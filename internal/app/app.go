@@ -304,12 +304,14 @@ type app struct {
 	picksIDs        sync.Map   // video IDs already shown in sidebar 精选 (race-free lookup from orbit pager)
 	orbit           orbitState // 引力场 state (orbit.go)
 	winButtonsTheme mygo.ThemeSource
-	winBg           string                   // the window's background color, as last set (view)
-	img             *images                  // covers and avatars
-	imgFailShown    bool                     // a TikTok picture's failure was told once (imageFailed)
-	emoji           map[string]string        // Douyin's emoji by name, as [微笑], once a text asked for them (emojiSpans)
-	emojiList       []dy.Emoji               // Douyin's emojis in official order for the picker
-	emojiLoading    bool                     // emoji list request in flight
+	winBg           string            // the window's background color, as last set (view)
+	img             *images           // covers and avatars
+	imgFailShown    bool              // a TikTok picture's failure was told once (imageFailed)
+	emoji           map[string]string // Douyin's emoji by name, as [微笑], once a text asked for them (emojiSpans)
+	emojiList       []dy.Emoji        // Douyin's emojis in official order for the picker
+	emojiLoading    bool              // emoji list request in flight
+	dmShapes        danmakuShapeCache
+	biliLinks       map[string][]bili.CommentSegment
 	emojiCache      map[emojiKey]emojiCached // parsed emoji spans, bounded and cleared when emoji loads
 
 	// 图文 posts (album.go): their pictures' cache of their own, the
@@ -440,11 +442,12 @@ type app struct {
 	// setLiked, setSaved, and setFollowed write to Douyin; a test puts its own.
 	// setSaved takes the whole item: Douyin wants its AwemeType (68 for a 图文
 	// post), TikTok its author's secUid.
-	setLiked    func(id string, on bool) error
-	setSaved    func(v dy.Video, on bool) error
-	setFollowed func(uid, secUID string, on bool) (int, error)
-	followState map[string]int  // latest follow_status by sec_uid (0, 1, 2)
-	followBusy  map[string]bool // follow/unfollow request in flight by sec_uid
+	setLiked           func(id string, on bool) error
+	setSaved           func(v dy.Video, on bool) error
+	setFollowed        func(uid, secUID string, on bool) (int, error)
+	followState        map[string]int  // latest follow_status by sec_uid (0, 1, 2)
+	followBusy         map[string]bool // follow/unfollow request in flight by sec_uid
+	followConfirmation followConfirmation
 	// likeComment likes a comment or a reply of a video, or takes it back; a test puts its own.
 	likeComment func(videoID, cid string, reply, on bool) error
 	// publishComment posts a comment or reply; a test puts its own.
@@ -782,6 +785,13 @@ func (a *app) followStatus(secUID string, fallback int) int {
 	return fallback
 }
 
+const followConfirmationTime = 800 * time.Millisecond
+
+type followConfirmation struct {
+	slot  *slot
+	until time.Time
+}
+
 // toggleFollow follows or unfollows a user from a video or their profile page,
 // syncing the result across all views referencing the same secUID.
 func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
@@ -822,6 +832,11 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 
 	isTT := a.isTikTok()
 	ttClient := a.tt
+	var video *slot
+	nav := a.lastNav
+	if want && a.mode == modeDouyin {
+		video = a.shownVideo()
+	}
 	go func() {
 		targetUID := uid
 		if targetUID == "" {
@@ -859,6 +874,9 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 				a.me.Following += step
 			}
 			if want {
+				if video != nil && video.v.AuthorID == secUID && a.mode == modeDouyin && a.shownVideo() == video && a.lastNav == nav {
+					a.followConfirmation = followConfirmation{video, a.clockNow().Add(followConfirmationTime)}
+				}
 				if name != "" {
 					a.toast = "已关注 " + name
 				} else {
@@ -1562,7 +1580,7 @@ type sheetFeed struct {
 	// TA的作品's: its author, asked for once and filled in when Douyin
 	// answers (loadAuthorProfile), and where the grid is scrolled to.
 	profile *dy.User
-	scroll  ui.ScrollState
+	list    ui.ListState
 }
 
 // feed is the videos of tab t, made empty the first time.
@@ -1616,10 +1634,8 @@ type thread struct {
 	verified   bool // Douyin's verification passed for it once: not asked again
 }
 
-// comments opens s's comments beside it; the video goes on playing. Their
-// first page is there already if s played a moment (prefetchComments).
-func (a *app) comments(s *slot) {
-	a.notes, a.dms = nil, nil
+// videoSheet reuses the tabs and any prefetched comments for this video.
+func (a *app) videoSheet(s *slot) *sheet {
 	if s.comments == nil {
 		var next dy.Pager[dy.Comment]
 		if a.isTikTok() && a.tt != nil {
@@ -1629,12 +1645,28 @@ func (a *app) comments(s *slot) {
 		}
 		s.comments = &sheet{total: s.v.Comments, next: next, done: next == nil, v: s.v, searchPrompt: s.v.CommentSearch}
 	}
-	a.sheet = s.comments
-	if len(a.sheet.items) == 0 && a.sheet.next != nil { // not fetched ahead, or that failed: again
-		a.moreComments(a.sheet)
+	return s.comments
+}
+
+func (a *app) comments(s *slot) {
+	a.notes, a.dms = nil, nil
+	a.sheet = a.videoSheet(s)
+	a.showSheetTab(a.sheet, sheetTabComments)
+}
+
+func (a *app) toggleVideoSheet(s *slot, tab sheetTab) {
+	if s.v.Live != nil || !a.tabShows(tab, s.v) {
+		return
 	}
-	if a.signedIn && !a.isTikTok() {
-		a.web.warm() // for the replies, which Douyin gives only the page, and the likes
+	switch {
+	case a.sheet == nil:
+		a.notes, a.dms = nil, nil
+		a.sheet = a.videoSheet(s)
+		a.showSheetTab(a.sheet, tab)
+	case a.sheet.tab == tab:
+		a.sheet = nil
+	default:
+		a.pickSheetTab(a.sheet, tab)
 	}
 }
 
@@ -1646,9 +1678,14 @@ func (a *app) followSheet(s *slot, prev *sheet) {
 		a.sheet = nil
 		return
 	}
-	a.comments(s)
-	sh := a.sheet
-	if prev == nil || prev == sh {
+	if prev == nil {
+		a.comments(s)
+		return
+	}
+	a.notes, a.dms = nil, nil
+	sh := a.videoSheet(s)
+	a.sheet = sh
+	if prev == sh {
 		return
 	}
 	if prev.mix != nil && prev.v.Mix.ID != "" && prev.v.Mix.ID == sh.v.Mix.ID {
@@ -1667,7 +1704,14 @@ func (a *app) showSheetTab(sh *sheet, t sheetTab) {
 		t = sheetTabComments
 	}
 	sh.tab, sh.fading, sh.draft.emojiOpen = t, false, false
-	if f := sh.feed(t); f != nil && len(f.items) == 0 && f.page == nil {
+	if t == sheetTabComments {
+		if len(sh.items) == 0 && sh.next != nil {
+			a.moreComments(sh)
+		}
+		if a.signedIn && !a.isTikTok() {
+			a.web.warm()
+		}
+	} else if f := sh.feed(t); len(f.items) == 0 && f.page == nil {
 		a.moreFeed(sh, t)
 	}
 }
@@ -2532,6 +2576,8 @@ func (a *app) root(r *page) {
 	delete(a.stacks, r)
 	a.pages, a.sheet, a.paused = pages, nil, pages[len(pages)-1].paused
 	a.emojiCache = nil
+	a.dmShapes = danmakuShapeCache{}
+	a.clearDanmakuCanvases()
 	a.fill()
 }
 
@@ -2661,6 +2707,10 @@ func (a *app) back() {
 }
 
 func (a *app) prepare(s *slot) {
+	a.prepareSlot(s, false)
+}
+
+func (a *app) prepareSlot(s *slot, reconnect bool) {
 	s.gone = false // back in range while still loading: keep what arrives
 	if s.loading || s.opened() || s.err != nil {
 		return
@@ -2698,7 +2748,7 @@ func (a *app) prepare(s *slot) {
 		}
 	}
 	var previewRefresh <-chan *dy.Video
-	if fetchLive != nil && preview && len(liveCandidates(v, quality, media.PreferH264)) != 0 {
+	if fetchLive != nil && preview && !reconnect && len(liveCandidates(v, quality, media.PreferH264)) != 0 {
 		previewRefresh = a.refreshLivePreview(s, gen, v.Live.WebRID, quality, fetchLive)
 		fetchLive = nil
 	}
@@ -2956,6 +3006,7 @@ func (a *app) openLiveCandidate(ctx context.Context, url string, native bool) (p
 		pl.close()
 		return players{}, err
 	}
+	vp.room = true
 	pl.vp.Pause()
 	if !native {
 		stream.Pause()
@@ -3062,21 +3113,30 @@ func vodPlayers(ctx context.Context, stream *media.Live, native, loop bool, resu
 	return pl, nil
 }
 
-// switchStream has a live room that shows no picture play the next of its
-// streams, once this frame is built: one whose player failed before its
-// first picture, or took over 8 s for it while others are left. It
-// reports whether it switches, so the failure does not show meanwhile.
+// A room that never produced a picture tries the next candidate. Once it
+// has played, reopen at the live edge with the room's current stream URLs.
 func (a *app) switchStream(s *slot) bool {
-	if s.v.Live == nil || s.vp == nil || videoPictureReady(s.vp) ||
-		s.vp.Err() == nil && !(s.more && pictureWait(s.vp) > 8*time.Second) {
+	if s.v.Live == nil || s.vp == nil || a.paused {
 		return false
 	}
 	vp := s.vp
+	ready, cause := videoPictureReady(vp), vp.Err()
+	if cause == nil && (ready || !s.more || pictureWait(vp) <= 8*time.Second) {
+		return false
+	}
 	a.post(func() {
-		if s.vp == vp {
-			s.liveFrom = s.stream + 1
+		if s.vp == vp && !a.paused {
+			if ready {
+				if vp.Err() == nil {
+					return
+				}
+				log.Printf("douyin: reconnect live room %s: %v", s.v.Live.WebRID, cause)
+				s.liveFreshAt, s.liveFrom = time.Time{}, 0
+			} else {
+				s.liveFrom = s.stream + 1
+			}
 			a.release(s)
-			a.prepare(s)
+			a.prepareSlot(s, ready)
 		}
 	})
 	return true
@@ -3145,6 +3205,7 @@ func (a *app) sync() {
 		}
 	}
 	a.syncClip()
+	a.syncPhotos(p)
 }
 
 // syncAwake keeps the computer from sleeping while the video shown plays,

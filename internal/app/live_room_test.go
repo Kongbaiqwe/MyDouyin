@@ -551,3 +551,35 @@ func TestLiveRoomSwitchesStreamWithoutPicture(t *testing.T) {
 	}
 	a.release(s)
 }
+
+func TestLiveRoomReopensFrozenPictureAtLiveEdge(t *testing.T) {
+	p := stub("直播", 1)
+	s := p.list[0]
+	old := &fakeHGVideoPlayer{err: errors.New("frozen picture")}
+	s.loading, s.vp, s.stream, s.liveFreshAt = false, old, 2, time.Now()
+	s.v.Live = &dy.Live{WebRID: "123", HLS: "https://old.test/live.m3u8"}
+	const fresh = "https://fresh.test/live.m3u8"
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8),
+		fetchLiveRoom: func(context.Context, string) (dy.Video, error) {
+			return dy.Video{Live: &dy.Live{HLS: fresh}}, nil
+		},
+		openLive: func(_ context.Context, url string, _ bool) (players, error) {
+			return players{vp: &fakeHGVideoPlayer{url: url}}, nil
+		},
+	})
+	if !a.switchStream(s) {
+		t.Fatal("a previously ready live picture did not reconnect")
+	}
+	for s.vp == nil || s.vp == old {
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(time.Second):
+			t.Fatal("live session did not reopen")
+		}
+	}
+	defer a.release(s)
+	if !old.closed || s.vp.(*fakeHGVideoPlayer).url != fresh || s.liveFrom != 0 {
+		t.Fatalf("old closed=%v, reopened stream %d at %s", old.closed, s.stream, s.vp.(*fakeHGVideoPlayer).url)
+	}
+}
