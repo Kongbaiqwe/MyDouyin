@@ -1157,6 +1157,7 @@ func (a *app) hgRetryFeed() {
 		}
 	}
 	if hp := a.hg.player; hp.seasonAdvance && hp.seasonsErr != nil {
+		hp.skipUnavailable = false
 		f.stopped = false
 		hp.errInfo = hg.ErrorInfo{}
 		a.hgFetchPlayerSeasons(hp)
@@ -1171,10 +1172,6 @@ func (a *app) hgFinishFeedSeason(hp *hgPlayer) {
 	if f == nil || a.hgActiveFeed() != f || a.hg.player != hp || a.hg.top() != f.page || !hp.viewing || !hp.seasonAdvance || hp.seasonsLoading {
 		return
 	}
-	if hp.seasonAutoPlay && !a.hgReadFeedPreferences().AutoPlay {
-		hp.seasonAdvance = false
-		return
-	}
 	if hp.seasonsErr != nil {
 		f.stopped = true
 		f.clearWarm()
@@ -1182,6 +1179,9 @@ func (a *app) hgFinishFeedSeason(hp *hgPlayer) {
 		return
 	}
 	hp.seasonAdvance = false
+	if hp.seasonAutoPlay && !a.hgReadFeedPreferences().AutoPlay {
+		return
+	}
 	for i, season := range hp.seasons {
 		if season.SeriesID == hp.series.ID {
 			for _, next := range hp.seasons[i+1:] {

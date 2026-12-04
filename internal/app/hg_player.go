@@ -668,7 +668,7 @@ func (a *app) hgStartPlayer(hp *hgPlayer) {
 		return
 	}
 	hp.listLoaded = true
-	a.hgPlayEpisode(hp.epIdx)
+	a.hgStartEpisode(hp.epIdx, false)
 }
 
 func (hp *hgPlayer) requestContext() context.Context {
@@ -780,15 +780,19 @@ func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
 					idx = hgResumeEpisodeIndex(eps, entry)
 				}
 			}
-			a.hgPlayEpisode(idx)
+			a.hgStartEpisode(idx, false)
 		})
 	}()
 }
 
-// hgPlayEpisode checkpoints the outgoing episode, releases its media player,
+func (a *app) hgPlayEpisode(idx int) {
+	a.hgStartEpisode(idx, true)
+}
+
+// hgStartEpisode checkpoints the outgoing episode, releases its media player,
 // and resolves + starts playback of episodes[idx] (reusing a fresh 75% prefetch
 // cache entry when available).
-func (a *app) hgPlayEpisode(idx int) {
+func (a *app) hgStartEpisode(idx int, manual bool) {
 	h := a.hg
 	if h == nil || h.player == nil {
 		return
@@ -796,6 +800,9 @@ func (a *app) hgPlayEpisode(idx int) {
 	hp := h.player
 	if idx < 0 || idx >= len(hp.episodes) {
 		return
+	}
+	if manual {
+		hp.skipUnavailable = false
 	}
 
 	// Checkpoint the outgoing episode before switching away.
@@ -865,6 +872,7 @@ func (a *app) hgRetryPlayback() {
 		return
 	}
 	hp := h.player
+	hp.skipUnavailable = false
 	if hp.feed != nil {
 		hp.feed.stopped, hp.feed.advance, hp.feed.failures = false, false, 0
 		hp.feed.manualGeneration = 0
@@ -905,6 +913,7 @@ func (a *app) hgSetQuality(q string) {
 	if q == cur {
 		return
 	}
+	hp.skipUnavailable = false
 	hp.quality = q
 	if hp.feed != nil {
 		hp.feed.clearWarm()
@@ -942,6 +951,7 @@ func (a *app) hgPlayerSwitchSeason(sn hg.Season) {
 		return
 	}
 	hp := h.player
+	hp.skipUnavailable = false
 	if hp.pl.vp != nil && !hp.finished {
 		a.hgCheckpoint(true)
 	}
@@ -1436,6 +1446,11 @@ func (a *app) hgStepEpisode(delta int) {
 	a.hgAdvanceEpisode(delta, false)
 }
 
+func (hp *hgPlayer) canContinueUnavailableFeed() bool {
+	return len(hp.episodes) == 0 && hp.viewing && hp.feed != nil && hp.feed.stopped &&
+		hp.errInfo.Kind == hg.ErrKindContentUnavailable
+}
+
 func (a *app) hgAdvanceEpisode(delta int, autoPlay bool) {
 	if a.hg == nil || a.hg.player == nil || delta == 0 {
 		return
@@ -1450,7 +1465,7 @@ func (a *app) hgAdvanceEpisode(delta int, autoPlay bool) {
 		return
 	}
 	if len(hp.episodes) == 0 {
-		if delta > 0 && hp.viewing && hp.feed != nil && hp.feed.stopped && hp.errInfo.Kind == hg.ErrKindContentUnavailable {
+		if delta > 0 && hp.canContinueUnavailableFeed() {
 			hp.lastNav = now
 			hp.feed.stopped, hp.feed.failures = false, 0
 			hp.feed.advance = true
@@ -1472,7 +1487,7 @@ func (a *app) hgAdvanceEpisode(delta int, autoPlay bool) {
 	hp.lastNav = now
 	a.slides++ // as the feed's step slides
 	a.slide = &slide{n: a.slides, from: hp.coverOf(hp.epIdx), to: hp.epKey(next), dir: delta}
-	a.hgPlayEpisode(next)
+	a.hgStartEpisode(next, !autoPlay)
 }
 
 // hgToggleComments opens the drawer on the episode's comments, or closes it.
@@ -2349,7 +2364,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w f
 				a.hgTogglePlay()
 			}
 			if show[hgBarNav] {
-				canNext := hp.epIdx+1 < len(hp.episodes) || hp.viewing && len(hp.episodes) > 0
+				canNext := hp.epIdx+1 < len(hp.episodes) || hp.viewing && len(hp.episodes) > 0 || hp.canContinueUnavailableFeed()
 				next := iconButton(c.Key("hg-next-ep"), iconNext, 15, onOff(canNext, white, vid.faint), "下一集")
 				if !canNext {
 					next.Disabled(true)
