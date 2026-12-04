@@ -145,6 +145,7 @@ type ytApp struct {
 	prefetch ytWatchPrefetch
 
 	authChecked       bool
+	sessionGen        int
 	signedIn          bool
 	account           yt.Account
 	loginOpen         bool
@@ -603,12 +604,13 @@ func (a *app) ytRefreshAccount() {
 		return
 	}
 	svc := y.svc
+	gen := y.sessionGen
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		acc, err := svc.Account(ctx)
 		cancel()
 		a.post(func() {
-			if a.yt != y {
+			if a.yt != y || y.sessionGen != gen {
 				return
 			}
 			if err != nil {
@@ -630,6 +632,7 @@ func (a *app) ytLogout() {
 		return
 	}
 	y.logoutBusy = true
+	y.sessionGen++
 	svc := y.svc
 	go func() {
 		_ = svc.Logout()

@@ -1192,7 +1192,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			grace.Stop()
 			feedWarm.cancel()
 		}
-		cached := cachedPB != nil && (first > 0 || !hg.IsExpired(*cachedPB, time.Now()))
+		cached := cachedPB != nil && !hg.IsExpired(*cachedPB, time.Now())
 		if cached {
 			pb = *cachedPB
 		} else if err == nil {
@@ -1218,7 +1218,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			}
 			// If opening every candidate failed (e.g. cached or signed URL expired),
 			// do one fresh ResolvePlayback retry before surfacing the error.
-			if err != nil && first == 0 && ctx.Err() == nil && (!feed || !hgFeedTerminal(err)) {
+			if err != nil && ctx.Err() == nil && (!feed || !hgFeedTerminal(err)) {
 				retryStart := time.Now()
 				if freshPB, ferr := resolveFresh(); ferr == nil {
 					pb = freshPB

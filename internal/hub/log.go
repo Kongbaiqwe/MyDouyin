@@ -220,7 +220,7 @@ func (l *Log) Forget(src Source, id string) bool {
 	key := Item{Source: src, ID: id}.Key()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if old, ok := l.watched[key]; ok && old.Progress > 0 {
+	if old, ok := l.watched[key]; ok {
 		l.forgottenAt[key] = forgottenPos{episode: old.Episode, progress: old.Progress}
 	} else {
 		delete(l.forgottenAt, key)

@@ -60,7 +60,7 @@ func (a *app) refreshFollowLive() {
 func (a *app) openAccountLive(v dy.Video) {
 	live := *v.Live // opening updates the slot's room, not its preview
 	v.Live = &live
-	a.open(&page{title: v.Author + "的直播", done: true, list: []*slot{{v: v}}})
+	a.open(&page{title: v.Author + "的直播", done: true, liveOnly: true, list: []*slot{{v: v}}})
 }
 
 func (a *app) syncLiveRoom(p *page) {

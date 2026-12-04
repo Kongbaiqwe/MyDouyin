@@ -307,6 +307,9 @@ func TestFollowAndProfileLiveEntrances(t *testing.T) {
 			t.Fatal("click did not open a room")
 		}
 		s := a.cur().list[0]
+		if a.isLivePreview(a.cur(), s) {
+			t.Error("live entrance opened a preview instead of an interactive room")
+		}
 		drain(t, a, func() bool { return !s.loading })
 		if s.err != nil || s.vp == nil || s.v.Live.RoomID != "123" || s.v.Desc != "真实房间标题" {
 			t.Fatalf("live room did not play: video=%+v error=%v", s.v, s.err)
