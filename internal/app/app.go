@@ -2435,7 +2435,7 @@ func (a *app) more(p *page) {
 				}
 				if p.emptyBatches == maxEmptySkipBatches {
 					p.msg = "接连几批都是直播，已先停下。再点一次左侧栏可刷新"
-					if p == a.feed && p.liveOnlyBatches != p.emptyBatches {
+					if p.liveOnlyBatches != p.emptyBatches {
 						p.msg = "接连几批没有新内容，已先停下。再点一次左侧栏可刷新"
 					}
 				}

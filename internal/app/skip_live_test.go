@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"image/color"
 	"os"
 	"path/filepath"
 	"strings"
@@ -231,6 +232,21 @@ func TestDouyinRecommendationPauseInPlayer(t *testing.T) {
 			if feed.idx != count-1 || feed.msg == "" || !tt.HasText(feed.msg) {
 				t.Fatalf("expected visible pause notice on last video, idx=%d, msg=%q, texts=%q", feed.idx, feed.msg, tt.Texts())
 			}
+			r, found := tt.Find(feed.msg)
+			// At 1100x760 the stage starts at y=56. The notice has 8px padding.
+			if !found || r.Y-8 < 94 || r.Y-8 > 98 || r.W <= 0 || r.H <= 0 {
+				t.Fatalf("pause notice should be at stage top + 40, got %+v (found=%v)", r, found)
+			}
+			t.Logf("pause notice text rect: %+v", r)
+			x, y := r.X+r.W/2, r.Y+r.H/2
+			tt.ClickAt(x, y)
+			if !a.paused {
+				t.Fatal("clicking the pause notice did not pause the video")
+			}
+			tt.ClickAt(x, y)
+			if a.paused {
+				t.Fatal("clicking the pause notice again did not resume the video")
+			}
 			if count == 2 {
 				a.step(-1)
 				if feed.idx != 0 || feed.fetching || calls.Load() != maxEmptySkipBatches {
@@ -239,6 +255,169 @@ func TestDouyinRecommendationPauseInPlayer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDouyinRecommendationPlayerKeepsSourcePause(t *testing.T) {
+	for _, dir := range []int{-1, 1} {
+		t.Run(fmt.Sprint(dir), func(t *testing.T) {
+			feed := stub("推荐", 2)
+			feed.done = false
+			feed.list[0].v.ID, feed.list[1].v.ID = "first", "second"
+			first := feed.list[0].v
+			var calls atomic.Int32
+			feed.next = func() ([]dy.Video, error) {
+				calls.Add(1)
+				return []dy.Video{first}, nil
+			}
+			a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 16)})
+			a.fill()
+			waitPosted(t, a, func() bool { return !feed.fetching })
+			player := &page{from: feed, fromGen: feed.gen, list: feed.list, idx: (1 - dir) / 2}
+			a.open(player)
+			a.step(dir)
+			if player.idx != (1+dir)/2 || feed.emptyBatches != maxEmptySkipBatches || feed.fetching || calls.Load() != maxEmptySkipBatches {
+				t.Fatalf("stepping reopened source budget: idx=%d empty=%d fetching=%v calls=%d", player.idx, feed.emptyBatches, feed.fetching, calls.Load())
+			}
+		})
+	}
+}
+
+func TestDouyinFollowingPause(t *testing.T) {
+	video := testNormalVideo("video", "普通视频")
+	var calls atomic.Int32
+	follow := &page{title: "关注", next: func() ([]dy.Video, error) {
+		calls.Add(1)
+		return []dy.Video{video}, nil
+	}}
+	a := withRoots(&app{pages: []*page{stub("推荐", 0), follow}, skipLive: true, posted: make(chan func(), 16)})
+	a.follow = follow
+	a.fill()
+	waitPosted(t, a, func() bool { return !follow.fetching })
+	if !strings.Contains(follow.msg, "没有新内容") || calls.Load() != 1+maxEmptySkipBatches || len(follow.list) != 1 ||
+		follow.emptyBatches != maxEmptySkipBatches || follow.liveOnlyBatches != 0 {
+		t.Fatalf("expected a pause after repeats on 关注: msg=%q calls=%d len=%d empty=%d live=%d",
+			follow.msg, calls.Load(), len(follow.list), follow.emptyBatches, follow.liveOnlyBatches)
+	}
+	tt := newTester(a)
+	tt.Frame()
+	if r, ok := tt.Find(follow.msg); !ok || r.Y-8 < 94 || r.Y-8 > 98 {
+		t.Fatalf("missing top pause notice on 关注: rect=%+v found=%v", r, ok)
+	}
+}
+
+func TestDouyinFollowingEmptyResponseEndsPagination(t *testing.T) {
+	var calls atomic.Int32
+	follow := &page{title: "关注", next: func() ([]dy.Video, error) {
+		calls.Add(1)
+		return nil, nil
+	}}
+	a := withRoots(&app{pages: []*page{stub("推荐", 0), follow}, skipLive: true, posted: make(chan func(), 16)})
+	a.follow = follow
+	a.fill()
+	waitPosted(t, a, func() bool { return !follow.fetching })
+	if !follow.done || calls.Load() != 1 || follow.emptyBatches != 0 {
+		t.Fatalf("empty 关注 response should end pagination: done=%v calls=%d empty=%d", follow.done, calls.Load(), follow.emptyBatches)
+	}
+}
+
+func TestDouyinRecommendationEnablesSkipLiveAfterRepeats(t *testing.T) {
+	original := testNormalVideo("original", "普通视频")
+	newVideo := testNormalVideo("new", "新视频")
+	var calls atomic.Int32
+	feed := &page{title: "推荐", next: func() ([]dy.Video, error) {
+		if calls.Add(1) == 2+maxEmptySkipBatches {
+			return []dy.Video{newVideo}, nil
+		}
+		return []dy.Video{original}, nil
+	}}
+	a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 16)})
+	a.fill()
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 1 || feed.list[0].v.Live != nil || feed.emptyBatches != maxEmptySkipBatches ||
+		feed.liveOnlyBatches != 0 || !strings.Contains(feed.msg, "没有新内容") || calls.Load() != 1+maxEmptySkipBatches {
+		t.Fatalf("expected a pure repeat pause: len=%d empty=%d live=%d msg=%q calls=%d",
+			len(feed.list), feed.emptyBatches, feed.liveOnlyBatches, feed.msg, calls.Load())
+	}
+	a.setSkipLive(true)
+	if !a.skipLive || !feed.fetching || feed.emptyBatches != 0 || feed.liveOnlyBatches != 0 || feed.msg != "" {
+		t.Fatalf("enabling skip on repeats should immediately resume: enabled=%v fetching=%v empty=%d live=%d msg=%q",
+			a.skipLive, feed.fetching, feed.emptyBatches, feed.liveOnlyBatches, feed.msg)
+	}
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 2 || feed.list[1].v.ID != newVideo.ID || calls.Load() != 2+2*maxEmptySkipBatches {
+		t.Fatalf("expected a new video after enabling skip: len=%d calls=%d", len(feed.list), calls.Load())
+	}
+}
+
+func TestDouyinRecommendationDisablesSkipLiveFromSettings(t *testing.T) {
+	room := testLiveVideo("room", "主播")
+	var calls atomic.Int32
+	feed := &page{title: "推荐", next: func() ([]dy.Video, error) {
+		calls.Add(1)
+		return []dy.Video{room}, nil
+	}}
+	a := withRoots(&app{pages: []*page{feed}, skipLive: true, posted: make(chan func(), 16)})
+	a.fill()
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 0 || !strings.Contains(feed.msg, "都是直播") || calls.Load() != maxEmptySkipBatches {
+		t.Fatalf("expected an all-live pause: len=%d msg=%q calls=%d", len(feed.list), feed.msg, calls.Load())
+	}
+	tt := newTester(a)
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("跳过直播开关"); err != nil {
+		t.Fatal(err)
+	}
+	if a.skipLive || !feed.fetching || feed.msg != "" {
+		t.Fatalf("settings switch should immediately resume: enabled=%v fetching=%v msg=%q", a.skipLive, feed.fetching, feed.msg)
+	}
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 1 || feed.list[0].v.Live == nil || feed.list[0].v.ID != room.ID || calls.Load() != 1+2*maxEmptySkipBatches {
+		t.Fatalf("expected the live room to return: len=%d calls=%d", len(feed.list), calls.Load())
+	}
+}
+
+func TestDouyinRecommendationKeepsRepeatedVideosWithoutID(t *testing.T) {
+	video := testNormalVideo("", "无 ID 视频")
+	var calls atomic.Int32
+	feed := &page{title: "推荐", next: func() ([]dy.Video, error) {
+		if calls.Add(1) <= 2 {
+			return []dy.Video{video}, nil
+		}
+		return nil, nil
+	}}
+	a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 16)})
+	a.fill()
+	waitPosted(t, a, func() bool { return !feed.fetching })
+	if len(feed.list) != 2 || feed.feedSeen[""] {
+		t.Fatalf("expected both records without tracking an empty ID: len=%d feedSeen[empty]=%v", len(feed.list), feed.feedSeen[""])
+	}
+}
+
+func TestDouyinPauseNoticeAboveStageIndicator(t *testing.T) {
+	feed := stub("推荐", 1)
+	feed.emptyBatches, feed.msg = maxEmptySkipBatches, "接连几批没有新内容"
+	a := withRoots(&app{pages: []*page{feed}})
+	tt := newTester(a)
+	tt.Frame()
+	notice, found := tt.Find(feed.msg)
+	if !found {
+		t.Fatal("pause notice missing")
+	}
+	a.indicator.label = "倍速提示"
+	tt.Frame()
+	label, found := tt.Find(a.indicator.label)
+	if !found {
+		t.Fatal("stage indicator missing")
+	}
+	// Sample the overlapping backgrounds, left of the notice's centered text.
+	x, y := int(label.X+label.W/2), int(notice.Y+12)
+	if got := tt.Image().RGBAAt(x, y); got != (color.RGBA{28, 28, 28, 255}) {
+		t.Fatalf("pause background should cover the stage indicator at (%d,%d), got %v", x, y, got)
+	}
+	t.Logf("pause background at (%d,%d): {28 28 28 255}", x, y)
 }
 
 func TestDouyinRecommendationRestartsWhenSkipLiveChanges(t *testing.T) {

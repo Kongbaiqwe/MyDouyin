@@ -1387,8 +1387,8 @@ func (a *app) stage(c *ui.Context, p *page) {
 			a.livePreview(c, p, s) // the stream plays here; only the entry to the room is added
 		}
 		a.stageIndicator(c)
-		if f == a.feed && f.emptyBatches >= maxEmptySkipBatches && f.msg != "" && p.idx == len(p.list)-1 {
-			ui.Box(c.Key("feed-paused")).Absolute().Top(40).Left(16).Right(16).Padding(8).Radius(8).
+		if f.emptyBatches >= maxEmptySkipBatches && f.msg != "" && p.idx == len(p.list)-1 {
+			ui.Box(c.Key("feed-paused")).Absolute().Top(40).Left(16).Right(16).Padding(8).Radius(8).ZIndex(21).
 				Background(ui.RGB(28, 28, 28)).Center().PassThrough().Children(func() {
 				ui.Text(c, f.msg).FontSize(13).TextColor(white).PassThrough()
 			})
