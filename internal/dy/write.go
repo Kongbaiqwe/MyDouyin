@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -513,11 +514,20 @@ func (c *Client) ShareFriends() ([]User, error) {
 // direct message, as the web page's share panel does. With dry it goes as
 // far as the message leaving and stops it there, which tests the way
 // without sending anything. A 图文 post shares from its own page, /note/.
-func (c *Client) ShareTo(v Video, to User, dry bool) error {
+func (c *Client) ShareTo(sender string, v Video, to User, dry bool) error {
 	writeGate.lock(true)
 	defer writeGate.unlock()
 	if c.web == nil {
 		return errNoWeb
+	}
+	login := c.login.Load()
+	accountChanged := errors.New("分享账号已变更，请重新打开分享面板")
+	me, err := c.Self()
+	if err != nil {
+		return err
+	}
+	if sender == "" || me.ID != sender || login == nil || c.login.Load() != login {
+		return accountChanged
 	}
 	friends, err := c.ShareFriends()
 	if err != nil {
@@ -527,12 +537,31 @@ func (c *Client) ShareTo(v Video, to User, dry bool) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// Allow for page load, the capped list scan and the send acknowledgement.
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	if err := c.web.Load(ctx, v.PageURL(), true); err != nil {
 		return err
 	}
 	defer c.web.Load(context.Background(), "", false) // hidden again, where it is
+	webCookies, err := c.web.Cookies()
+	if err != nil {
+		return err
+	}
+	request := http.Request{Header: http.Header{"Cookie": {login.cookie}}}
+	session, _ := request.Cookie("sessionid")
+	matchesSession := false
+	for _, cookie := range webCookies {
+		if cookie.Name == "sessionid" {
+			if session == nil || session.Value == "" || cookie.Value != session.Value {
+				return accountChanged
+			}
+			matchesSession = true
+		}
+	}
+	if !matchesSession || c.login.Load() != login {
+		return accountChanged
+	}
 	args, _ := json.Marshal([]any{to.Name, to.ID, avatar, dry})
 	b, err := c.web.Eval(ctx, "const [name, secUID, avatar, dry] = "+string(args)+";\n"+shareJS)
 	if err != nil {
@@ -617,32 +646,44 @@ const currentPath = (node) => {
   return current && visit(current) ? path : [];
 };
 const recipientRow = (button, list, buttons) => {
-  for (let branch = button, row = button.parentElement; row && row !== list; branch = row, row = row.parentElement) {
+  for (let row = button.parentElement; row && row !== list; row = row.parentElement) {
     if (buttons.some(other => other !== button && row.contains(other))) break;
     if (row.matches('li, [role="row"], [role="listitem"]') ||
-        [...row.querySelectorAll('img, [role="img"]')].some(img => !branch.contains(img))) return row;
+        (row === button.parentElement &&
+         [...row.querySelectorAll('img, [role="img"]')].some(img => !button.contains(img)))) return row;
   }
 };
 const recipientID = (button, row) => {
   const path = currentPath(button);
-  const start = path.findIndex(fiber => fiber.stateNode === row);
+  let start = path.findIndex(fiber => fiber.stateNode === row);
   if (start === -1) return '';
+  // The row component may own the identity without forwarding it to the DOM.
+  // Only follow single-child component boundaries that render this exact row.
+  while (start > 0) {
+    const parent = path[start - 1], child = path[start];
+    if (parent.stateNode instanceof Element || parent.tag === 3 ||
+        parent.child !== child || child.sibling) break;
+    start--;
+  }
   const ids = new Set(path.slice(start).flatMap(({memoizedProps: props}) =>
     [props, props?.user, props?.friend, props?.item].flatMap(user =>
       [user?.sec_uid, user?.secUid]).filter(id => typeof id === 'string' && id.length)));
   return ids.size === 1 ? ids.values().next().value : '';
 };
+const avatarKey = img => (String(img.currentSrc || img.src).match(new RegExp("` + shareAvatarPattern + `")) || [])[1];
+const rowAvatar = row => JSON.stringify([...new Set([...row.querySelectorAll('img')]
+  .map(avatarKey).filter(Boolean))].sort());
 const recipientRows = (list, buttons) => {
   const actions = buttons.filter(button => list.contains(button));
   return actions.flatMap(button => {
     const row = recipientRow(button, list, actions);
-    return row ? [{button, row, id: recipientID(button, row)}] : [];
+    return row ? [{button, row, id: recipientID(button, row), avatar: rowAvatar(row)}] : [];
   });
 };
 const avatarConflict = (list, avatar, rows, images) => {
   if (!avatar) return false;
   for (const img of list.querySelectorAll('img')) {
-    const key = (String(img.currentSrc || img.src).match(new RegExp("` + shareAvatarPattern + `")) || [])[1];
+    const key = avatarKey(img);
     if (key !== avatar || img.getBoundingClientRect().width <= 0) continue;
     if (!images.has(img)) images.set(img, new Set());
     const id = rows.find(({row}) => row.contains(img))?.id;
@@ -718,10 +759,12 @@ if (!icon) return { reply: "视频页没载入分享按钮" };
 document.querySelectorAll("video").forEach(v => { v.muted = true; v.pause(); });
 const hover = (e) => { for (const t of ["pointerover", "pointerenter", "mouseover", "mouseenter", "mousemove"]) e.dispatchEvent(new MouseEvent(t, { bubbles: t !== "mouseenter" && t !== "pointerenter", cancelable: true, view: window })); };
 hover(icon);
-let activePanel, activeList, targetTop, targetRow, height, top, scanned = false;
+let activePanel, activeList, targetTop, target, height, top, scanned = false;
 let missed = 0, stable = 0, delay = 200;
 const images = new Map();
-const deadline = Date.now() + 35000;
+const scanStart = Date.now();
+const maxDeadline = scanStart + 120000;
+let deadline = scanStart + 35000;
 for (let attempt = 0; Date.now() < deadline; attempt++) {
   await sleep(delay);
   const panel = panelOf();
@@ -738,28 +781,33 @@ for (let attempt = 0; Date.now() < deadline; attempt++) {
     activePanel = panel;
     activeList = list;
     images.clear();
-    targetTop = targetRow = height = top = undefined;
+    targetTop = target = height = top = undefined;
     stable = 0;
     if (list.scrollTop) { list.scrollTop = 0; continue; }
   }
   const rows = recipientRows(list, buttons);
   const matches = rows.filter(({id}) => id && id === secUID);
-  if (matches.length > 1 || (matches.length && targetRow && targetRow !== matches[0].row)) {
+  if (matches.length > 1 || (matches.length && target &&
+      (target.avatar !== matches[0].avatar || (target.avatar === '[]' && target.row !== matches[0].row)))) {
     return { reply: "分享面板里有多个相同账号，无法确认收件人" };
   }
-  if (matches.length && !targetRow) {
-    targetRow = matches[0].row;
+  if (matches.length && !target) {
+    target = matches[0];
     targetTop = list.scrollTop;
   }
   if (avatarConflict(list, avatar, rows, images)) return { reply: "分享面板里有多个相同头像，无法确认收件人" };
   const end = Math.max(0, list.scrollHeight - list.clientHeight);
+  const step = Math.max(1, Math.floor(list.clientHeight / 2));
+  // A step waits 150ms. Budget a second step's wait per sample plus
+  // panel startup and settling at the bottom.
+  deadline = Math.min(maxDeadline, Math.max(deadline, scanStart + 10000 + Math.ceil(end / step) * 300));
   const atEnd = list.scrollTop >= end - 1;
   stable = atEnd && height === list.scrollHeight && top === list.scrollTop ? stable + 1 : 0;
   if (stable >= 4) { scanned = true; break; }
   height = list.scrollHeight;
   top = list.scrollTop;
   delay = atEnd ? 500 : 150;
-  if (!atEnd) list.scrollTop = Math.min(end, top + Math.max(1, Math.floor(list.clientHeight / 2)));
+  if (!atEnd) list.scrollTop = Math.min(end, top + step);
 }
 if (!activePanel) return { reply: "分享面板没打开" };
 if (!scanned) return { reply: "未能检查完整分享名单" };
@@ -775,7 +823,8 @@ const finalMatches = finalRows.filter(({id}) => id && id === secUID);
 if (avatarConflict(activeList, avatar, finalRows, images)) return { reply: "分享面板里有多个相同头像，无法确认收件人" };
 if (finalMatches.length !== 1) return { reply: "分享名单已变更，无法确认收件人" };
 const {button, row} = finalMatches[0];
-if (recipientRow(button, activeList, finalButtons) !== row || recipientID(button, row) !== secUID) {
+if (recipientRow(button, activeList, finalButtons) !== row || recipientID(button, row) !== secUID ||
+    rowAvatar(row) !== target.avatar) {
   return { reply: "分享名单已变更，无法确认收件人" };
 }
 button.click();

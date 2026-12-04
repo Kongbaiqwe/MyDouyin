@@ -429,8 +429,7 @@ type app struct {
 	shareSession uint64
 	shareMsg     string
 	sharePending map[shareKey]bool
-	// friendsToShare and sendShare are dy's ShareFriends and ShareTo; a test
-	// puts its own.
+	// Tests can substitute the Douyin share list and sender.
 	friendsToShare func() ([]dy.User, error)
 	sendShare      func(v dy.Video, u dy.User) error
 
@@ -1071,8 +1070,12 @@ func (a *app) loadShareFriends() {
 func (a *app) shareTo(v dy.Video, u dy.User) {
 	key := shareKey{sender: a.me.ID, video: v.ID, recipient: u.ID}
 	send := a.sendShare
-	if a.isTikTok() || !a.signedIn || key.sender == "" || send == nil || a.sharePending[key] || a.shareHistory.sent[key] {
+	if a.isTikTok() || !a.signedIn || key.sender == "" || (send == nil && a.c == nil) || a.sharePending[key] || a.shareHistory.sent[key] {
 		return
+	}
+	if send == nil {
+		client := a.c
+		send = func(v dy.Video, u dy.User) error { return client.ShareTo(key.sender, v, u, false) }
 	}
 	if a.sharePending == nil {
 		a.sharePending = make(map[shareKey]bool)
@@ -3721,7 +3724,6 @@ func Run() error {
 	a.publishComment, a.uploadCommentImage = c.PublishComment, c.UploadCommentImage
 	a.replies = c.Replies
 	a.friendsToShare = c.ShareFriends
-	a.sendShare = func(v dy.Video, u dy.User) error { return c.ShareTo(v, u, false) }
 	a.markNotInterested, a.setRecommended = c.MarkNotInterested, c.SetRecommended
 	a.setLater = c.SetWatchLater
 	a.sendWatched = c.Watched
