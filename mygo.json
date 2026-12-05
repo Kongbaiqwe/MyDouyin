@@ -3,6 +3,9 @@
   "identifier": "dev.margbug.mydouyin",
   "version": "0.2.80",
   "out": "build.noindex",
+  "windows": {
+    "installerInclude": "scripts/windows-installer.nsh"
+  },
   "updates": {
     "publicKey": "62A41WF4qr4w5cWMpublnzgPxk3T5+LVHIcZ/pfpqDc=",
     "github": "Kongbaiqwe/MyDouyin",

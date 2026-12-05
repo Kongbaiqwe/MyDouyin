@@ -37,6 +37,14 @@ try {
         & go @buildArgs
         if ($LASTEXITCODE -ne 0) { throw 'Windows build failed.' }
     } finally { Pop-Location }
+    if (-not $SkipInstaller) {
+        $checksums = Join-Path $OutDir 'SHA256SUMS'
+        $appExe = Get-Item -LiteralPath (Join-Path $OutDir 'windows-amd64/MyDouyin.exe')
+        $hash = (Get-FileHash -LiteralPath $appExe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $lines = @(Get-Content -LiteralPath $checksums | Where-Object { $_ -notmatch '^[0-9a-f]{64} [ *]MyDouyin\.exe$' })
+        $lines += "$hash  $($appExe.Name)"
+        [IO.File]::WriteAllText($checksums, ($lines -join "`n") + "`n")
+    }
     $succeeded = $true
     if ($managedOut) {
         $buildRoot = Join-Path $repo 'build.noindex'
