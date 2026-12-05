@@ -36,7 +36,7 @@
 > MyDouyin 是个人开源项目，与抖音（Douyin）、红果短剧（Hongguo）、TikTok、字节跳动、哔哩哔哩（bilibili）及 YouTube / Google 没有任何官方关联。应用所有数据仅在本地运行和存储，不收集任何遥测或统计信息。请仅使用个人账号合理浏览，并遵守对应平台的服务条款。
 
 > [!NOTE]
-> 本仓库是 [margbug01/MyDouyin](https://github.com/margbug01/MyDouyin) 的 fork，基于上游 v0.2.68，应用从本 fork 的 GitHub Releases 检查更新。
+> 本仓库是 [margbug01/MyDouyin](https://github.com/margbug01/MyDouyin) 的 fork，基于上游 v0.2.80，应用从本 fork 的 GitHub Releases 检查更新。
 >
 > Fork 改动（摘要）：
 > - 红果短剧：推荐页改为刷视频式的信息流（推荐/找剧/排行榜/新剧/追剧），本地个性化推荐（收藏/观看/跳过计分），断点续播、切集按钮、真人剧/漫剧频道。
