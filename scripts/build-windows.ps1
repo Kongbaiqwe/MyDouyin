@@ -1,6 +1,7 @@
 #Requires -Version 7.0
 param(
     [string]$OutDir,
+    [string]$Proxy,
     [switch]$SkipInstaller,
     [ValidateRange(1, 20)]
     [int]$KeepReleases = 1
@@ -24,9 +25,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot archive the source commit.' }
     $source = Join-Path $work 'source'
     Expand-Archive (Join-Path $work 'source.zip') $source
-    $env:HTTP_PROXY = 'http://127.0.0.1:10808'
-    $env:HTTPS_PROXY = $env:HTTP_PROXY
-    $env:ALL_PROXY = 'socks5://127.0.0.1:10808'
+    if (-not [string]::IsNullOrWhiteSpace($Proxy)) {
+        $env:HTTP_PROXY = $Proxy
+        $env:HTTPS_PROXY = $Proxy
+        $env:ALL_PROXY = $Proxy
+    }
     Push-Location $source
     try {
         $buildArgs = @('tool','mygo','build','-platform','windows/amd64','-o',$OutDir)
