@@ -2533,14 +2533,13 @@ func TestRailHitArea(t *testing.T) {
 	}
 }
 
-// Replies held back for Douyin's verification while it shows already wait
-// for it with the first; once passed, held back still, they say so rather
-// than show the verification again, which flashed it (2026-11-19).
+// Replies waiting on an open verification retry after it passes. Within the
+// same video, a held reply then reports the failure without reopening it.
 func TestRepliesVerifyOnce(t *testing.T) {
 	a := &app{posted: make(chan func(), 8), loginOpen: true, login: login{verify: true, stop: func() {}}}
 	held := func() ([]dy.Comment, error) { return nil, dy.ErrVerify }
-	run := func(th *thread) {
-		a.moreReplies(th)
+	settle := func() {
+		t.Helper()
 		select {
 		case fn := <-a.posted:
 			fn()
@@ -2548,15 +2547,44 @@ func TestRepliesVerifyOnce(t *testing.T) {
 			t.Fatal("no answer")
 		}
 	}
-	waiting := &thread{next: held}
-	run(waiting)
-	if len(a.login.retry) != 1 {
-		t.Fatalf("a second held back did not wait for the verification open: %d", len(a.login.retry))
+	run := func(th *thread) {
+		a.moreReplies(th)
+		settle()
 	}
-	passed := &thread{next: held, verified: true}
-	run(passed)
-	if len(a.login.retry) != 1 || !strings.Contains(passed.msg, "验证过了") {
-		t.Fatalf("verified, held back still: %d waiting, %q", len(a.login.retry), passed.msg)
+
+	first := &thread{video: "v1", cid: "c1", next: held}
+	run(first)
+	if len(a.login.retry) != 1 {
+		t.Fatalf("held reply did not wait for the open verification: %d", len(a.login.retry))
+	}
+	first.next = func() ([]dy.Comment, error) {
+		return []dy.Comment{{ID: "r1"}}, nil
+	}
+	passed := a.login.retry[0]
+	a.login.retry = nil
+	passed()
+	settle()
+	if len(first.items) != 1 || first.msg != "" {
+		t.Fatalf("first page after verification: %v, %q", first.items, first.msg)
+	}
+
+	second := &thread{video: "v1", cid: "c2", next: held}
+	first.next = held
+	for _, th := range []*thread{first, second, second} {
+		run(th)
+		if len(a.login.retry) != 0 || !strings.Contains(th.msg, "验证过了") {
+			t.Fatalf("%s reopened verification after a pass: %d waiting, %q", th.cid, len(a.login.retry), th.msg)
+		}
+	}
+	other := &thread{video: "v2", cid: "c3", next: held}
+	run(other)
+	if len(a.login.retry) != 1 || strings.Contains(other.msg, "验证过了") {
+		t.Fatalf("verification leaked to a different video: %d waiting, %q", len(a.login.retry), other.msg)
+	}
+	a.web.replyVerifiedUntil[first.video] = time.Now().Add(-time.Second)
+	run(first)
+	if len(a.login.retry) != 2 || strings.Contains(first.msg, "验证过了") {
+		t.Fatalf("expired verification still suppressed the prompt: %d waiting, %q", len(a.login.retry), first.msg)
 	}
 }
 
