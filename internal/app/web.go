@@ -38,9 +38,7 @@ type web struct {
 	idleGen  int
 	busy     int // scripts or navigation still using the page
 	closed   bool
-
-	replyVerifiedUntil map[string]time.Time // duplicate reply prompts suppressed per video
-	session            atomic.Pointer[mygo.Session]
+	session  atomic.Pointer[mygo.Session]
 }
 
 const (
@@ -149,7 +147,6 @@ func (w *web) destroy() {
 		w.v = nil
 	}
 	w.signOnly = false
-	w.replyVerifiedUntil = nil
 	w.touch()
 }
 

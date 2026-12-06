@@ -47,7 +47,7 @@ func makePerfComments(n, repliesPer int) *sheet {
 		}
 		sh.items = append(sh.items, cm)
 		if repliesPer > 0 && i < 10 {
-			th := &thread{video: "v1", cid: cid, open: true, done: true}
+			th := &thread{video: "v1", open: true, done: true}
 			for j := range repliesPer {
 				th.items = append(th.items, dy.Comment{
 					ID:      fmt.Sprintf("r%d-%d", i, j),
@@ -246,4 +246,3 @@ func TestImageRetentionInGridAndComments(t *testing.T) {
 		t.Fatalf("grid retained %.1f MiB pixels, exceeds budget %.1f MiB", float64(a.img.bytes)/(1<<20), float64(pictureBudget)/(1<<20))
 	}
 }
-

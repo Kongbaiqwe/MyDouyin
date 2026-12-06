@@ -1761,18 +1761,15 @@ func (f *sheetFeed) videos() (vs []dy.Video, busy, done bool, msg string) {
 // thread is a comment's replies, shown under it while open, loaded a page
 // at a time.
 type thread struct {
-	video, cid string // the comment's
-	items      []dy.Comment
-	next       dy.Pager[dy.Comment]
-	open       bool
-	fetching   bool
-	done       bool
-	msg        string
-	verified   bool // TikTok's verification passed for this retry
+	video    string // the comment's video
+	items    []dy.Comment
+	next     dy.Pager[dy.Comment]
+	open     bool
+	fetching bool
+	done     bool
+	msg      string
+	verified bool // TikTok's verification passed for this retry
 }
-
-// Match the client's window for routing replies through the verified page.
-const replyVerifyCooldown = 10 * time.Minute
 
 // videoSheet reuses the tabs and any prefetched comments for this video.
 func (a *app) videoSheet(s *slot) *sheet {
@@ -1939,7 +1936,7 @@ func (a *app) toggleReplies(cm dy.Comment) {
 	}
 	th := sh.threads[cm.ID]
 	if th == nil {
-		th = &thread{video: sh.v.ID, cid: cm.ID, next: a.replies(sh.v.ID, cm.ID)}
+		th = &thread{video: sh.v.ID, next: a.replies(sh.v.ID, cm.ID)}
 		sh.threads[cm.ID] = th
 	}
 	th.open = !th.open
@@ -1969,25 +1966,8 @@ func (a *app) moreReplies(th *thread) {
 						th.msg = "TikTok 需要验证，完成后会自动载入"
 						a.verifyTikTok(th.video, func() { th.verified = true; a.moreReplies(th) })
 					}
-				case !errors.Is(err, dy.ErrVerify):
-				case time.Now().Before(a.web.replyVerifiedUntil[th.video]):
-					th.msg = "验证过了，抖音仍没给回复，稍后点「展开」再试"
-				default:
-					th.msg += "，完成后会自动载入"
-					a.verify("/aweme/v1/web/comment/list/reply/?device_platform=webapp&aid=6383&channel=channel_pc_web&item_id="+th.video+
-						"&comment_id="+th.cid+"&cut_version=1&cursor=0&count=20&item_type=0", func() {
-						now := time.Now()
-						for video, until := range a.web.replyVerifiedUntil {
-							if !now.Before(until) {
-								delete(a.web.replyVerifiedUntil, video)
-							}
-						}
-						if a.web.replyVerifiedUntil == nil {
-							a.web.replyVerifiedUntil = make(map[string]time.Time)
-						}
-						a.web.replyVerifiedUntil[th.video] = now.Add(replyVerifyCooldown)
-						a.moreReplies(th)
-					})
+				case errors.Is(err, dy.ErrVerify):
+					th.msg, th.done = "抖音要求验证，暂时无法加载回复", true
 				}
 				return
 			}

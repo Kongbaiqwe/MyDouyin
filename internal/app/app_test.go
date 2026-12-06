@@ -2533,58 +2533,37 @@ func TestRailHitArea(t *testing.T) {
 	}
 }
 
-// Replies waiting on an open verification retry after it passes. Within the
-// same video, a held reply then reports the failure without reopening it.
-func TestRepliesVerifyOnce(t *testing.T) {
-	a := &app{posted: make(chan func(), 8), loginOpen: true, login: login{verify: true, stop: func() {}}}
-	held := func() ([]dy.Comment, error) { return nil, dy.ErrVerify }
-	settle := func() {
-		t.Helper()
-		select {
-		case fn := <-a.posted:
-			fn()
-		case <-time.After(2 * time.Second):
-			t.Fatal("no answer")
-		}
-	}
-	run := func(th *thread) {
-		a.moreReplies(th)
-		settle()
-	}
-
-	first := &thread{video: "v1", cid: "c1", next: held}
-	run(first)
-	if len(a.login.retry) != 1 {
-		t.Fatalf("held reply did not wait for the open verification: %d", len(a.login.retry))
-	}
-	first.next = func() ([]dy.Comment, error) {
-		return []dy.Comment{{ID: "r1"}}, nil
-	}
-	passed := a.login.retry[0]
-	a.login.retry = nil
-	passed()
-	settle()
-	if len(first.items) != 1 || first.msg != "" {
-		t.Fatalf("first page after verification: %v, %q", first.items, first.msg)
-	}
-
-	second := &thread{video: "v1", cid: "c2", next: held}
-	first.next = held
-	for _, th := range []*thread{first, second, second} {
-		run(th)
-		if len(a.login.retry) != 0 || !strings.Contains(th.msg, "验证过了") {
-			t.Fatalf("%s reopened verification after a pass: %d waiting, %q", th.cid, len(a.login.retry), th.msg)
-		}
-	}
-	other := &thread{video: "v2", cid: "c3", next: held}
-	run(other)
-	if len(a.login.retry) != 1 || strings.Contains(other.msg, "验证过了") {
-		t.Fatalf("verification leaked to a different video: %d waiting, %q", len(a.login.retry), other.msg)
-	}
-	a.web.replyVerifiedUntil[first.video] = time.Now().Add(-time.Second)
-	run(first)
-	if len(a.login.retry) != 2 || strings.Contains(first.msg, "验证过了") {
-		t.Fatalf("expired verification still suppressed the prompt: %d waiting, %q", len(a.login.retry), first.msg)
+func TestRepliesVerifyStopsLoading(t *testing.T) {
+	for _, verificationOpen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("verificationOpen=%v", verificationOpen), func(t *testing.T) {
+			a := &app{posted: make(chan func(), 8), loginOpen: verificationOpen}
+			if verificationOpen {
+				a.login = login{verify: true, stop: func() {}}
+			}
+			calls := 0
+			th := &thread{video: "v1", next: func() ([]dy.Comment, error) {
+				calls++
+				return nil, fmt.Errorf("replies: %w", dy.ErrVerify)
+			}}
+			a.moreReplies(th)
+			select {
+			case fn := <-a.posted:
+				fn()
+			case <-time.After(2 * time.Second):
+				t.Fatal("reply load did not settle")
+			}
+			if !th.done || th.fetching || len(th.items) != 0 || th.msg != "抖音要求验证，暂时无法加载回复" {
+				t.Fatalf("unexpected reply state: %+v", th)
+			}
+			a.moreReplies(th)
+			if calls != 1 || th.fetching {
+				t.Fatal("a blocked reply thread started another request")
+			}
+			if a.loginOpen != verificationOpen || len(a.login.retry) != 0 || a.toast != "" {
+				t.Fatalf("reply load changed verification state: open=%v, retries=%d, toast=%q",
+					a.loginOpen, len(a.login.retry), a.toast)
+			}
+		})
 	}
 }
 
@@ -2750,7 +2729,7 @@ func TestCommentsAndRepliesRetryAndPrefetchVerify(t *testing.T) {
 			if replyAttempt == 1 {
 				return nil, errors.New("网络抖动")
 			}
-			return []dy.Comment{{ID: "r1", Author: "乙", Text: "重试后的回复"}}, nil
+			return []dy.Comment{{ID: "r1", Author: "乙", Text: "成功加载的回复"}}, nil
 		}
 	}
 	if err := tt.Click("展开 2 条回复"); err != nil {
@@ -2776,8 +2755,25 @@ func TestCommentsAndRepliesRetryAndPrefetchVerify(t *testing.T) {
 		t.Fatal("reply retry did not settle")
 	}
 	tt.Frame()
-	if !tt.HasText("重试后的回复") {
+	if !tt.HasText("成功加载的回复") {
 		t.Fatalf("after reply retry: %q", tt.Texts())
+	}
+
+	// A verification error on the next page leaves loaded replies visible.
+	sh.threads["c1"].next = func() ([]dy.Comment, error) { return nil, dy.ErrVerify }
+	if err := tt.Click("展开更多"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case fn := <-a.posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked reply page did not settle")
+	}
+	tt.Frame()
+	if !tt.HasText("成功加载的回复") || !tt.HasText("抖音要求验证，暂时无法加载回复") ||
+		tt.HasText("重试") || tt.HasText("展开更多") || a.loginOpen {
+		t.Fatalf("blocked reply UI: %q, loginOpen=%v", tt.Texts(), a.loginOpen)
 	}
 }
 

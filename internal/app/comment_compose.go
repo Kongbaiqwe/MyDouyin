@@ -743,7 +743,7 @@ func (a *app) sendComment(sh *sheet) {
 					if a.replies != nil {
 						next = a.replies(videoID, reply.rootID)
 					}
-					th = &thread{video: videoID, cid: reply.rootID, next: next, open: true}
+					th = &thread{video: videoID, next: next, open: true}
 					sh.threads[reply.rootID] = th
 				} else {
 					th.open = true
