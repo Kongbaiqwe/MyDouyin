@@ -114,7 +114,7 @@ var keyActions = [actCount]keyAction{
 	}},
 	actComments: {"comments", scopeDouyin, "打开/关闭评论", key1(ui.KeyX), func(a *app, s *slot) {
 		if a.isTikTok() && s.v.Live == nil && a.sheet != nil {
-			a.sheet = nil
+			a.setSheet(nil)
 			return
 		}
 		a.toggleVideoSheet(s, sheetTabComments)

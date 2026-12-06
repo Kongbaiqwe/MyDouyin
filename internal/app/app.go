@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -304,7 +305,8 @@ type app struct {
 	slides              int       // steps so far, each slide's own
 	swipeAt             time.Time // the last trackpad scroll of the swipe on the stage
 	picturePress        picturePress
-	sheet               *sheet // the comments open beside the video, or nil
+	sheet               *sheet  // the comments open beside the video, or nil
+	replyVerification   *thread // the reply thread waiting on the open Douyin verification
 	group               groupPreview
 	picViewer           picViewer
 	liveChat            *liveRoomView
@@ -684,7 +686,8 @@ func (a *app) playShare(d *dms, s dy.Share) {
 // openDMs shows the direct messages, in the place of the comments and the
 // notifications; reading them marks nothing read.
 func (a *app) openDMs() {
-	a.sheet, a.notes = nil, nil
+	a.setSheet(nil)
+	a.notes = nil
 	d := &dms{open: -1, loading: true}
 	a.dms = d
 	go func() {
@@ -700,7 +703,8 @@ func (a *app) openDMs() {
 
 // openNotes shows the notifications, in the place of the comments.
 func (a *app) openNotes() {
-	a.sheet, a.dms, a.unread = nil, nil, 0
+	a.setSheet(nil)
+	a.dms, a.unread = nil, 0
 	a.notes = &notes{next: a.c.Notices()}
 	a.moreNotes()
 }
@@ -772,7 +776,7 @@ func (a *app) backMine() {
 		a.release(s)
 	}
 	a.mineFrom = nil
-	a.sheet = nil
+	a.setSheet(nil)
 	a.pages = pages
 	a.paused = pages[len(pages)-1].paused
 	a.fill()
@@ -1761,14 +1765,16 @@ func (f *sheetFeed) videos() (vs []dy.Video, busy, done bool, msg string) {
 // thread is a comment's replies, shown under it while open, loaded a page
 // at a time.
 type thread struct {
-	video    string // the comment's video
-	items    []dy.Comment
-	next     dy.Pager[dy.Comment]
-	open     bool
-	fetching bool
-	done     bool
-	msg      string
-	verified bool // TikTok's verification passed for this retry
+	video         string // the comment's video
+	items         []dy.Comment
+	next          dy.Pager[dy.Comment]
+	open          bool
+	fetching      bool
+	done          bool
+	msg           string
+	verified      bool // TikTok's verification passed for this retry
+	needsVerify   bool // Douyin held the current page and can be asked to verify
+	verifyRetried bool // this page already retried after Douyin verification
 }
 
 // videoSheet reuses the tabs and any prefetched comments for this video.
@@ -1785,9 +1791,16 @@ func (a *app) videoSheet(s *slot) *sheet {
 	return s.comments
 }
 
+func (a *app) setSheet(sh *sheet) {
+	if a.sheet != sh {
+		a.replyVerification = nil
+	}
+	a.sheet = sh
+}
+
 func (a *app) comments(s *slot) {
 	a.notes, a.dms = nil, nil
-	a.sheet = a.videoSheet(s)
+	a.setSheet(a.videoSheet(s))
 	a.showSheetTab(a.sheet, sheetTabComments)
 }
 
@@ -1798,10 +1811,10 @@ func (a *app) toggleVideoSheet(s *slot, tab sheetTab) {
 	switch {
 	case a.sheet == nil:
 		a.notes, a.dms = nil, nil
-		a.sheet = a.videoSheet(s)
+		a.setSheet(a.videoSheet(s))
 		a.showSheetTab(a.sheet, tab)
 	case a.sheet.tab == tab:
-		a.sheet = nil
+		a.setSheet(nil)
 	default:
 		a.pickSheetTab(a.sheet, tab)
 	}
@@ -1812,7 +1825,7 @@ func (a *app) toggleVideoSheet(s *slot, tab sheetTab) {
 // where s shares them. A live room has no panel.
 func (a *app) followSheet(s *slot, prev *sheet) {
 	if s == nil || s.v.Live != nil {
-		a.sheet = nil
+		a.setSheet(nil)
 		return
 	}
 	if prev == nil {
@@ -1821,7 +1834,7 @@ func (a *app) followSheet(s *slot, prev *sheet) {
 	}
 	a.notes, a.dms = nil, nil
 	sh := a.videoSheet(s)
-	a.sheet = sh
+	a.setSheet(sh)
 	if prev == sh {
 		return
 	}
@@ -1839,6 +1852,9 @@ func (a *app) followSheet(s *slot, prev *sheet) {
 func (a *app) showSheetTab(sh *sheet, t sheetTab) {
 	if !a.tabShows(t, sh.v) {
 		t = sheetTabComments
+	}
+	if sh == a.sheet && t != sheetTabComments {
+		a.replyVerification = nil
 	}
 	sh.tab, sh.fading, sh.draft.emojiOpen = t, false, false
 	if t == sheetTabComments {
@@ -1940,8 +1956,38 @@ func (a *app) toggleReplies(cm dy.Comment) {
 		sh.threads[cm.ID] = th
 	}
 	th.open = !th.open
+	if !th.open && a.replyVerification == th {
+		a.replyVerification = nil
+	}
 	if th.open && len(th.items) == 0 {
 		a.moreReplies(th)
+	}
+}
+
+// verifyReply starts verification only for the currently visible reply thread.
+func (a *app) verifyReply(sh *sheet, commentID string, start func(string, func())) {
+	th := sh.threads[commentID]
+	if a.loginOpen || a.sheet != sh || sh.tab != sheetTabComments ||
+		th == nil || !th.open || !th.needsVerify {
+		return
+	}
+	q := url.Values{
+		"device_platform": {"webapp"}, "aid": {"6383"}, "channel": {"channel_pc_web"},
+		"item_id": {th.video}, "comment_id": {commentID}, "cut_version": {"1"},
+		"cursor": {"0"}, "count": {"20"}, "item_type": {"0"},
+	}
+	a.replyVerification = th
+	start("/aweme/v1/web/comment/list/reply/?"+q.Encode(), func() {
+		if a.quitting || a.web.closed || a.replyVerification != th || a.sheet != sh || sh.tab != sheetTabComments ||
+			sh.threads[commentID] != th || !th.open {
+			return
+		}
+		a.replyVerification = nil
+		th.needsVerify, th.verifyRetried, th.done, th.msg = false, true, false, ""
+		a.moreReplies(th)
+	})
+	if !a.loginOpen {
+		a.replyVerification = nil
 	}
 }
 
@@ -1968,10 +2014,14 @@ func (a *app) moreReplies(th *thread) {
 					}
 				case errors.Is(err, dy.ErrVerify):
 					th.msg, th.done = "抖音要求验证，暂时无法加载回复", true
+					th.needsVerify = !th.verifyRetried
+					if th.verifyRetried {
+						th.msg = "验证后抖音仍要求验证，暂时无法加载回复"
+					}
 				}
 				return
 			}
-			th.msg, th.done, th.verified = "", len(cs) == 0, false
+			th.msg, th.done, th.verified, th.verifyRetried = "", len(cs) == 0, false, false
 			th.items = append(th.items, cs...)
 		})
 	}()
@@ -2313,7 +2363,8 @@ func (a *app) escape() {
 		return
 	}
 	if a.sheet != nil || a.notes != nil || a.dms != nil {
-		a.sheet, a.notes, a.dms = nil, nil, nil
+		a.setSheet(nil)
+		a.notes, a.dms = nil, nil
 		return
 	}
 	if a.isHome(a.cur()) && a.orbit.hotOpen {
@@ -2473,7 +2524,7 @@ func (a *app) pruneSkipped() {
 		}
 		if p == cur {
 			if oldCurSkipped {
-				a.sheet = nil
+				a.setSheet(nil)
 				a.paused = false
 				a.slide = nil
 			}
@@ -2736,7 +2787,7 @@ func (a *app) open(p *page) {
 		}
 	}
 	a.pages = append(a.pages, p)
-	a.sheet = nil
+	a.setSheet(nil)
 	a.paused = false
 	a.fill()
 }
@@ -2813,7 +2864,8 @@ func (a *app) root(r *page) {
 		}
 	}
 	delete(a.stacks, r)
-	a.pages, a.sheet, a.paused = pages, nil, pages[len(pages)-1].paused
+	a.setSheet(nil)
+	a.pages, a.paused = pages, pages[len(pages)-1].paused
 	a.emojiCache = nil
 	a.dmShapes = danmakuShapeCache{}
 	a.clearDanmakuCanvases()
@@ -2825,7 +2877,8 @@ func (a *app) root(r *page) {
 // 精选 and 关注 shared nothing with the page before).
 func (a *app) refresh(p *page) {
 	a.empty(p)
-	a.sheet, a.paused = nil, false
+	a.setSheet(nil)
+	a.paused = false
 	a.fill()
 }
 
@@ -2846,7 +2899,8 @@ func (a *app) empty(p *page) {
 
 // play plays p's video i, from its covers.
 func (a *app) play(p *page, i int) {
-	p.idx, p.playing, a.paused, a.sheet = i, true, false, nil
+	a.setSheet(nil)
+	p.idx, p.playing, a.paused = i, true, false
 	a.fill()
 }
 
@@ -2928,7 +2982,8 @@ func (a *app) back() {
 		if p.idx < len(p.list) {
 			a.hold(p.list[p.idx])
 		}
-		p.playing, a.sheet = false, nil
+		a.setSheet(nil)
+		p.playing = false
 		a.fill()
 		return
 	}
@@ -2940,7 +2995,7 @@ func (a *app) back() {
 	}
 	a.pages[len(a.pages)-1] = nil
 	a.pages = a.pages[:len(a.pages)-1]
-	a.sheet = nil
+	a.setSheet(nil)
 	a.paused = a.cur().paused
 	a.fill()
 }
@@ -3601,7 +3656,8 @@ func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 		p.from.emptyBatches, p.from.liveOnlyBatches = 0, 0
 	}
 	if i >= len(p.list) {
-		a.slide, a.sheet = nil, nil
+		a.setSheet(nil)
+		a.slide = nil
 	} else if prev != nil {
 		a.followSheet(p.list[i], prev)
 		if a.sheet == nil { // a live room, which has no panel

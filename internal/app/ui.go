@@ -1836,7 +1836,8 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 						chat.hidden = !chat.hidden && !a.clear
 						if !chat.hidden {
 							a.clear = false
-							a.notes, a.dms, a.sheet = nil, nil, nil
+							a.setSheet(nil)
+							a.notes, a.dms = nil, nil
 						}
 					}
 				}
@@ -1978,7 +1979,7 @@ func (a *app) commentsPanel(c *ui.Context) theaterPanel {
 		return theaterPanel{}
 	}
 	w, _ := a.roomSize(c)
-	return theaterPanel{w: a.commentsSideW(w, w-16), close: func() { a.sheet = nil }}
+	return theaterPanel{w: a.commentsSideW(w, w-16), close: func() { a.setSheet(nil) }}
 }
 
 // danmakuField is where a bullet comment is written, Douyin's and 红果's:
@@ -3395,7 +3396,7 @@ func (a *app) sheetTabsRow(c *ui.Context, sh *sheet) {
 		}
 		ui.Box(c).Grow(1)
 		if iconButton(c.Key("close"), iconClose, 16, pal.muted, "关闭评论").Clicked() {
-			a.sheet = nil
+			a.setSheet(nil)
 		}
 		if barX < 0 {
 			return
@@ -3782,6 +3783,10 @@ func (a *app) replyThreadActions(c *ui.Context, sh *sheet, cm dy.Comment) {
 		case th.fetching:
 			ui.Text(c, tl("载入中…")).FontSize(cmLink).TextColor(pal.faint)
 			return
+		case th.needsVerify:
+			if link("verify", "验证后重试") {
+				a.verifyReply(sh, cm.ID, a.verify)
+			}
 		case !th.done && len(th.items) < cm.Replies:
 			label := "展开更多"
 			if th.msg != "" {

@@ -2533,6 +2533,100 @@ func TestRailHitArea(t *testing.T) {
 	}
 }
 
+func TestReplyVerificationManualRetry(t *testing.T) {
+	for _, outcome := range []string{"passed", "held again", "cancelled", "collapse", "leave sheet", "change tab", "replace thread"} {
+		t.Run(outcome, func(t *testing.T) {
+			a := &app{posted: make(chan func(), 8)}
+			sh := &sheet{v: dy.Video{ID: "v1"}, threads: make(map[string]*thread)}
+			a.setSheet(sh)
+			cm := dy.Comment{ID: "c1", Replies: 2}
+			calls, opens := 0, 0
+			th := &thread{video: sh.v.ID, open: true, items: []dy.Comment{{ID: "old"}}}
+			th.next = func() ([]dy.Comment, error) {
+				calls++
+				if calls == 1 || outcome == "held again" {
+					return nil, dy.ErrVerify
+				}
+				return []dy.Comment{{ID: "new"}}, nil
+			}
+			sh.threads[cm.ID] = th
+			settle := func() {
+				t.Helper()
+				select {
+				case fn := <-a.posted:
+					fn()
+				case <-time.After(2 * time.Second):
+					t.Fatal("reply load did not settle")
+				}
+			}
+			a.moreReplies(th)
+			settle()
+			if a.loginOpen || !th.needsVerify || len(th.items) != 1 {
+				t.Fatalf("blocked reply opened verification or lost content: %+v", th)
+			}
+
+			start := func(path string, retry func()) {
+				if !strings.HasPrefix(path, "/aweme/v1/web/comment/list/reply/?") ||
+					!strings.Contains(path, "item_id=v1") || !strings.Contains(path, "comment_id=c1") {
+					t.Fatalf("verification requested the wrong path: %s", path)
+				}
+				opens++
+				a.loginOpen = true
+				a.loginGen++
+				a.login = login{verify: true, stop: func() {}, retry: []func(){retry}}
+			}
+			a.verifyReply(sh, cm.ID, start)
+			a.verifyReply(sh, cm.ID, start)
+			sh.threads["another"] = &thread{open: true, needsVerify: true}
+			a.verifyReply(sh, "another", start)
+			if opens != 1 || len(a.login.retry) != 1 {
+				t.Fatalf("verification opened %d times, with %d callbacks", opens, len(a.login.retry))
+			}
+			gen := a.loginGen
+			switch outcome {
+			case "cancelled":
+				a.dismissLogin()
+			case "collapse":
+				a.toggleReplies(cm)
+				a.toggleReplies(cm)
+			case "leave sheet":
+				a.setSheet(nil)
+				a.setSheet(sh)
+			case "change tab":
+				sh.v.AuthorID = "author"
+				a.showSheetTab(sh, sheetTabAuthor)
+				a.showSheetTab(sh, sheetTabComments)
+			case "replace thread":
+				sh.threads[cm.ID] = &thread{open: true, needsVerify: true}
+			}
+			a.finishVerification(gen, true)
+			a.finishVerification(gen, true)
+			switch outcome {
+			case "passed", "held again":
+				settle()
+				if calls != 2 {
+					t.Fatalf("got %d requests, want initial load plus one retry", calls)
+				}
+				if outcome == "passed" && (len(th.items) != 2 || th.msg != "" || th.needsVerify) {
+					t.Fatalf("successful retry lost content or retained error: %+v", th)
+				}
+				if outcome == "held again" && (!th.done || len(th.items) != 1 || th.needsVerify ||
+					th.msg != "验证后抖音仍要求验证，暂时无法加载回复") {
+					t.Fatalf("retry held back again did not stop: %+v", th)
+				}
+				a.verifyReply(sh, cm.ID, start)
+				if opens != 1 {
+					t.Fatal("verification reopened after retry")
+				}
+			default:
+				if th.fetching || th.verifyRetried || !th.needsVerify || a.loginOpen {
+					t.Fatalf("stale verification affected a reply thread: %+v", th)
+				}
+			}
+		})
+	}
+}
+
 func TestRepliesVerifyStopsLoading(t *testing.T) {
 	for _, verificationOpen := range []bool{false, true} {
 		t.Run(fmt.Sprintf("verificationOpen=%v", verificationOpen), func(t *testing.T) {
@@ -2772,7 +2866,7 @@ func TestCommentsAndRepliesRetryAndPrefetchVerify(t *testing.T) {
 	}
 	tt.Frame()
 	if !tt.HasText("成功加载的回复") || !tt.HasText("抖音要求验证，暂时无法加载回复") ||
-		tt.HasText("重试") || tt.HasText("展开更多") || a.loginOpen {
+		!tt.HasText("验证后重试") || tt.HasText("展开更多") || a.loginOpen {
 		t.Fatalf("blocked reply UI: %q, loginOpen=%v", tt.Texts(), a.loginOpen)
 	}
 }

@@ -436,7 +436,8 @@ func (a *app) switchMode(next appMode) {
 		return
 	}
 	a.closeAISubSession()
-	a.sheet, a.notes, a.dms = nil, nil, nil
+	a.setSheet(nil)
+	a.notes, a.dms = nil, nil
 	a.sugSeq++
 	a.ttWeb.layout = false
 	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false

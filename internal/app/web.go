@@ -907,20 +907,24 @@ func (a *app) loginPanel(c *ui.Context) {
 		})
 	})
 	if wasOpen && !a.loginOpen {
-		verifying := a.login.stop != nil
-		if verifying {
-			a.login.stop()
-		}
-		a.loginGen++
-		a.web.layout = false
-		a.login = login{}
-		if verifying { // a verification let go unpassed: its challenge goes with the page
-			a.web.destroy()
-		} else {
-			a.web.touch()
-		}
+		a.dismissLogin()
 	}
 	a.settleAccountLogin()
+}
+
+func (a *app) dismissLogin() {
+	verifying := a.login.stop != nil
+	if verifying {
+		a.login.stop()
+	}
+	a.replyVerification = nil
+	a.loginGen++
+	a.loginOpen, a.web.layout, a.login = false, false, login{}
+	if verifying { // a verification let go unpassed: its challenge goes with the page
+		a.web.destroy()
+	} else {
+		a.web.touch()
+	}
 }
 
 // verify shows Douyin's verification (dy.ErrVerify) over the window for the
@@ -968,24 +972,27 @@ func (a *app) verify(path string, retry func()) {
 			// Douyin continues holding back direct Go requests right after page verification.
 			a.c.KeepReplyPage()
 		}
-		a.post(func() {
-			if a.loginGen != gen { // closed already
-				return
-			}
-			retries := a.login.retry
-			a.loginOpen, a.web.layout, a.login = false, false, login{}
-			a.loginGen++
-			if passed {
-				a.web.touch()
-				for _, retry := range retries {
-					retry()
-				}
-			} else {
-				a.web.destroy() // not its failed challenge for the next try
-				a.toast = "验证没有完成"
-			}
-		})
+		a.post(func() { a.finishVerification(gen, passed) })
 	}()
+}
+
+func (a *app) finishVerification(gen int, passed bool) {
+	if !a.loginOpen || a.loginGen != gen {
+		return
+	}
+	retries := a.login.retry
+	a.loginOpen, a.web.layout, a.login = false, false, login{}
+	a.loginGen++
+	if passed {
+		a.web.touch()
+		for _, retry := range retries {
+			retry()
+		}
+	} else {
+		a.web.destroy()
+		a.toast = "验证没有完成"
+	}
+	a.replyVerification = nil
 }
 
 // passVerification waits while the page's captcha is up, then has the page
