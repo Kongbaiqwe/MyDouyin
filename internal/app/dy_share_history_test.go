@@ -31,7 +31,7 @@ func TestShareHistoryRanking(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	original := []dy.User{{ID: "untouched-b"}, {ID: "expired"}, {ID: "older"}, {ID: "recent"}, {ID: "untouched-a"}, {ID: "frequent"}}
+	original := []dy.Sharee{{ID: "untouched-b"}, {ID: "expired"}, {ID: "older"}, {ID: "recent"}, {ID: "untouched-a"}, {ID: "frequent"}}
 	reloaded := loadShareHistory(file)
 	if !slices.Equal(reloaded.events, history.events) {
 		t.Fatalf("reloaded events: %v, want %v", reloaded.events, history.events)
@@ -52,9 +52,9 @@ func TestShareHistoryRanking(t *testing.T) {
 func TestShareSuccessSurvivesSessionReset(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "dy-share-history.json")
 	a := &app{signedIn: true, me: dy.User{ID: "a"}, posted: make(chan func(), 2), shareHistory: loadShareHistory(file)}
-	v, u := dy.Video{ID: "video"}, dy.User{ID: "recipient"}
+	v, u := dy.Video{ID: "video"}, dy.Sharee{ID: "recipient"}
 	started := make(chan struct{}, 2)
-	a.sendShare = func(dy.Video, dy.User) error { started <- struct{}{}; return nil }
+	a.sendShare = func(dy.Video, dy.Sharee) error { started <- struct{}{}; return nil }
 	a.shareTo(v, u)
 	select {
 	case apply := <-a.posted:

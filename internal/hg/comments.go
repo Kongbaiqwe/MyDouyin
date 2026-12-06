@@ -55,13 +55,9 @@ func mustDecodeHex(s string) []byte {
 }
 
 func newCommentHTTPClient(direct bool) *http.Client {
-	tr := cloneDefaultHTTPTransport()
-	if direct {
-		tr.Proxy = nil
-	}
 	return &http.Client{
 		Timeout:   20 * time.Second,
-		Transport: tr,
+		Transport: newHTTPTransport(direct),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

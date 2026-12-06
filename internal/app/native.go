@@ -15,6 +15,8 @@ type nativeSurface struct {
 	prevPlayer        *streamPlayer
 	element, viewport ui.Element
 	cover             bool
+	rotation          *videoRotation
+	unrotatedCapture  bool
 	// off keeps the picture out of this frame: it sits above the window's
 	// web views, and one showing in a dialog (Douyin's verification) would
 	// show the video in its place.
@@ -71,16 +73,21 @@ func videoPictureReady(p videoPlayer) bool {
 }
 
 func (s *nativeSurface) video(c *ui.Context, p videoPlayer, cover bool, viewport ui.Element, radius float32) ui.Element {
+	turns := 0
+	if s.rotation != nil {
+		turns = s.rotation.angle(p)
+	}
+	fit := onOff(cover, ui.Cover, ui.Contain)
 	stream, ok := p.(*streamPlayer)
 	if !ok || !stream.native || s.window == nil {
-		return video(c, p)
+		return rotatedVideo(c, p, onOff(s.unrotatedCapture, 0, turns), fit)
 	}
 	if s.off {
 		return ui.Box(c)
 	}
 	stream.enableNative()
 	if stream.layer == nil {
-		return video(c, p)
+		return rotatedVideo(c, p, onOff(s.unrotatedCapture, 0, turns), fit)
 	}
 	stream.update()
 	s.player, s.cover, s.viewport, s.radius = stream, cover, viewport, radius
@@ -101,7 +108,7 @@ func (s *nativeSurface) video(c *ui.Context, p videoPlayer, cover bool, viewport
 		toWindow := func(rect ui.Rect) ui.Rect {
 			return ui.Rect{X: rect.X * zoom, Y: rect.Y * zoom, W: rect.W * zoom, H: rect.H * zoom}
 		}
-		if err := layer.PlaceIn(window.NativeHandle(), toWindow(r), toWindow(clip), cover, radius*zoom); err != nil {
+		if err := layer.PlaceIn(window.NativeHandle(), toWindow(r), toWindow(clip), cover, radius*zoom, turns); err != nil {
 			stream.fallback(err)
 			s.player = nil
 			window.Invalidate()

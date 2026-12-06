@@ -17,43 +17,60 @@ import (
 
 // SetLoudnessNorm turns loudness levelling on or off.
 func (l *Live) SetLoudnessNorm(enabled bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed || l.vp == nil {
+	if !l.lockOpen() {
 		return
 	}
 	l.normEnabled = enabled
-	l.applyVolumeLocked()
+	vol := l.volumeLocked()
+	vp := l.unlockPinned()
+	defer l.unpin()
+	vp.SetVolume(vol)
 }
 
 // SetLoudnessMeta adopts the stream's loudness learnt after it opened.
 func (l *Live) SetLoudnessMeta(meta LoudnessMeta) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed || l.vp == nil {
+	if !l.lockOpen() {
 		return
 	}
 	l.meta = meta
 	l.leveler.SetMeta(meta)
-	l.applyVolumeLocked()
+	vol := l.volumeLocked()
+	vp := l.unlockPinned()
+	defer l.unpin()
+	vp.SetVolume(vol)
 }
 
-// applyVolumeLocked hands the engine the user's volume, levelled when
-// levelling is on, and starts or stops the meter to match.
-func (l *Live) applyVolumeLocked() {
+// volumeLocked returns the user's volume, levelled when levelling is on,
+// for the caller to hand the engine once mu is unlocked (Live). It gives the
+// split sound its volume and starts or stops the meter to match.
+func (l *Live) volumeLocked() float64 {
 	l.appliedVol = l.leveler.EffectiveVolume(l.userVol, l.normEnabled)
 	l.lastEffVol.Store(math.Float64bits(l.appliedVol))
-	l.vp.SetVolume(l.appliedVol)
+	if l.split != nil && l.split.p != nil {
+		l.split.p.SetVolume(l.splitVolumeLocked())
+	}
 	l.syncMeterLocked()
+	return l.appliedVol
 }
 
-// levelLocked, from Sync on the thread that shows the player, hands the
-// engine what the meter moved the leveler to, once it moved 0.1 dB or more.
-func (l *Live) levelLocked() {
+// splitVolumeLocked is the volume of the split sound, which mygo/audio plays
+// apart from the engine's mute.
+func (l *Live) splitVolumeLocked() float64 {
+	if l.muted {
+		return 0
+	}
+	return l.appliedVol
+}
+
+// levelLocked, from Sync on the thread that shows the player, returns what
+// the meter moved the leveler to, for the engine, once it moved 0.1 dB or
+// more; -1 otherwise.
+func (l *Live) levelLocked() float64 {
 	v := l.leveler.EffectiveVolume(l.userVol, true)
 	if v != l.appliedVol && (v == 0 || l.appliedVol == 0 || math.Abs(linearToDB(v/l.appliedVol)) >= 0.1) {
-		l.applyVolumeLocked()
+		return l.volumeLocked()
 	}
+	return -1
 }
 
 // syncMeterLocked runs the meter only while it has something to learn: a

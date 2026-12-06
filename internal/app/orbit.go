@@ -384,6 +384,8 @@ const (
 	dockLeft       = float32(16)
 	dockCollapsedW = float32(58)
 	dockExpandedW  = float32(124)
+	dockRowH       = float32(42) // a dock entry, its name beside the icon
+	dockStackedH   = float32(52) // a dock entry with its name under the icon (#151)
 	// contentLeft is where a page's content starts, right of the dock at rest;
 	// the dock, opened, goes over it.
 	contentLeft = dockLeft + dockCollapsedW + 14
@@ -438,7 +440,7 @@ func orbitLayout(w, h float32) []orbitCardRect {
 // orbitView renders the full-canvas Orbital Home (引力场). The dock and the
 // buttons at the top right are chrome's, over it as over every page.
 func (a *app) orbitView(c *ui.Context) {
-	w, h := c.Size()
+	w, h := a.roomSize(c)
 	ui.Box(c.Key("orbit-root")).Fill().Children(func() {
 		canvas := ui.Box(c.Key("orbit-canvas")).Fill().DragWindow().HandleInput(a.handleOrbitScroll)
 		switch {
@@ -477,7 +479,7 @@ func (a *app) orbitView(c *ui.Context) {
 // chrome is what every page shares, over it: the dock down the left and the
 // buttons at the top right (including the update pill when a release is found).
 func (a *app) chrome(c *ui.Context, p *page) {
-	_, h := c.Size()
+	_, h := a.roomSize(c)
 	a.dock(c, h)
 	a.topRight(c)
 }
@@ -488,7 +490,7 @@ func (a *app) pinButton(c *ui.Context) ui.Element {
 	icon := onOff(pinned, iconPinFilled, iconPin)
 	color := onOff(pinned, pal.accent, pal.muted)
 	b := ui.ButtonBase(c.Key("pin")).Size(32, 32).Center().Radius(999).
-		Label(label).TextColor(color).FocusRing(false)
+		Label(tl(label)).TextColor(color).FocusRing(false)
 	bg := ui.Transparent
 	if pinned {
 		bg = onOff(b.Hovered(), pal.accent.Alpha(0.22), pal.accent.Alpha(0.14))
@@ -503,7 +505,7 @@ func (a *app) pinButton(c *ui.Context) ui.Element {
 			}
 		}
 	})
-	return b.Children(func() { pressedIcon(c, b, icon, 16) }).Tooltip(label + " (" + pinKeyName + ")，右键调透明度")
+	return b.Children(func() { pressedIcon(c, b, icon, 16) }).Tooltip(tl(label + " (" + pinKeyName + ")，右键调透明度"))
 }
 
 // accountCardW is the card's width, and accountCardPad its own padding: the
@@ -535,6 +537,7 @@ func (a *app) accountCard(c *ui.Context, anchor ui.Element) {
 	hover = hover && !a.accountMute
 	if hover {
 		a.refreshMe() // its counts as they are now, at most once in accountCooldown
+		a.warmLikes()
 	}
 
 	// Leaving it is not closing it at once: a pointer on its way somewhere
@@ -583,14 +586,14 @@ func (a *app) accountCardBody(c *ui.Context) {
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 		a.avatar(c, pal, a.me.Avatar, a.me.Name, 44)
 		ui.Column(c).Gap(5).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, a.me.Name).FontSize(15.5).FontWeight(700).TextColor(pal.strong).SingleLine()
+			ui.Text(c, tl(a.me.Name)).FontSize(15.5).FontWeight(700).TextColor(pal.strong).SingleLine()
 			ui.Row(c).Gap(12).AlignItems(ui.Baseline).Children(func() {
 				a.accountCounts(c, a.me, true, 11, 12)
 			})
 		})
 	})
 	if sig := strings.Join(strings.Fields(a.me.Signature), " "); sig != "" {
-		ui.Text(c, sig).FontSize(11.5).TextColor(pal.faint).MaxLines(2)
+		ui.Text(c, tl(sig)).FontSize(11.5).TextColor(pal.faint).MaxLines(2)
 	}
 	var ids []string
 	if h := a.me.Handle; h != "" {
@@ -600,7 +603,7 @@ func (a *app) accountCardBody(c *ui.Context) {
 		ids = append(ids, "IP属地 "+a.me.Place)
 	}
 	if len(ids) > 0 {
-		ui.Text(c, strings.Join(ids, "   ")).FontSize(10.5).TextColor(pal.faint).SingleLine()
+		ui.Text(c, tl(strings.Join(ids, "   "))).FontSize(10.5).TextColor(pal.faint).SingleLine()
 	}
 
 	// 我的喜欢, in its first covers, as Douyin's card has it.
@@ -611,16 +614,17 @@ func (a *app) accountCardBody(c *ui.Context) {
 	a.accountRow(c, "观看历史", "观看历史", iconHistory, "30天内")
 	a.accountRow(c, "稍后再看", "稍后再看", iconLater, "")
 	a.accountRow(c, "作品", "我的作品", iconGrid, count(a.me.Works))
+	a.accountSwitcher(c)
 
 	ui.Box(c).Height(1).Background(pal.hairline).Margin(2, 0, 2, 0)
 	lb := ui.ButtonBase(c.Key("acc:out")).Row().Height(32).PaddingX(8).Gap(8).Radius(8).
-		AlignItems(ui.Center).FocusRing(false).Label("退出登录").Cursor(ui.CursorPointer)
+		AlignItems(ui.Center).FocusRing(false).Label(tl("退出登录")).Cursor(ui.CursorPointer)
 	if lb.Hovered() {
 		lb.Background(pal.hover)
 	}
 	lb.Children(func() {
 		ui.Icon(c, iconLogout).Size(15, 15).TextColor(pal.faint)
-		ui.Text(c, "退出登录").FontSize(13).TextColor(pal.muted).Grow(1)
+		ui.Text(c, tl("退出登录")).FontSize(13).TextColor(pal.muted).Grow(1)
 	})
 	if lb.Clicked() {
 		a.closeAccountCard()
@@ -710,15 +714,15 @@ func (a *app) relationsDialog(c *ui.Context) {
 	}
 	ui.DialogBase(c.Key("relations"), &d.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(400).Height(560).Padding(14, 0, 0, 0).Gap(4).Radius(14).Background(pal.raised).Label("关注和粉丝")
+		panel.Width(400).Height(560).Padding(14, 0, 0, 0).Gap(4).Radius(14).Background(pal.raised).Label(tl("关注和粉丝"))
 		ui.Row(c).Height(40).PaddingX(22).Gap(26).AlignItems(ui.Center).Children(func() {
 			for tab, name := range relationNames {
 				tab := relationTab(tab)
 				on := tab == d.tab
-				b := ui.ButtonBase(c.Key("rel-tab:" + name)).Column().Gap(5).AlignItems(ui.Center).FocusRing(false).Label(name + "列表")
+				b := ui.ButtonBase(c.Key("rel-tab:" + name)).Column().Gap(5).AlignItems(ui.Center).FocusRing(false).Label(tl(name + "列表"))
 				b.Children(func() {
 					color := onOff(on || b.Hovered(), pal.strong, pal.muted)
-					ui.Text(c, name).FontSize(15).FontWeight(onOff(on, 700, 500)).TextColor(color).SingleLine()
+					ui.Text(c, tl(name)).FontSize(15).FontWeight(onOff(on, 700, 500)).TextColor(color).SingleLine()
 					bar := ui.Box(c).Width(16).Height(3).Radius(2)
 					if on {
 						bar.Background(pal.accent)
@@ -746,16 +750,16 @@ func (a *app) relationsDialog(c *ui.Context) {
 			}
 			ui.Row(c.Key("rel:"+u.ID)).Padding(6, 18, 6, 14).Gap(10).AlignItems(ui.Center).Children(func() {
 				b := ui.ButtonBase(c.Key("open")).Row().Gap(12).Padding(6, 8).Radius(10).Grow(1).Shrink(1).MinWidth(0).
-					AlignItems(ui.Center).FocusRing(false).Label(u.Name).Cursor(ui.CursorPointer)
+					AlignItems(ui.Center).FocusRing(false).Label(tl(u.Name)).Cursor(ui.CursorPointer)
 				if b.Hovered() {
 					b.Background(pal.hover)
 				}
 				b.Children(func() {
 					a.avatar(c, pal, u.Avatar, u.Name, 40)
 					ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-						ui.Text(c, u.Name).FontSize(14).FontWeight(600).TextColor(pal.text).SingleLine()
+						ui.Text(c, tl(u.Name)).FontSize(14).FontWeight(600).TextColor(pal.text).SingleLine()
 						if sig := strings.Join(strings.Fields(u.Signature), " "); sig != "" {
-							ui.Text(c, sig).FontSize(12).TextColor(pal.faint).SingleLine()
+							ui.Text(c, tl(sig)).FontSize(12).TextColor(pal.faint).SingleLine()
 						}
 					})
 				})
@@ -780,32 +784,46 @@ func (a *app) relationsFoot(c *ui.Context, l *relationList) {
 	ui.Row(c.Key("foot")).Padding(12, 16, 16, 16).Justify(ui.Center).Children(func() {
 		switch {
 		case l.loading:
-			ui.Text(c, "载入中…").FontSize(12).TextColor(pal.faint)
+			ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.faint)
 		case l.err != "":
 			ui.Column(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, l.err).FontSize(12).TextColor(pal.faint)
-				if ui.Button(c.Key("retry"), "重试").Clicked() {
+				ui.Text(c, tl(l.err)).FontSize(12).TextColor(pal.faint)
+				if ui.Button(c.Key("retry"), tl("重试")).Clicked() {
 					a.moreRelations(l)
 				}
 			})
 		case l.done && len(l.users) == 0:
-			ui.Text(c, "还没有人").FontSize(12).TextColor(pal.faint)
+			ui.Text(c, tl("还没有人")).FontSize(12).TextColor(pal.faint)
 		}
 	})
 }
 
+// warmLikes asks for 我的喜欢's first page as the account card opens, so its
+// three covers are there before 主页-喜欢 has been entered. It asks only for a
+// page that has nothing yet, nothing in flight and no error: a failed fetch
+// would otherwise be retried every frame the card is open.
+func (a *app) warmLikes() {
+	p := a.mine["喜欢"]
+	if p == nil || p.next == nil || len(p.list) > 0 || p.fetching || p.done || p.msg != "" {
+		return
+	}
+	a.more(p)
+}
+
 // accountLikeBlock is 我的喜欢 in the card: its first covers, a press away
-// from the list itself.
+// from the list itself. The covers come from the page's first fetch, which
+// accountCard asks for as the card opens (warmLikes), not only once 主页-喜欢
+// has been entered.
 func (a *app) accountLikeBlock(c *ui.Context, p *page) {
 	b := ui.ButtonBase(c.Key("acc:喜欢")).Column().Gap(8).Padding(8).Radius(10).
-		AlignItems(ui.Stretch).FocusRing(false).Label("我的喜欢").Cursor(ui.CursorPointer)
+		AlignItems(ui.Stretch).FocusRing(false).Label(tl("我的喜欢")).Cursor(ui.CursorPointer)
 	if b.Hovered() {
 		b.Background(pal.hover)
 	}
 	b.Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconHeartFill).Size(15, 15).TextColor(pal.accent)
-			ui.Text(c, "我的喜欢").FontSize(13).FontWeight(600).TextColor(pal.text).Grow(1)
+			ui.Text(c, tl("我的喜欢")).FontSize(13).FontWeight(600).TextColor(pal.text).Grow(1)
 			ui.Icon(c, iconNext).Size(13, 13).TextColor(pal.faint)
 		})
 		if len(p.list) == 0 {
@@ -843,15 +861,15 @@ func (a *app) accountRow(c *ui.Context, tab, label string, icon *ui.SVG, value s
 		value = ""
 	}
 	b := ui.ButtonBase(c.Key("acc:" + tab)).Row().Height(32).PaddingX(8).Gap(9).Radius(8).
-		AlignItems(ui.Center).FocusRing(false).Label(label).Cursor(ui.CursorPointer)
+		AlignItems(ui.Center).FocusRing(false).Label(tl(label)).Cursor(ui.CursorPointer)
 	if b.Hovered() {
 		b.Background(pal.hover)
 	}
 	b.Children(func() {
 		ui.Icon(c, icon).Size(15, 15).TextColor(pal.muted)
-		ui.Text(c, label).FontSize(13).TextColor(pal.text).Grow(1)
+		ui.Text(c, tl(label)).FontSize(13).TextColor(pal.text).Grow(1)
 		if value != "" {
-			ui.Text(c, value).FontSize(12).TextColor(pal.faint)
+			ui.Text(c, tl(value)).FontSize(12).TextColor(pal.faint)
 		}
 		ui.Icon(c, iconNext).Size(13, 13).TextColor(pal.faint)
 	})
@@ -870,7 +888,7 @@ func (a *app) topRight(c *ui.Context) {
 	if b := row.Bounds(); b.W > 0 {
 		measured(c, &a.topRightX, b.X)
 	}
-	w, _ := c.Size()
+	w, _ := a.roomSize(c)
 	nameW := onOff(w < 1100, float32(56), 100) // the search field's, in a narrow window
 	row.Children(func() {
 		a.updatePill(c)
@@ -881,6 +899,12 @@ func (a *app) topRight(c *ui.Context) {
 		}
 		if a.pinButton(c).Clicked() {
 			a.toggleAlwaysOnTop()
+		}
+		if a.mode == modeHongguo && a.hg != nil && a.hg.showsGrid() {
+			// Smaller cards, about twice the dramas to a screen (#199).
+			if iconButton(c.Key("hg-dense"), iconGridDense, 16, onOff(a.hgDenseGrid, pal.strong, pal.muted), onOff(a.hgDenseGrid, "标准排列", "紧凑排列")).Clicked() {
+				a.hgDenseGrid = !a.hgDenseGrid
+			}
 		}
 		if a.isShortVideo() {
 			if !a.isTikTok() {
@@ -904,7 +928,7 @@ func (a *app) topRight(c *ui.Context) {
 							Background(pal.accent).Center().
 							HitTest(func(float32, float32, ui.Rect) bool { return false }). // the bell under it takes the click
 							Children(func() {
-								ui.Text(c, fmt.Sprint(min(a.unread, 99))).FontSize(9.5).FontWeight(700).TextColor(white)
+								ui.Text(c, tl(fmt.Sprint(min(a.unread, 99)))).FontSize(9.5).FontWeight(700).TextColor(white)
 							})
 					}
 				})
@@ -914,10 +938,10 @@ func (a *app) topRight(c *ui.Context) {
 				mine := a.mine[a.mineTab]
 				on := a.isMine(a.pages[0])
 				b := ui.ButtonBase(c.Key("account")).Height(32).Padding(0, 11, 0, 5).Gap(7).Radius(16).
-					AlignItems(ui.Center).FocusRing(false).Label(onOff(mine != nil, "我的", a.me.Name)) // 我的 once it can open
+					AlignItems(ui.Center).FocusRing(false).Label(tl(onOff(mine != nil, "我的", a.me.Name))) // 我的 once it can open
 				b.Background(onOff(on || b.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, onOff(on, pal.tabActiveBd, pal.pillBorder)).Children(func() {
 					a.avatar(c, pal, a.me.Avatar, a.me.Name, 22)
-					ui.Text(c, a.me.Name).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
+					ui.Text(c, tl(a.me.Name)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
 				})
 				if b.Clicked() && mine != nil {
 					a.closeAccountCard()
@@ -929,10 +953,10 @@ func (a *app) topRight(c *ui.Context) {
 				}
 			case a.c != nil || a.isTikTok():
 				b := ui.ButtonBase(c.Key("login")).Height(32).PaddingX(12).Gap(6).Radius(16).
-					AlignItems(ui.Center).FocusRing(false).Label("登录")
+					AlignItems(ui.Center).FocusRing(false).Label(tl("登录"))
 				b.Background(onOff(b.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder).Children(func() {
 					ui.Icon(c, iconUser).Size(14, 14).TextColor(pal.text)
-					ui.Text(c, "登录").FontSize(12.5).FontWeight(500).TextColor(pal.text)
+					ui.Text(c, tl("登录")).FontSize(12.5).FontWeight(500).TextColor(pal.text)
 				})
 				if b.Clicked() {
 					a.openActiveLogin()
@@ -944,22 +968,22 @@ func (a *app) topRight(c *ui.Context) {
 			b := a.bili
 			if b.signedIn {
 				btn := ui.ButtonBase(c.Key("bili-account")).Height(32).Padding(0, 11, 0, 5).Gap(7).Radius(16).
-					AlignItems(ui.Center).FocusRing(false).Label(biliFirstNonEmpty(b.account.Name, "B站账号"))
+					AlignItems(ui.Center).FocusRing(false).Label(tl(biliFirstNonEmpty(b.account.Name, "B站账号")))
 				on := b.accountOpen
 				btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
 					Border(1, onOff(on || b.account.IsVIP(), pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
 					a.biliAvatar(c, b, b.account.Avatar, b.account.Name, 22)
-					ui.Text(c, biliFirstNonEmpty(b.account.Name, "已登录")).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
+					ui.Text(c, tl(biliFirstNonEmpty(b.account.Name, "已登录"))).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
 				})
 				if btn.Clicked() {
 					b.accountOpen = !b.accountOpen
 				}
 			} else if b.svc != nil {
 				btn := ui.ButtonBase(c.Key("bili-login")).Height(32).PaddingX(12).Gap(6).Radius(16).
-					AlignItems(ui.Center).FocusRing(false).Label("登录")
+					AlignItems(ui.Center).FocusRing(false).Label(tl("登录"))
 				btn.Background(onOff(btn.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder).Children(func() {
 					ui.Icon(c, iconUser).Size(14, 14).TextColor(pal.text)
-					ui.Text(c, "登录").FontSize(12.5).FontWeight(500).TextColor(pal.text)
+					ui.Text(c, tl("登录")).FontSize(12.5).FontWeight(500).TextColor(pal.text)
 				})
 				if btn.Clicked() {
 					a.biliOpenLogin()
@@ -969,22 +993,22 @@ func (a *app) topRight(c *ui.Context) {
 			y := a.yt
 			if y.signedIn {
 				btn := ui.ButtonBase(c.Key("yt-account")).Height(32).Padding(0, 11, 0, 5).Gap(7).Radius(16).
-					AlignItems(ui.Center).FocusRing(false).Label(ytFirstNonEmpty(y.account.Name, "YouTube 账号"))
+					AlignItems(ui.Center).FocusRing(false).Label(tl(ytFirstNonEmpty(y.account.Name, "YouTube 账号")))
 				on := y.accountOpen
 				btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
 					Border(1, onOff(on, pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
 					a.ytAvatar(c, y, y.account.Avatar, y.account.Name, 22)
-					ui.Text(c, ytFirstNonEmpty(y.account.Name, "已登录")).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
+					ui.Text(c, tl(ytFirstNonEmpty(y.account.Name, "已登录"))).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
 				})
 				if btn.Clicked() {
 					y.accountOpen = !y.accountOpen
 				}
 			} else if y.svc != nil {
 				btn := ui.ButtonBase(c.Key("yt-login")).Height(32).PaddingX(12).Gap(6).Radius(16).
-					AlignItems(ui.Center).FocusRing(false).Label("登录")
+					AlignItems(ui.Center).FocusRing(false).Label(tl("登录"))
 				btn.Background(onOff(btn.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder).Children(func() {
 					ui.Icon(c, iconUser).Size(14, 14).TextColor(pal.text)
-					ui.Text(c, "登录").FontSize(12.5).FontWeight(500).TextColor(pal.text)
+					ui.Text(c, tl("登录")).FontSize(12.5).FontWeight(500).TextColor(pal.text)
 				})
 				if btn.Clicked() {
 					a.ytOpenLogin()
@@ -997,12 +1021,41 @@ func (a *app) topRight(c *ui.Context) {
 	})
 }
 
-// dockRow draws one entry of a mode's left dock, its label sliding in as the
-// dock opens, and reports whether it was clicked. Every mode's dock uses it for
-// the 历史 entry the hub adds; the rest of each dock keeps its own loop.
-func dockRow(c *ui.Context, key string, icon *ui.SVG, label string, on bool, activeText ui.Color, labelAlpha float32) bool {
-	b := ui.ButtonBase(c.Key(key)).Row().Height(42).PaddingX(11).
-		Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(label)
+// dockLook is how a dock's entries show their names: beside the icons as the
+// pointer opens the dock, or always under them (设置 › 侧栏显示文字, #151),
+// the dock then as narrow as at rest.
+type dockLook struct {
+	stacked    bool
+	labelAlpha float32
+}
+
+// dockFrame starts a mode's left dock of rows entries and divs dividers,
+// centred down a window winH high, and tells its entries how to look.
+func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int) (ui.Element, dockLook) {
+	look := dockLook{stacked: a.dockLabels}
+	estH := 16 + float32(rows)*(onOff(look.stacked, dockStackedH, dockRowH)+5) + float32(divs)*9
+	dock := ui.Column(c.Key(key)).Absolute().Left(dockLeft).Top(max(66, (winH-estH)/2)).
+		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
+		Background(pal.dockTint).Border(1, pal.dockBorder).
+		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
+	if look.stacked {
+		return dock.Width(dockCollapsedW), look
+	}
+	progress := min(max(dock.AnimateTo("expand", onOff(dock.Hovered(), float32(1), 0), ui.Snappy), 0), 1)
+	look.labelAlpha = min(max((progress-0.2)/0.8, 0), 1)
+	open := onOff(uiEnglish.Load(), dockExpandedW+36, dockExpandedW) // room for New releases, Watch history
+	return dock.Width(dockCollapsedW + (open-dockCollapsedW)*progress), look
+}
+
+// dockRow draws one entry of a mode's left dock and reports whether it was
+// clicked. A dot, when named, marks something new behind the entry.
+func dockRow(c *ui.Context, key string, icon *ui.SVG, label string, on bool, activeText ui.Color, look dockLook, dot string) bool {
+	b := ui.ButtonBase(c.Key(key)).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(tl(label))
+	if look.stacked {
+		b.Column().Height(dockStackedH).Gap(3).Justify(ui.Center)
+	} else {
+		b.Row().Height(dockRowH).PaddingX(11).Gap(10).Justify(ui.Start)
+	}
 	bg, color := ui.Transparent, pal.muted
 	switch {
 	case on:
@@ -1020,18 +1073,33 @@ func dockRow(c *ui.Context, key string, icon *ui.SVG, label string, on bool, act
 	}
 	b.Children(func() {
 		ui.Icon(c, icon).Size(22, 22).TextColor(color).AnimatePose(ui.Pose{Scale: iconScale}, ui.Snappy)
-		if labelAlpha > 0.01 {
-			ui.Text(c, label).FontSize(13.5).FontWeight(onOff(on, 600, 500)).
-				TextColor(color).SingleLine().Opacity(labelAlpha).
-				AnimatePose(ui.Pose{X: (1 - labelAlpha) * -6}, ui.Snappy)
+		if dot != "" {
+			ui.Box(c.Key(key+"-dot")).Absolute().Top(onOff(look.stacked, float32(6), 8)).Left(27).Size(8, 8).Radius(4).
+				Background(pal.accent).Label(tl(dot))
+		}
+		switch {
+		case look.stacked && uiEnglish.Load(): // two short lines under the icon, the dock no wider
+			size := float32(9.5)
+			for _, w := range strings.Fields(tl(label)) { // a long word smaller, not broken: Downloads
+				size = min(size, onOff(len(w) > 10, float32(7.5), onOff(len(w) > 8, float32(8.5), size)))
+			}
+			ui.Text(c, tl(label)).FontSize(size).LineHeight(1.05).FontWeight(onOff(on, 600, 500)).TextColor(color).
+				MaxLines(2).TextAlign(ui.Center).MaxWidth(dockCollapsedW - 12)
+		case look.stacked:
+			ui.Text(c, tl(label)).FontSize(11).FontWeight(onOff(on, 600, 500)).TextColor(color).SingleLine()
+		case look.labelAlpha > 0.01:
+			ui.Text(c, tl(label)).FontSize(13.5).FontWeight(onOff(on, 600, 500)).
+				TextColor(color).SingleLine().Opacity(look.labelAlpha).
+				AnimatePose(ui.Pose{X: (1 - look.labelAlpha) * -6}, ui.Snappy)
 		}
 	})
 	return b.Clicked()
 }
 
 // dock is the navigation down the left of every page: icons at rest, their
-// names as the pointer comes over it. The root shown is marked; pressed
-// again it is refreshed, 引力场 bringing the next ring of covers.
+// names as the pointer comes over it, or always under them (#151). The root
+// shown is marked; pressed again it is refreshed, 引力场 bringing the next
+// ring of covers.
 func (a *app) dock(c *ui.Context, h float32) {
 	type dockItem struct {
 		key   string
@@ -1079,23 +1147,18 @@ func (a *app) dock(c *ui.Context, h float32) {
 		}
 	}
 
-	const dockItemH = float32(42)
-	estH := float32(16) + dockItemH + 5 + 9 // 历史 and its divider
+	rows, divs := 1, 1 // 历史 and its divider
 	for _, it := range items {
-		estH += onOff(it.div, float32(9), dockItemH+5)
+		if it.div {
+			divs++
+		} else {
+			rows++
+		}
 	}
 	root := a.pages[0]
-	dock := ui.Column(c.Key("dock")).Absolute().Left(dockLeft).Top(max(66, (h-estH)/2)).
-		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
-		Background(pal.dockTint).Border(1, pal.dockBorder).
-		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
-	progress := dock.AnimateTo("expand", onOff(dock.Hovered(), float32(1), 0), ui.Snappy)
-	progress = min(max(progress, 0), 1)
-	labelAlpha := min(max((progress-0.2)/0.8, 0), 1)
-	dock.Width(dockCollapsedW + (dockExpandedW-dockCollapsedW)*progress)
-
+	dock, look := a.dockFrame(c, "dock", h, rows, divs)
 	dock.Children(func() {
-		if dockRow(c, "dock:hist", iconHistory, "历史", a.hubUI.open, pal.strong, labelAlpha) {
+		if dockRow(c, "dock:hist", iconHistory, "历史", a.hubUI.open, pal.strong, look, "") {
 			a.openHubHistory()
 		}
 		ui.Box(c.Key("div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
@@ -1104,33 +1167,7 @@ func (a *app) dock(c *ui.Context, h float32) {
 				ui.Box(c.Key(it.key)).Height(1).Margin(2, 10).Background(pal.hairline)
 				continue
 			}
-			on := it.page == root
-			b := ui.ButtonBase(c.Key("dock:" + it.key)).Row().Height(dockItemH).PaddingX(11).
-				Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(it.label)
-			bg, color := ui.Transparent, pal.muted
-			switch {
-			case on:
-				bg, color = pal.dockActiveBg, pal.strong
-			case b.Hovered():
-				bg, color = pal.dockHoverBg, pal.text
-			}
-			b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 140 * time.Millisecond, Oklab: true}))
-			iconScale := float32(1)
-			switch {
-			case b.Pressed():
-				iconScale = 0.9
-			case b.Hovered():
-				iconScale = 1.1
-			}
-			b.Children(func() {
-				ui.Icon(c, it.icon).Size(22, 22).TextColor(color).AnimatePose(ui.Pose{Scale: iconScale}, ui.Snappy)
-				if labelAlpha > 0.01 {
-					ui.Text(c, it.label).FontSize(13.5).FontWeight(onOff(on, 600, 500)).
-						TextColor(color).SingleLine().Opacity(labelAlpha).
-						AnimatePose(ui.Pose{X: (1 - labelAlpha) * -6}, ui.Snappy)
-				}
-			})
-			if b.Clicked() && it.page != nil {
+			if dockRow(c, "dock:"+it.key, it.icon, it.label, it.page == root, pal.strong, look, "") && it.page != nil {
 				if it.page == a.home && a.isHome(a.cur()) {
 					a.cycleOrbit()
 				} else {
@@ -1162,7 +1199,7 @@ func (a *app) orbitCenterHub(c *ui.Context, w, h float32) {
 		field.Children(func() {
 			ui.Icon(c, iconSearch).Size(16, 16).TextColor(onOff(focused, pal.text, pal.muted))
 			in := ui.TextInputBase(c.Key("orbit-search"), &a.query).Bind(&a.searchBox).Grow(1).
-				Placeholder("搜索…").FontSize(15).Label("搜索")
+				Placeholder(tl("搜索…")).FontSize(15).Label(tl("搜索"))
 			if in.Submitted() {
 				a.orbit.hotOpen = false
 				a.search(a.query)
@@ -1176,7 +1213,7 @@ func (a *app) orbitCenterHub(c *ui.Context, w, h float32) {
 				return
 			}
 			if srcPage != nil && len(srcPage.list) > 0 && !a.orbit.hidden {
-				btn := iconButton(c.Key("orbit-cycle"), iconRefresh, 14, onOff(a.orbit.pendingAdvance, pal.accent, pal.faint), "换一批")
+				btn := refreshIconButton(c.Key("orbit-cycle"), 14, onOff(a.orbit.pendingAdvance, pal.accent, pal.faint), "换一批")
 				if a.orbit.pendingAdvance {
 					btn.Opacity(0.6)
 				} else if btn.Clicked() {
@@ -1199,7 +1236,7 @@ func (a *app) orbitCenterHub(c *ui.Context, w, h float32) {
 			for _, s := range orbitSources {
 				on := a.orbit.source == s.id
 				b := ui.ButtonBase(c.Key("src:" + s.label)).Height(27).PaddingX(12).Radius(14).
-					Center().FocusRing(false).Label(s.label)
+					Center().FocusRing(false).Label(tl(s.label))
 				bg, tc := ui.Transparent, pal.muted
 				switch {
 				case on:
@@ -1209,7 +1246,7 @@ func (a *app) orbitCenterHub(c *ui.Context, w, h float32) {
 					bg, tc = pal.tabHoverBg, pal.text
 				}
 				b.Background(bg).Children(func() {
-					ui.Text(c, s.label).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(tc).SingleLine()
+					ui.Text(c, tl(s.label)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(tc).SingleLine()
 				})
 				if b.Clicked() {
 					a.setOrbitSource(s.id)
@@ -1220,9 +1257,9 @@ func (a *app) orbitCenterHub(c *ui.Context, w, h float32) {
 		if srcPage == nil && spec.needSignIn && a.c != nil {
 			b := ui.ButtonBase(c.Key("orbit-signin-cta")).Margin(12, 0, 0, 0).Height(30).PaddingX(14).Radius(15).
 				Center().Background(pal.pillBg).Border(1, pal.pillBorder).
-				FocusRing(false).Label("扫码登录查看")
+				FocusRing(false).Label(tl("扫码登录查看"))
 			b.Children(func() {
-				ui.Text(c, "登录查看"+spec.label).FontSize(12).FontWeight(500).TextColor(pal.text)
+				ui.Text(c, tl("登录查看"+spec.label)).FontSize(12).FontWeight(500).TextColor(pal.text)
 			})
 			if b.Clicked() {
 				a.openLogin()
@@ -1254,10 +1291,10 @@ func (a *app) orbitPopover(c *ui.Context, hw float32, q string, focused bool) {
 	}
 
 	ui.Column(c.Key("orbit-popover")).Width(min(hw, 400)).Margin(12, 0, 0, 0).Padding(8, 6).Radius(14).
-		Background(pal.popover).Border(1, pal.popoverBd).Label("搜索建议").
+		Background(pal.popover).Border(1, pal.popoverBd).Label(tl("搜索建议")).
 		Shadow(0, 20, 48, -8, pal.searchShadow).Children(func() {
-		if showHub {
-			a.hubSearchRows(c, q, func(w string) {
+		if showHub && q == "" {
+			a.hubRecentRows(c, func(w string) {
 				a.query = w
 				a.orbit.hotOpen = false
 				a.search(w)
@@ -1265,10 +1302,10 @@ func (a *app) orbitPopover(c *ui.Context, hw float32, q string, focused bool) {
 		}
 		if isHot {
 			ui.Row(c).Padding(2, 10, 6, 10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "抖音热搜").FontSize(11).FontWeight(600).TextColor(pal.faint).Grow(1)
-				closeBtn := ui.ButtonBase(c.Key("hot-close")).FocusRing(false).Label("收起热搜")
+				ui.Text(c, tl("抖音热搜")).FontSize(11).FontWeight(600).TextColor(pal.faint).Grow(1)
+				closeBtn := ui.ButtonBase(c.Key("hot-close")).FocusRing(false).Label(tl("收起热搜"))
 				closeBtn.Children(func() {
-					ui.Text(c, "收起").FontSize(11).TextColor(onOff(closeBtn.Hovered(), pal.text, pal.muted))
+					ui.Text(c, tl("收起")).FontSize(11).TextColor(onOff(closeBtn.Hovered(), pal.text, pal.muted))
 				})
 				if closeBtn.Clicked() {
 					a.orbit.hotOpen = false
@@ -1277,7 +1314,7 @@ func (a *app) orbitPopover(c *ui.Context, hw float32, q string, focused bool) {
 		}
 		for i, word := range words {
 			row := ui.Row(c.Key("pop:" + word)).Height(32).PaddingX(10).Gap(10).Radius(8).
-				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(word)
+				AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tl(word))
 			row.HandleInput(func(ev ui.InputEvent) bool {
 				if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
 					a.query = word
@@ -1293,7 +1330,7 @@ func (a *app) orbitPopover(c *ui.Context, hw float32, q string, focused bool) {
 			row.Children(func() {
 				if !isHot {
 					ui.Icon(c, iconSearch).Size(12, 12).TextColor(pal.faint)
-					ui.Text(c, word).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					ui.Text(c, tl(word)).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 					return
 				}
 				rank, col := fmt.Sprint(i+1), pal.faint
@@ -1302,12 +1339,15 @@ func (a *app) orbitPopover(c *ui.Context, hw float32, q string, focused bool) {
 				} else if i < 3 {
 					col = ui.Hex("#ff9f43")
 				}
-				ui.Text(c, rank).FontSize(12).FontWeight(700).TextColor(col).Width(16)
-				ui.Text(c, word).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				ui.Text(c, tl(rank)).FontSize(12).FontWeight(700).TextColor(col).Width(16)
+				ui.Text(c, tl(word)).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				if v := a.hot[i].Value; v > 0 {
-					ui.Text(c, count(v)).FontSize(11).TextColor(pal.faint)
+					ui.Text(c, tl(count(v))).FontSize(11).TextColor(pal.faint)
 				}
 			})
+		}
+		if showHub {
+			a.hubEverywhereRow(c, q)
 		}
 	})
 }
@@ -1351,7 +1391,7 @@ func (a *app) orbitCards(c *ui.Context, w, h float32) {
 			strings.Contains(strings.ToLower(v.Author), q)
 
 		b := ui.ButtonBase(c.Key(fmt.Sprintf("orbit-card:%d:%s", slotIdx, v.ID))).Absolute().Left(r.x).Top(r.y).Size(r.w, r.h).
-			Radius(18).Clip().Background(pal.well).FocusRing(false).Label(v.Desc).Transition(orbitCardMotion(i))
+			Radius(18).Clip().Background(pal.well).FocusRing(false).Label(tl(v.Desc)).Transition(orbitCardMotion(i))
 		hovered := b.Hovered()
 		if hovered {
 			a.img.get(v.Poster) // what the stage shows until the video does, there as it is clicked
@@ -1377,7 +1417,7 @@ func (a *app) orbitCards(c *ui.Context, w, h float32) {
 			} else if v.Duration > 0 || v.IsAlbum() {
 				ui.Row(c).Absolute().Top(10).Left(10).Height(20).PaddingX(7).Radius(6).
 					AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.52)).Children(func() {
-					ui.Text(c, lengthLabel(v)).FontSize(11).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.92))
+					ui.Text(c, tl(lengthLabel(v))).FontSize(11).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.92))
 				})
 			}
 			ui.Box(c.Key("play")).Absolute().Top(10).Right(10).Size(28, 28).Radius(14).
@@ -1392,11 +1432,11 @@ func (a *app) orbitCards(c *ui.Context, w, h float32) {
 					if title == "" {
 						title = "@" + v.Author
 					}
-					ui.Text(c, title).FontSize(onOff(small, float32(12), 13.5)).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.96)).MaxLines(2)
+					ui.Text(c, tl(title)).FontSize(onOff(small, float32(12), 13.5)).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.96)).MaxLines(2)
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "@"+v.Author).FontSize(onOff(small, float32(10.5), 11.5)).TextColor(ui.RGBA(255, 255, 255, 0.74)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						ui.Text(c, tl("@"+v.Author)).FontSize(onOff(small, float32(10.5), 11.5)).TextColor(ui.RGBA(255, 255, 255, 0.74)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 						if when := ago(v.Created, time.Now()); when != "" {
-							ui.Text(c, when).FontSize(onOff(small, float32(10.5), 11.5)).TextColor(ui.RGBA(255, 255, 255, 0.56)).SingleLine()
+							ui.Text(c, tl(when)).FontSize(onOff(small, float32(10.5), 11.5)).TextColor(ui.RGBA(255, 255, 255, 0.56)).SingleLine()
 						}
 					})
 				})

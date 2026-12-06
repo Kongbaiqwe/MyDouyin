@@ -355,7 +355,7 @@ func (a *app) hgCommentsDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	}
 	if feed == nil {
 		ui.Column(c.Key("hg-cm-nil")).Grow(1).Center().Padding(20).Children(func() {
-			ui.Text(c, emptyText).FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl(emptyText)).FontSize(12.5).TextColor(pal.faint)
 		})
 		return
 	}
@@ -363,10 +363,10 @@ func (a *app) hgCommentsDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	if feed.isSeries() && feed.score != "" {
 		ui.Row(c.Key("hg-cm-scorebar")).Padding(2, 14, 8, 14).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Height(22).PaddingX(8).Radius(11).AlignItems(ui.Center).Background(pal.accent.Alpha(0.14)).Children(func() {
-				ui.Text(c, feed.score+" 分").FontSize(11.5).FontWeight(700).TextColor(pal.accent).SingleLine()
+				ui.Text(c, tl(feed.score+" 分")).FontSize(11.5).FontWeight(700).TextColor(pal.accent).SingleLine()
 			})
 			if feed.scoreCount > 0 {
-				ui.Text(c, fmt.Sprintf("%s 人评分", count(int(feed.scoreCount)))).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(fmt.Sprintf("%s 人评分", count(int(feed.scoreCount))))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 			}
 		})
 	}
@@ -409,22 +409,22 @@ func (a *app) hgCommentsDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			ui.Row(c.Key("hg-cm-foot")).Padding(12, 14, 18, 14).Justify(ui.Center).Children(func() {
 				switch {
 				case feed.loading:
-					ui.Text(c, "正在加载评论…").FontSize(12).TextColor(pal.faint)
+					ui.Text(c, tl("正在加载评论…")).FontSize(12).TextColor(pal.faint)
 				case feed.err != "":
 					ui.Column(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, feed.err).FontSize(12).TextColor(pal.faint)
-						if ui.Button(c.Key("hg-cm-retry"), "重试").Clicked() {
+						ui.Text(c, tl(feed.err)).FontSize(12).TextColor(pal.faint)
+						if ui.Button(c.Key("hg-cm-retry"), tl("重试")).Clicked() {
 							a.hgLoadCommentFeed(feed, len(feed.items) == 0)
 						}
 					})
 				case feed.hasMore:
-					if ui.Button(c.Key("hg-cm-more"), "加载更多评论").Clicked() {
+					if ui.Button(c.Key("hg-cm-more"), tl("加载更多评论")).Clicked() {
 						a.hgLoadCommentFeed(feed, false)
 					}
 				case len(feed.items) == 0:
-					ui.Text(c, emptyText).FontSize(12.5).TextColor(pal.faint)
+					ui.Text(c, tl(emptyText)).FontSize(12.5).TextColor(pal.faint)
 				default:
-					ui.Text(c, "已经到底了").FontSize(11.5).TextColor(pal.faint)
+					ui.Text(c, tl("已经到底了")).FontSize(11.5).TextColor(pal.faint)
 				}
 			})
 		}
@@ -438,10 +438,10 @@ func (a *app) hgCommentContent(c *ui.Context, cm hg.Comment, size float32, isRep
 		if isReply && cm.ReplyTo != "" {
 			who += " ▸ " + cm.ReplyTo
 		}
-		ui.Text(c, who).FontSize(nameSize).FontWeight(600).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, tl(who)).FontSize(nameSize).FontWeight(600).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
 		if cm.Score != "" {
 			ui.Row(c).Height(18).PaddingX(6).Radius(9).AlignItems(ui.Center).Background(pal.accent.Alpha(0.14)).Children(func() {
-				ui.Text(c, cm.Score+"分").FontSize(11).FontWeight(700).TextColor(pal.accent).SingleLine()
+				ui.Text(c, tl(cm.Score+"分")).FontSize(11).FontWeight(700).TextColor(pal.accent).SingleLine()
 			})
 		}
 	})
@@ -449,23 +449,23 @@ func (a *app) hgCommentContent(c *ui.Context, cm hg.Comment, size float32, isRep
 	if cm.Text != "" {
 		spans, pics := a.emojiSpans(cm.Text, size, 0)
 		if len(pics) == 0 {
-			ui.Text(c, cm.Text).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text)
+			ui.Text(c, tl(cm.Text)).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Selectable()
 		} else {
-			ui.RichText(c, spans...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Label(cm.Text).DrawObjects(pics.draw)
+			ui.RichText(c, spans...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Label(tl(cm.Text)).DrawObjects(pics.draw).Selectable()
 		}
 	}
 
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 		when := ago(cm.CreatedAt, time.Now())
 		if when != "" {
-			ui.Text(c, when).FontSize(cmSmall).TextColor(pal.faint).SingleLine().Grow(1)
+			ui.Text(c, tl(when)).FontSize(cmSmall).TextColor(pal.faint).SingleLine().Grow(1)
 		} else {
 			ui.Spacer(c)
 		}
 		if cm.Likes > 0 {
 			ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconHeart).Size(13, 13).TextColor(pal.faint)
-				ui.Text(c, count(int(cm.Likes))).FontSize(cmSmall).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(count(int(cm.Likes)))).FontSize(cmSmall).TextColor(pal.faint).SingleLine()
 			})
 		}
 	})
@@ -475,12 +475,12 @@ func (a *app) hgReplyActions(c *ui.Context, f *hgCommentFeed, cm hg.Comment) {
 	th := f.threads[cm.ID]
 	open := th != nil && th.open
 	if open && th.err != "" {
-		ui.Text(c, th.err).FontSize(cmLink).TextColor(pal.faint)
+		ui.Text(c, tl(th.err)).FontSize(cmLink).TextColor(pal.faint)
 	}
 	link := func(key, label string) bool {
-		b := ui.ButtonBase(c.Key(key)).Padding(2, 4).Radius(4).FocusRing(false).Cursor(ui.CursorPointer).Label(label)
+		b := ui.ButtonBase(c.Key(key)).Padding(2, 4).Radius(4).FocusRing(false).Cursor(ui.CursorPointer).Label(tl(label))
 		b.Children(func() {
-			ui.Text(c, label).FontSize(cmLink).FontWeight(600).TextColor(onOff(b.Hovered(), pal.accent, pal.muted)).SingleLine()
+			ui.Text(c, tl(label)).FontSize(cmLink).FontWeight(600).TextColor(onOff(b.Hovered(), pal.accent, pal.muted)).SingleLine()
 		})
 		return b.Clicked()
 	}
@@ -499,7 +499,7 @@ func (a *app) hgReplyActions(c *ui.Context, f *hgCommentFeed, cm hg.Comment) {
 				a.hgToggleCommentReplies(f, cm)
 			}
 		case th.loading:
-			ui.Text(c, "载入回复中…").FontSize(11.5).TextColor(pal.faint)
+			ui.Text(c, tl("载入回复中…")).FontSize(11.5).TextColor(pal.faint)
 		default:
 			if th.err != "" {
 				if link("rretry:"+cm.ID, "重试") {
@@ -523,12 +523,12 @@ func (a *app) hgDetailReviewsSection(c *ui.Context, h *hgApp, p *hgPage) {
 		return
 	}
 	f := p.reviews
-	ui.Column(c.Key("hg-detail-reviews:"+p.seriesID)).Gap(12).Children(func() {
+	ui.Column(c.Key("hg-detail-reviews:" + p.seriesID)).Gap(12).Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "剧评").FontSize(15).FontWeight(700).TextColor(pal.strong)
+			ui.Text(c, tl("剧评")).FontSize(15).FontWeight(700).TextColor(pal.strong)
 			if f.score != "" {
 				ui.Row(c).Height(22).PaddingX(8).Radius(11).AlignItems(ui.Center).Background(pal.accent.Alpha(0.14)).Children(func() {
-					ui.Text(c, f.score+" 分").FontSize(11.5).FontWeight(700).TextColor(pal.accent).SingleLine()
+					ui.Text(c, tl(f.score+" 分")).FontSize(11.5).FontWeight(700).TextColor(pal.accent).SingleLine()
 				})
 			}
 			var meta []string
@@ -539,25 +539,25 @@ func (a *app) hgDetailReviewsSection(c *ui.Context, h *hgApp, p *hgPage) {
 				meta = append(meta, fmt.Sprintf("%s 条剧评", count(int(f.total))))
 			}
 			if len(meta) > 0 {
-				ui.Text(c, strings.Join(meta, " · ")).FontSize(12).TextColor(pal.muted).SingleLine()
+				ui.Text(c, tl(strings.Join(meta, " · "))).FontSize(12).TextColor(pal.muted).SingleLine()
 			}
 		})
 
 		if f.err != "" && len(f.items) == 0 {
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(12).Radius(12).Background(pal.raised).Border(1, pal.hairline).Children(func() {
-				ui.Text(c, f.err).FontSize(12.5).TextColor(pal.muted).Grow(1)
-				if ui.Button(c.Key("hg-rev-retry"), "重试").Clicked() {
+				ui.Text(c, tl(f.err)).FontSize(12.5).TextColor(pal.muted).Grow(1)
+				if ui.Button(c.Key("hg-rev-retry"), tl("重试")).Clicked() {
 					a.hgLoadCommentFeed(f, true)
 				}
 			})
 			return
 		}
 		if f.loading && len(f.items) == 0 {
-			ui.Text(c, "正在加载剧评…").FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl("正在加载剧评…")).FontSize(12.5).TextColor(pal.faint)
 			return
 		}
 		if len(f.items) == 0 {
-			ui.Text(c, "暂无剧评").FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl("暂无剧评")).FontSize(12.5).TextColor(pal.faint)
 			return
 		}
 
@@ -575,7 +575,7 @@ func (a *app) hgDetailReviewsSection(c *ui.Context, h *hgApp, p *hgPage) {
 					if th != nil && th.open && len(th.items) > 0 {
 						ui.Column(c).Padding(6, 0, 2, 42).Gap(8).Children(func() {
 							for _, rep := range th.items {
-								ui.Row(c.Key("hgrevrep:"+rep.ID)).Gap(8).AlignItems(ui.Start).Children(func() {
+								ui.Row(c.Key("hgrevrep:" + rep.ID)).Gap(8).AlignItems(ui.Start).Children(func() {
 									a.hgAvatar(c, h, rep.AvatarURL, rep.Author, 22)
 									ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 										a.hgCommentContent(c, rep, 12.5, true)
@@ -594,10 +594,10 @@ func (a *app) hgDetailReviewsSection(c *ui.Context, h *hgApp, p *hgPage) {
 		})
 
 		if f.loading {
-			ui.Text(c, "正在加载更多剧评…").FontSize(12).TextColor(pal.faint)
+			ui.Text(c, tl("正在加载更多剧评…")).FontSize(12).TextColor(pal.faint)
 		} else if f.hasMore {
 			ui.Row(c).Children(func() {
-				if ui.Button(c.Key("hg-rev-more"), "查看更多剧评").Clicked() {
+				if ui.Button(c.Key("hg-rev-more"), tl("查看更多剧评")).Clicked() {
 					a.hgLoadCommentFeed(f, false)
 				}
 			})

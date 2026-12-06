@@ -403,7 +403,7 @@ func TestHGFeedEOFContinuesOnceThenStartsNextSeasonAtZero(t *testing.T) {
 }
 
 func TestHGFeedFinalSeasonSkipsUnavailableRecommendation(t *testing.T) {
-	for _, entry := range []string{"EOF", "down", "down from unavailable"} {
+	for _, entry := range []string{"EOF", "down"} {
 		t.Run(entry, func(t *testing.T) { testHGFeedUnavailableRecommendation(t, entry) })
 	}
 }
@@ -438,14 +438,11 @@ func testHGFeedUnavailableRecommendation(t *testing.T, entry string) {
 		hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
 		a.hgTick(hp, time.Minute, time.Minute)
 	} else {
-		if entry == "down from unavailable" {
-			hp.feed.failures = hgFeedMaxFailures - 1
+		a.hgNavigatePlayer(1)
+		if a.hg.player != hp || hp.series.ID != "final" || hp.epIdx != 1 || hp.feed.advance {
+			t.Fatal("Down at the last episode changed series")
 		}
-		a.hgNavigatePlayer(1)
-	}
-	if entry == "down from unavailable" {
-		hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "empty" && hp.feed.stopped })
-		a.hgNavigatePlayer(1)
+		return
 	}
 	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "next" && a.hg.player.pl.vp != nil })
 	if !a.hg.player.viewing || a.hgActiveFeed().index != 2 {
@@ -498,7 +495,7 @@ func TestHGFeedAutoplayOffDuringSeasonLoadStopsCurrentEpisode(t *testing.T) {
 		t.Fatalf("autoplay change was ignored: series=%s seasonAdvance=%v finished=%v paused=%v", hp.series.ID, hp.seasonAdvance, hp.finished, hp.paused)
 	}
 	hp.lastNav = time.Time{}
-	a.hgNavigatePlayer(1)
+	a.hgNextSeason(hp)
 	hgFeedWait(t, a, func() bool { return hp.series.ID == "season-two" && hp.pl.vp != nil })
 }
 
@@ -521,13 +518,6 @@ func testHGViewingSeasonChain(t *testing.T, manual bool) {
 	if err := a.hg.hist.RecordProgress(hg.Series{ID: "season-two"}, hg.Episode{ID: "season-two-2", Index: 2}, 20*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	nextEpisode := 0
-	if manual {
-		if err := a.hg.hist.RecordProgress(hg.Series{ID: "another"}, hg.Episode{ID: "another-2", Index: 2}, 15*time.Second); err != nil {
-			t.Fatal(err)
-		}
-		nextEpisode = 1
-	}
 	a.hgEnsureFeed("channel")
 	hgFeedWait(t, a, func() bool { return a.hg.player.pl.vp != nil })
 	hp := a.hg.player
@@ -545,6 +535,13 @@ func testHGViewingSeasonChain(t *testing.T, manual bool) {
 		a.hgTick(hp, time.Minute, time.Minute)
 	}
 	for expected := range 2 {
+		if manual && expected == 1 {
+			advance()
+			if hp.series.ID != "season-one" || hp.epIdx != 1 || hp.seasonAdvance {
+				t.Fatal("Down at the last episode changed season")
+			}
+			return
+		}
 		advance()
 		hgFeedWait(t, a, func() bool {
 			return hp.viewing && hp.pl.vp != nil && ((expected == 0 && hp.epIdx == 1) || (expected == 1 && hp.series.ID == "season-two"))
@@ -559,21 +556,9 @@ func testHGViewingSeasonChain(t *testing.T, manual bool) {
 	advance()
 	hgFeedWait(t, a, func() bool { return hp.epIdx == 1 && hp.pl.vp != nil })
 	advance()
-	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "another" && a.hg.player.pl.vp != nil })
-	if len(a.hg.stack) != 1 || !a.hg.player.viewing || a.hg.player.epIdx != nextEpisode {
-		t.Fatal("season chain did not continue into the next recommendation in viewing mode")
-	}
-	prefs := hg.DefaultFeedPreferences()
-	prefs.AutoPlay = false
-	if err := hg.WriteFeedPreferences(a.hgDir(), prefs); err != nil {
-		t.Fatal(err)
-	}
-	hp = a.hg.player
-	a.hgTick(hp, hp.at(), time.Minute)
-	hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
-	a.hgTick(hp, time.Minute, time.Minute)
-	if !hp.finished || !hp.paused || hp.epIdx != nextEpisode || a.toast != "本集播放完毕" {
-		t.Fatal("disabled autoplay advanced playback")
+	hgFeedWait(t, a, func() bool { return a.toast == "下一季尚未上线" })
+	if a.hg.player != hp || hp.series.ID != "season-two" || !hp.finished || !hp.paused {
+		t.Fatal("an unreleased next season should stop playback")
 	}
 }
 

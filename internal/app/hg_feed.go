@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"time"
@@ -1182,29 +1183,28 @@ func (a *app) hgFinishFeedSeason(hp *hgPlayer) {
 	if hp.seasonAutoPlay && !a.hgReadFeedPreferences().AutoPlay {
 		return
 	}
-	for i, season := range hp.seasons {
-		if season.SeriesID == hp.series.ID {
-			for _, next := range hp.seasons[i+1:] {
-				if next.SeriesID == "" || next.SeriesID == hp.series.ID || next.IsUpcoming() {
-					continue
-				}
-				f.seen[next.SeriesID] = true
-				for index := f.shown + 1; index < len(f.items); index++ {
-					if f.items[index].ID == next.SeriesID {
-						f.items = slices.Delete(f.items, index, index+1)
-						if index < f.retained {
-							f.retained--
-						}
-						break
-					}
-				}
-				f.clearWarm()
-				hp.firstFromStart = true
-				a.hgPlayerSwitchSeason(next)
-				return
-			}
-			break
+	if a.hgNextSeasonOff {
+		return
+	}
+	if next, index, ok := hgNextSeason(hp.seasons, hp.series.ID); ok {
+		if next.IsUpcoming() {
+			a.toast = tl("下一季尚未上线")
+			return
 		}
+		f.seen[next.SeriesID] = true
+		for index := f.shown + 1; index < len(f.items); index++ {
+			if f.items[index].ID == next.SeriesID {
+				f.items = slices.Delete(f.items, index, index+1)
+				if index < f.retained {
+					f.retained--
+				}
+				break
+			}
+		}
+		f.clearWarm()
+		a.hgPlayerSwitchSeason(next, true)
+		a.toast = fmt.Sprintf(tl("已自动连播下一季：第%d季"), index+1)
+		return
 	}
 	f.advance = true
 	f.advanceFromSkip = false

@@ -39,7 +39,7 @@ func TestListEpisodesCarriesPublicCounts(t *testing.T) {
 	}))
 	defer srv.Close()
 	sc, err := sdk.NewClient(sdk.Options{
-		Transport:      episodeDetailTransport{Transport: newDirectTransport()},
+		Transport:      episodeDetailTransport{Transport: newSDKTransport(true)},
 		ProfileStore:   memstore.New(),
 		APIOrigin:      srv.URL,
 		RegisterOrigin: srv.URL,

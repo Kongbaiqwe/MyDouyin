@@ -302,7 +302,7 @@ func (a *app) biliPGCView(c *ui.Context, b *biliApp) {
 	if b.pgcType <= 0 {
 		b.pgcType = 1
 	}
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 	ui.Column(c.Key("bili-pgc-header")).Padding(8, inset+barGutter, 0, inset).Children(func() {
 		ui.Row(c.Key("bili-pgc-cats")).Height(42).Gap(22).AlignItems(ui.Center).Children(func() {
@@ -312,7 +312,7 @@ func (a *app) biliPGCView(c *ui.Context, b *biliApp) {
 				}
 			}
 			ui.Spacer(c)
-			ui.Text(c, "番剧影视索引").FontSize(12).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl("番剧影视索引")).FontSize(12).TextColor(pal.faint).SingleLine()
 		})
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 	})
@@ -331,7 +331,7 @@ func (a *app) biliPGCGrid(c *ui.Context, b *biliApp, key string, l *biliPGCList,
 	if l == nil {
 		return
 	}
-	w, _ := c.Size()
+	w, _ := a.roomSize(c)
 	inset := biliPageInset(w)
 	inner := max(480, w-contentLeft-inset*2-barGutter)
 	cols := max(4, min(6, int((inner+18)/(178+18))))
@@ -368,7 +368,7 @@ func (a *app) biliPGCGrid(c *ui.Context, b *biliApp, key string, l *biliPGCList,
 					txt = "没有更多了"
 				}
 				if txt != "" {
-					ui.Text(c, txt).FontSize(12.5).TextColor(pal.faint)
+					ui.Text(c, tl(txt)).FontSize(12.5).TextColor(pal.faint)
 				}
 			})
 			return
@@ -388,9 +388,9 @@ func (a *app) biliPGCGrid(c *ui.Context, b *biliApp, key string, l *biliPGCList,
 }
 
 func (a *app) biliPGCCard(c *ui.Context, b *biliApp, s bili.PGCSeason) ui.Element {
-	card := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(7).FocusRing(false).Label(s.Title)
+	card := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(7).FocusRing(false).Label(tl(s.Title))
 	card.Children(func() {
-		poster := ui.Box(c).AspectRatio(3.0 / 4.0).Radius(6).Clip().Background(pal.well).
+		poster := ui.Box(c).AspectRatio(3.0/4.0).Radius(6).Clip().Background(pal.well).
 			Border(1, onOff(card.Hovered(), pal.cardHoverBd, pal.cardBorder))
 		poster.Children(func() {
 			if bmp := b.img.getSized(bili.ResizeImageURL(s.Cover, 360, 480), coverEdge); bmp != nil {
@@ -398,25 +398,25 @@ func (a *app) biliPGCCard(c *ui.Context, b *biliApp, s bili.PGCSeason) ui.Elemen
 			}
 			if s.Badge != "" {
 				ui.Box(c).Absolute().Top(6).Right(6).Padding(2, 6).Radius(4).Background(pal.accent).Children(func() {
-					ui.Text(c, s.Badge).FontSize(10).FontWeight(700).TextColor(white).SingleLine()
+					ui.Text(c, tl(s.Badge)).FontSize(10).FontWeight(700).TextColor(white).SingleLine()
 				})
 			}
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(20, 8, 6, 8).Gap(6).AlignItems(ui.Center).
 				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.78), 180).Children(func() {
 				if s.IndexShow != "" {
-					ui.Text(c, s.IndexShow).FontSize(11).FontWeight(500).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					ui.Text(c, tl(s.IndexShow)).FontSize(11).FontWeight(500).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				} else {
 					ui.Spacer(c)
 				}
 				if s.Score != "" {
-					ui.Text(c, s.Score).FontSize(12).FontWeight(800).TextColor(ui.Hex("#ffb020")).SingleLine()
+					ui.Text(c, tl(s.Score)).FontSize(12).FontWeight(800).TextColor(ui.Hex("#ffb020")).SingleLine()
 				}
 			})
 		})
-		ui.Text(c, s.Title).FontSize(14).FontWeight(500).
+		ui.Text(c, tl(s.Title)).FontSize(14).FontWeight(500).
 			TextColor(onOff(card.Hovered(), pal.accent, pal.strong)).MaxLines(2)
 		if sub := biliFirstNonEmpty(s.SeasonType, s.Areas); sub != "" {
-			ui.Text(c, sub).FontSize(12).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl(sub)).FontSize(12).TextColor(pal.faint).SingleLine()
 		}
 	})
 	if card.Clicked() {

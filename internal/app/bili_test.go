@@ -237,7 +237,7 @@ func (s *stubBiliService) ResolveShortLink(ctx context.Context, rawURL string) (
 	}
 	return rawURL, nil
 }
-func (s *stubBiliService) MediaClient() *http.Client                          { return nil }
+func (s *stubBiliService) MediaClient() *http.Client { return nil }
 
 func (s *stubBiliService) LoggedIn() bool {
 	s.mu.Lock()
@@ -690,7 +690,6 @@ func newBiliTestApp(t *testing.T, svc bili.Service) (*app, *ui.Tester, *biliOpen
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(dir, "settings.json"),
 		volume:       1,
-		speed:        1,
 		newBiliService: func(bili.Config) bili.Service {
 			return svc
 		},
@@ -727,7 +726,6 @@ func TestBiliModeSwitchLazyInitAndPersistence(t *testing.T) {
 		posted:       make(chan func(), 64),
 		settingsFile: settingsPath,
 		volume:       1,
-		speed:        1,
 		newBiliService: func(bili.Config) bili.Service {
 			initCalls++
 			return svc
@@ -1885,7 +1883,9 @@ func TestBiliHistoryTwoColumnsResumes(t *testing.T) {
 		{Video: bili.Video{AID: 2, BVID: "BV1hs0000002", CID: 12, Title: "看完了的视频", Duration: 5 * time.Minute}, Progress: -1, Business: "archive"},
 	}
 	svc := &stubBiliService{loggedIn: true, account: bili.Account{MID: 1, Name: "我"},
-		historyFn: func(context.Context, bili.HistoryCursor) (bili.HistoryPage, error) { return bili.HistoryPage{Items: items}, nil }}
+		historyFn: func(context.Context, bili.HistoryCursor) (bili.HistoryPage, error) {
+			return bili.HistoryPage{Items: items}, nil
+		}}
 	a, tt, _ := newBiliTestApp(t, svc)
 	a.switchMode(modeBili)
 	tt.SetSize(1620, 900)
@@ -2000,7 +2000,7 @@ func TestBiliLongDescScrollsUnderStage(t *testing.T) {
 	}
 	a.bili.player.video.Desc = b.String() + "简介最后一行"
 	tt.Frame()
-	if err := tt.Click("简介"); err != nil {
+	if err := tt.Click("展开"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

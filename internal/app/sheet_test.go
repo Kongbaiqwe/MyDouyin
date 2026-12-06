@@ -269,7 +269,7 @@ func TestSearchPromptAskedOnce(t *testing.T) {
 	p := stub("推荐", 1)
 	a := withRoots(&app{c: c, pages: []*page{p}, posted: make(chan func(), 64)})
 	sh := &sheet{done: true, v: dy.Video{ID: "v"}}
-	tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh) }, 1100, 760)
+	tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh, 400) }, 1100, 760)
 	drain(t, a, func() bool { return sh.searchPrompt.Word != "" })
 	tt.Frame()
 	tt.Frame()
@@ -289,9 +289,9 @@ func TestSearchPromptAskedOnce(t *testing.T) {
 func TestSheetTabsFitNarrowPanel(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	sh := &sheet{total: 123456, done: true, v: dy.Video{ID: "v", AuthorID: "au", Mix: dy.Mix{ID: "m", Name: "某剧"}}}
-	labels := []string{"评论 " + count(sh.total), "合集", "TA的作品", "相关推荐", "关闭评论"}
+	labels := []string{"TA的作品", "评论 " + count(sh.total), "合集", "相关推荐", "关闭评论"}
 	widths := func(winW int) []ui.Rect {
-		tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh) }, winW, 760)
+		tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh, sideW(float32(winW))) }, winW, 760)
 		var rs []ui.Rect
 		for _, l := range labels {
 			r, ok := tt.Find(l)
@@ -318,7 +318,7 @@ func TestSheetTabsFitNarrowPanel(t *testing.T) {
 		t.Errorf("close button squeezed to %+v", r)
 	}
 	a.mode = modeTikTok
-	tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh) }, 1100, 760)
+	tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh, 340) }, 1100, 760)
 	if tt.HasText("合集") || tt.HasText("相关推荐") || !tt.HasText("TA的作品") {
 		t.Fatalf("TikTok tabs: %q", tt.Texts())
 	}
@@ -401,7 +401,7 @@ func TestSheetTabsDissolve(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 			sh := &sheet{done: true, v: dy.Video{ID: "v", AuthorID: "au", Mix: dy.Mix{ID: "m", Name: "某剧"}}}
-			tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh) }, 1100, 760)
+			tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh, 340) }, 1100, 760)
 			idle(t, tt)
 			for i, l := range tc.clicks {
 				if i > 0 {
@@ -463,7 +463,7 @@ func TestWorksTab(t *testing.T) {
 	drain(t, a, func() bool { return len(f.items) == 4 })
 	tt := ui.NewTester(func(c *ui.Context) {
 		if a.sheet != nil {
-			a.commentPanel(c, a.sheet)
+			a.commentPanel(c, a.sheet, 340)
 		}
 	}, 1100, 760)
 	drain(t, a, func() bool { return f.profile.Followers > 0 })
@@ -538,7 +538,7 @@ func TestSheetHeadsReadInBothThemes(t *testing.T) {
 			sh.tab = tc.tab
 			f := sh.feed(tc.tab)
 			f.done = true
-			tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh) }, 1100, 760)
+			tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh, 340) }, 1100, 760)
 			idle(t, tt)
 			img := tt.Image()
 			sx := float32(img.Bounds().Dx()) / 1100
@@ -569,7 +569,7 @@ func TestSubLineKeepsLikes(t *testing.T) {
 	long := "@" + strings.Repeat("很长的作者名字", 8)
 	sh := &sheet{done: true, tab: sheetTabRelated, v: dy.Video{ID: "v"}}
 	sh.rel = &sheetFeed{done: true, items: []dy.Video{{ID: "r", Desc: "相关", Author: long[1:], Likes: 123456}}}
-	tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh) }, 1100, 760)
+	tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh, 340) }, 1100, 760)
 	name, ok1 := tt.Find(long)
 	likes, ok2 := tt.Find("♥ " + count(123456))
 	if !ok1 || !ok2 || likes.X+likes.W > 340 || likes.X < name.X+name.W || likes.Y > name.Y+name.H/2 || name.H > likes.H*1.5 {
@@ -665,7 +665,7 @@ func BenchmarkCommentPanel(b *testing.B) {
 	for _, tab := range []sheetTab{sheetTabComments, sheetTabMix} {
 		b.Run(sheetTabs[tab].label, func(b *testing.B) {
 			sh.tab = tab
-			tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh) }, 1100, 760)
+			tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh, 400) }, 1100, 760)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {

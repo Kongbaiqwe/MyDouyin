@@ -73,7 +73,8 @@ func TestHGViewingNextButtonContinuesAfterEmptyFailureCap(t *testing.T) {
 	hp := a.hg.player
 	a.hgEnterViewing(hp)
 	hp.feed.failures = hgFeedMaxFailures - 1
-	a.hgNavigatePlayer(1)
+	hp.pl.vp.(*fakeHGVideoPlayer).setErr(io.EOF)
+	a.hgTick(hp, time.Minute, time.Minute)
 	hgFeedWait(t, a, func() bool { return a.hg.player.series.ID == "empty" && hp.feed.stopped })
 	t.Logf("at cap: index=%d failures=%d episodes=%d", hp.feed.index, hp.feed.failures, len(a.hg.player.episodes))
 	tt := ui.NewTester(func(c *ui.Context) {
@@ -124,7 +125,7 @@ func TestHGViewingManualSeasonKeepsUnavailableError(t *testing.T) {
 	if !hp.skipUnavailable {
 		t.Fatal("automatic recommendation lost its skip flag before stream resolution")
 	}
-	a.hgPlayerSwitchSeason(hg.Season{SeriesID: "second-season"})
+	a.hgPlayerSwitchSeason(hg.Season{SeriesID: "second-season"}, false)
 	hgFeedWait(t, a, func() bool { return hp.feed.stopped || a.hg.player != hp || hp.series.ID != "second-season" })
 	t.Logf("after manual season: series=%s index=%d stopped=%v errKind=%d skipUnavailable=%v",
 		a.hg.player.series.ID, hp.feed.index, hp.feed.stopped, a.hg.player.errInfo.Kind, hp.skipUnavailable)

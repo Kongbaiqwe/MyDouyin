@@ -2,13 +2,16 @@ package dy
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -161,11 +164,13 @@ func (c *Client) imCall(path string, cmd int, body pb) ([]byte, error) {
 }
 
 // Chat is a conversation of direct messages, with the messages the inbox
-// holds of it, oldest first.
+// holds of it, oldest first. A group chat's Peer is the group, its name and
+// picture, with no ID.
 type Chat struct {
-	ID   string
-	Peer User
-	Msgs []Message
+	ID    string
+	Group bool
+	Peer  User
+	Msgs  []Message
 }
 
 // Message is a direct message. Tip marks Douyin's own notes in a chat, as
@@ -174,6 +179,7 @@ type Chat struct {
 type Message struct {
 	ID        uint64
 	Mine, Tip bool
+	Sender    User // in a group chat, who sent one not the user's
 	Text      string
 	Share     Share // what it shares, its ID "" for none
 	Sticker   *Sticker
@@ -283,6 +289,12 @@ func mergeMessage(dst *Message, src Message) {
 		dst.Time = src.Time
 	}
 	dst.Share = mergeShare(dst.Share, src.Share)
+	if dst.Sender.ID == "" {
+		dst.Sender = src.Sender
+	}
+	if dst.Sticker == nil {
+		dst.Sticker = src.Sticker
+	}
 }
 
 func shareFields(s Share) int {
@@ -324,10 +336,11 @@ func last(ch Chat) time.Time {
 }
 
 // chat decodes a conversation of the inbox: its info (1), whose
-// participants (6.1) hold uids (1) and sec_uids (5), and its messages (2):
-// the server message ID (3), sender's uid (7), content (8), time in ms (10) and type
-// (6): 1 Douyin's tips, 7 text, 8 a shared video, 77 a shared 图文 post,
-// 105 a shared comment with its video, others shares and cards.
+// participants (6.1) hold uids (1) and sec_uids (5), and whose group
+// groupInfo reads, and its messages (2): the sender's uid (7) and sec_uid
+// (14), the content (8), the time in ms (10) and the type (6): 1 Douyin's
+// tips, 5 stickers, 7 text, 8 a shared video, 77 a shared 图文 post, 105 a
+// shared comment with its video, others shares and cards.
 func chat(b []byte, mySecUID string) (Chat, error) {
 	var ch Chat
 	var myUID uint64
@@ -342,6 +355,9 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		info, err := fields(p.raw)
 		if err != nil {
 			return ch, err
+		}
+		if g, ok, _ := groupInfo(info); ok {
+			ch.Group, ch.Peer = true, User{Name: cmp.Or(g.Name, "群聊"), Avatar: g.Avatar}
 		}
 		for _, x := range info {
 			switch x.n {
@@ -366,14 +382,14 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 					}
 					if sec == mySecUID {
 						myUID = uid
-					} else {
+					} else if !ch.Group {
 						ch.Peer.ID = sec
 					}
 				}
 			}
 		}
 	}
-	if ch.Peer.ID == "" && myUID != 0 { // a chat with oneself, as sharing a video to oneself makes
+	if !ch.Group && ch.Peer.ID == "" && myUID != 0 { // a chat with oneself, as sharing a video to oneself makes
 		ch.Peer.ID = mySecUID
 	}
 	for _, p := range parts {
@@ -387,6 +403,7 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		var m Message
 		var kind, from uint64
 		var content []byte
+		var sender string
 		for _, x := range ms {
 			switch x.n {
 			case 3:
@@ -399,21 +416,26 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 				content = x.raw
 			case 10:
 				m.Time = time.UnixMilli(int64(x.v))
+			case 14:
+				sender = string(x.raw)
 			}
 		}
 		var body struct {
 			Text, Tips string
-			Template   []struct{ Key, Name string } // fills the tips' {{key}}s
-			ItemID     string                       `json:"itemId"` // a shared work's
-			Title      string                       `json:"content_title"`
-			Cover      addr                         `json:"cover_url"`
-			Comment    string                       // a shared comment's, on the work
-			Commenter  string                       `json:"comment_user_name"`
-			AweType    int                          `json:"aweType"`
-			Name       string                       `json:"display_name"`
-			Width      int                          `json:"width"`
-			Height     int                          `json:"height"`
-			URL        struct {
+			Template   []struct {
+				Key  any
+				Name string
+			} // fills the tips' {{key}}s; a key is a number, as {"key":0}, or a string
+			ItemID    string `json:"itemId"` // a shared work's
+			Title     string `json:"content_title"`
+			Cover     addr   `json:"cover_url"`
+			Comment   string // a shared comment's, on the work
+			Commenter string `json:"comment_user_name"`
+			AweType   int    `json:"aweType"`
+			Name      string `json:"display_name"`
+			Width     int    `json:"width"`
+			Height    int    `json:"height"`
+			URL       struct {
 				addr
 				URI string `json:"uri"`
 			} `json:"url"`
@@ -423,7 +445,7 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		}
 		json.Unmarshal(content, &body)
 		for _, t := range body.Template {
-			body.Tips = strings.ReplaceAll(body.Tips, "{{"+t.Key+"}}", t.Name)
+			body.Tips = strings.ReplaceAll(body.Tips, "{{"+fmt.Sprint(t.Key)+"}}", t.Name)
 		}
 		switch {
 		case kind == 1 || body.Tips != "":
@@ -432,7 +454,7 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 			m.Text = strings.TrimSpace("[表情] " + body.Name)
 			var urls []string
 			if body.AweType == 507 {
-				urls = append(urls, body.URL.URI)
+				urls = append(urls, body.URL.URI) // the interactive emoji's still image
 			}
 			urls = append(urls, body.URL.URLs...)
 			urls = append(urls, body.Animate.Static.URLs...)
@@ -446,7 +468,9 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 					m.Sticker.URLs = append(m.Sticker.URLs, raw)
 				}
 			}
-		case body.ItemID != "" && (kind == 8 || kind == 77 || kind == 105):
+		case body.Text != "":
+			m.Text = body.Text
+		case body.ItemID != "":
 			m.Share = Share{ID: body.ItemID, Album: kind == 77, Title: strings.TrimSpace(body.Title), Cover: body.Cover.first(),
 				Comment: body.Comment, Commenter: body.Commenter}
 			switch {
@@ -457,59 +481,168 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 			default:
 				m.Text = strings.TrimSpace("[视频] " + m.Share.Title)
 			}
-		case body.Text != "":
-			m.Text = body.Text
 		default:
 			m.Text = "[分享或卡片，请在抖音里查看]"
 		}
 		if m.Text == "" {
 			continue
 		}
-		m.Mine = myUID != 0 && from == myUID
+		m.Mine = sender != "" && sender == mySecUID || myUID != 0 && from == myUID
+		if ch.Group && !m.Mine && !m.Tip {
+			m.Sender.ID = sender
+		}
 		ch.Msgs = append(ch.Msgs, m)
 	}
 	return ch, nil
 }
 
-// names fills in the chats' peers' names and pictures, which the inbox
-// leaves out, as the web page asks for them.
+// names fills in the names and pictures of the chats' peers and of who sent
+// a group chat's messages, which the inbox leaves out, as the web page asks
+// for them.
 func (c *Client) names(chats []Chat, me User) error {
 	var ids []string
+	for _, ch := range chats {
+		ids = append(ids, ch.Peer.ID)
+		for _, m := range ch.Msgs {
+			ids = append(ids, m.Sender.ID)
+		}
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	ids = slices.DeleteFunc(ids, func(id string) bool { return id == "" || id == me.ID })
+	users, err := c.imUsers(ids)
+	name := func(u *User) {
+		if u.ID == me.ID {
+			*u = me
+		} else if got, ok := users[u.ID]; ok {
+			u.Name, u.Avatar = got.Nickname, got.Avatar.first()
+		}
+	}
 	for i := range chats {
-		peer := &chats[i].Peer
-		switch peer.ID {
-		case me.ID:
-			*peer = me
-		case "":
-		default:
-			ids = append(ids, peer.ID)
+		name(&chats[i].Peer)
+		for j := range chats[i].Msgs {
+			name(&chats[i].Msgs[j].Sender)
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	list, _ := json.Marshal(ids)
-	b, err := c.call("POST", "/aweme/v1/web/im/user/info/", "", "sec_user_ids="+url.QueryEscape(string(list)))
-	if err != nil {
-		return err
-	}
-	var r struct {
-		status
-		Data []struct {
-			SecUID   string `json:"sec_uid"`
-			Nickname string
-			Avatar   addr `json:"avatar_thumb"`
-		}
-	}
-	if err := json.Unmarshal(b, &r); err != nil {
-		return fmt.Errorf("dy: im/user/info: %w", err)
-	}
-	for _, u := range r.Data {
-		for i := range chats {
-			if chats[i].Peer.ID == u.SecUID {
-				chats[i].Peer.Name, chats[i].Peer.Avatar = u.Nickname, u.Avatar.first()
+	return err
+}
+
+// groupInfo reads a conversation's info (ConversationInfoV2) as a group's:
+// its short ID (2), its type (3), 2 for a group, whether the user is in it
+// (8), and its core info (50), with the name (5), the icon (7) and ext (11),
+// whose a:ab_avatar the web page shows before the icon. ok is false for a
+// conversation not a group; shareable is whether Douyin's share panel lists
+// it, not for one the user left, a banned one (a:s_banned) nor one of group
+// type 1021 (the page's ShareContent and IM chunks, 2026-12-04).
+func groupInfo(info []field) (g Sharee, ok, shareable bool) {
+	var icon string
+	var member bool
+	ext := map[string]string{}
+	for _, x := range info {
+		switch x.n {
+		case 2:
+			g.ID = strconv.FormatUint(x.v, 10)
+		case 3:
+			ok = x.v == 2
+		case 8:
+			member = x.v != 0
+		case 50:
+			core, _ := fields(x.raw)
+			for _, y := range core {
+				switch y.n {
+				case 5:
+					g.Name = string(y.raw)
+				case 7:
+					icon = string(y.raw)
+				case 11:
+					var k, v string
+					kv, _ := fields(y.raw)
+					for _, z := range kv {
+						switch z.n {
+						case 1:
+							k = string(z.raw)
+						case 2:
+							v = string(z.raw)
+						}
+					}
+					ext[k] = v
+				}
 			}
 		}
 	}
-	return nil
+	g.Group, g.Avatar = true, cmp.Or(ext["a:ab_avatar"], icon)
+	return g, ok, ok && member && ext["a:s_banned"] != "1" && ext["a:s_group_type"] != "1021"
+}
+
+// imGroups asks for the group chats with the given short IDs
+// (GET_CONVERSATION_INFO_LIST_V2, 610), and returns those Douyin's share
+// panel lists. A short ID and the type are all it needs.
+func (c *Client) imGroups(shortIDs []string) (map[string]Sharee, error) {
+	out := map[string]Sharee{}
+	if len(shortIDs) == 0 {
+		return out, nil
+	}
+	body := pb(nil)
+	for _, id := range shortIDs {
+		n, err := strconv.ParseUint(id, 10, 64)
+		if err != nil {
+			continue
+		}
+		body = body.bytes(1, pb(nil).uint(2, n).uint(3, 2))
+	}
+	b, err := c.imCall("/v2/conversation/get_info_list", 610, body)
+	if err != nil {
+		return out, err
+	}
+	fs, err := fields(b)
+	if err != nil {
+		return out, err
+	}
+	for _, f := range fs {
+		if f.n != 1 {
+			continue
+		}
+		info, err := fields(f.raw)
+		if err != nil {
+			return out, err
+		}
+		if g, ok, shareable := groupInfo(info); ok && shareable && g.Name != "" {
+			out[g.ID] = g
+		}
+	}
+	return out, nil
+}
+
+// imUser is an account as im/user/info and the share panel's list carry it.
+type imUser struct {
+	SecUID       string `json:"sec_uid"`
+	Nickname     string
+	Avatar       addr `json:"avatar_thumb"`
+	FollowStatus int  `json:"follow_status"`
+	Blocked      bool `json:"is_block"`
+}
+
+func (u imUser) sharee() Sharee {
+	return Sharee{ID: u.SecUID, Name: u.Nickname, Avatar: u.Avatar.first()}
+}
+
+// imUsers asks for the accounts with the given sec_uids, 40 at a time as the
+// web page does: Douyin answers more than 50 with 参数不合法 and no one, which
+// left every chat of a long inbox nameless (#134).
+func (c *Client) imUsers(ids []string) (map[string]imUser, error) {
+	out := make(map[string]imUser, len(ids))
+	for batch := range slices.Chunk(ids, 40) {
+		list, _ := json.Marshal(batch)
+		var r struct {
+			status
+			Data []imUser
+		}
+		if err := c.callJSON("POST", "/aweme/v1/web/im/user/info/", "", "sec_user_ids="+url.QueryEscape(string(list)), &r); err != nil {
+			return out, err
+		}
+		for _, u := range r.Data {
+			out[u.SecUID] = u
+		}
+	}
+	return out, nil
 }

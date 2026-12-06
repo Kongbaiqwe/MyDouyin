@@ -132,7 +132,7 @@ func TestResolvePlaybackFallsBackToRemoteSigner(t *testing.T) {
 	}))
 	defer apiSrv.Close()
 
-	tr := newDirectTransport()
+	tr := newSDKTransport(true)
 	c, err := New(Config{ProfileDir: dir, SignerURL: signerSrv.URL, SignerToken: "tok-123", Direct: true, PlaybackConfigURL: "-"})
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +212,7 @@ func TestDirectTransportBypassesProxyAndMatchesContract(t *testing.T) {
 	}
 
 	// Direct transport must have Proxy == nil and must not send requests to HTTP_PROXY.
-	direct := newDirectTransport().(*rawHTTPTransport)
+	direct := newSDKTransport(true)
 	if direct.client.Transport.(*http.Transport).Proxy != nil {
 		t.Fatal("direct transport Proxy is non-nil, want nil")
 	}
@@ -777,7 +777,7 @@ func TestUpcomingSeriesAndSeasonsBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.sdk, err = sdk.NewClient(sdk.Options{
-		Transport:      newDirectTransport(),
+		Transport:      newSDKTransport(true),
 		ProfileStore:   filestore.New(filepath.Join(testutil.PersistentTempDir(t), defaultProfileFile)),
 		APIOrigin:      apiSrv.URL,
 		RegisterOrigin: apiSrv.URL,
@@ -901,7 +901,7 @@ func TestResolvePlaybackRemoteFallbackSurvivesSlowLocalTimeout(t *testing.T) {
 		apiSrv.Close()
 	}()
 
-	tr := newDirectTransport()
+	tr := newSDKTransport(true)
 	c, err := New(Config{ProfileDir: dir, SignerURL: signerSrv.URL, Direct: true, PlaybackConfigURL: "-"})
 	if err != nil {
 		t.Fatal(err)
@@ -968,7 +968,7 @@ func TestCorruptedDeviceProfileAutoRecovers(t *testing.T) {
 	}
 	c.fallbackBase = apiSrv.URL
 	c.sdk, err = sdk.NewClient(sdk.Options{
-		Transport:      newDirectTransport(),
+		Transport:      newSDKTransport(true),
 		ProfileStore:   newProfileStore(profilePath),
 		APIOrigin:      apiSrv.URL,
 		RegisterOrigin: apiSrv.URL,

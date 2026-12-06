@@ -81,7 +81,7 @@ func TestChatsPagination(t *testing.T) {
 		}
 	}
 	last := chat.Msgs[len(chat.Msgs)-1]
-	if last.ID != 24 || last.Share.ID != "123456" || last.Share.Title != "full" || last.Share.Cover != "https://p/full.jpg" {
+	if last.Share.ID != "123456" || last.Share.Title != "full" || last.Share.Cover != "https://p/full.jpg" {
 		t.Fatalf("merged share: %+v", last)
 	}
 }
@@ -181,7 +181,7 @@ func TestPlayURLQualities(t *testing.T) {
 		g("low_540_0", "dash", 1024, 576, 30),
 		g("adapt_low_540_0", "mp4", 1024, 576, 25),
 		func() gear { x := g("1080_1_1", "mp4", 1920, 1080, 20); x.H265 = 1; return x }(),
-	})
+	}, true)
 	if u != "https://x/aweme/v1/play/?lower_540_0mp4" {
 		t.Fatalf("智能 picked %s", u)
 	}
@@ -208,7 +208,7 @@ func TestPlayURLSupports4KAnd2K(t *testing.T) {
 		g("normal_1080_0", "mp4", 0, 2160, 1080, 221),
 		g("normal_720_0", "mp4", 0, 1440, 720, 175),
 		g("lower_540_0", "mp4", 0, 1152, 576, 116),
-	})
+	}, true)
 	if u != "https://x/aweme/v1/play/?lower_540_0_mp4" {
 		t.Fatalf("智能 picked %s", u)
 	}

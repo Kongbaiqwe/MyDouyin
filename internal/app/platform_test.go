@@ -27,9 +27,9 @@ func TestShareFriendsCompleteInBackground(t *testing.T) {
 			a := &app{signedIn: true, posted: make(chan func(), 2), tt: &tiktok.Client{}, ttFeed: stub("TikTok", 1)}
 			a.pages = []*page{stub("Douyin", 1)}
 			release := make(chan struct{})
-			a.friendsToShare = func() ([]dy.User, error) {
+			a.friendsToShare = func() ([]dy.Sharee, error) {
 				<-release
-				return []dy.User{{ID: "friend"}}, nil
+				return []dy.Sharee{{ID: "friend"}}, nil
 			}
 			a.loadShareFriends()
 			a.swapVideoState(true)
@@ -44,7 +44,7 @@ func TestShareFriendsCompleteInBackground(t *testing.T) {
 				t.Fatalf("background friends response: signedIn=%v loading=%v friends=%v", a.signedIn, a.shareLoading, a.shareFriends)
 			}
 			a.signedIn = true
-			a.friendsToShare = func() ([]dy.User, error) { return []dy.User{{ID: "new"}}, nil }
+			a.friendsToShare = func() ([]dy.Sharee, error) { return []dy.Sharee{{ID: "new"}}, nil }
 			a.loadShareFriends()
 			drainPosted(t, a.posted)
 			if a.shareLoading || len(a.shareFriends) != 1 || a.shareFriends[0].ID != "new" {

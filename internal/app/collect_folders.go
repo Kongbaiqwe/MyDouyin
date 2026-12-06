@@ -81,13 +81,13 @@ func (a *app) collectFolderPicker(c *ui.Context, anchor ui.Element, s *slot, act
 		panel.AttachTo(anchor, ui.AnchorCenter, ui.AnchorRight).Margin(0, 34, 0, 0).
 			Width(276).Padding(12).Gap(8).Radius(12).Background(vid.popover).
 			Border(1, vid.hairline).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
-			Role(ui.RoleDialog).Label("收藏夹")
+			Role(ui.RoleDialog).Label(tl("收藏夹"))
 		if m.newOpen {
 			a.collectFolderCreateForm(c, m)
 			return
 		}
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "选择收藏夹").Grow(1).FontSize(14).FontWeight(600).TextColor(vid.text)
+			ui.Text(c, tl("选择收藏夹")).Grow(1).FontSize(14).FontWeight(600).TextColor(vid.text)
 			if a.signedIn && !errors.Is(m.loadErr, dy.ErrNeedLogin) {
 				b := menuItem(c, iconPlus, "新建").Disabled(m.loading || m.loadErr != nil || m.saving || m.creating)
 				if b.Clicked() {
@@ -122,10 +122,10 @@ func (a *app) collectFolderPicker(c *ui.Context, anchor ui.Element, s *slot, act
 			})
 		}
 		if status != "" {
-			ui.Text(c, status).FontSize(12).TextColor(vid.muted)
+			ui.Text(c, tl(status)).FontSize(12).TextColor(vid.muted)
 		}
 		if m.saveError != "" {
-			ui.Text(c, m.saveError).FontSize(12).TextColor(vid.text).MaxLines(2)
+			ui.Text(c, tl(m.saveError)).FontSize(12).TextColor(vid.text).MaxLines(2)
 		}
 		selected := m.selected()
 		hasSelection = len(selected) > 0
@@ -149,7 +149,7 @@ func (a *app) collectFolderPicker(c *ui.Context, anchor ui.Element, s *slot, act
 
 func (a *app) collectFolderRow(c *ui.Context, choice *collectFolderChoice, disabled bool) {
 	f := choice.folder
-	row := ui.CheckboxBase(c.Key(f.ID), &choice.checked).Label(f.Name).Disabled(disabled).
+	row := ui.CheckboxBase(c.Key(f.ID), &choice.checked).Label(tl(f.Name)).Disabled(disabled).
 		Height(40).PaddingX(8).Gap(8).Radius(7).AlignItems(ui.Center)
 	row.Background(onOff(row.Hovered() || row.FocusVisible(), vid.press, vid.raised)).Children(func() {
 		ui.Box(c).Size(26, 26).Radius(5).Clip().Background(vid.hover).Center().Children(func() {
@@ -161,7 +161,7 @@ func (a *app) collectFolderRow(c *ui.Context, choice *collectFolderChoice, disab
 			}
 			ui.Icon(c, iconFolder).Size(15, 15).TextColor(vid.muted)
 		})
-		ui.Text(c, f.Name).FontSize(13).TextColor(vid.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		ui.Text(c, tl(f.Name)).FontSize(13).TextColor(vid.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		ink := onOff(choice.checked, vid.accent, vid.muted)
 		ui.Box(c).Size(17, 17).Radius(4).Center().Border(1, ink).Background(onOff(choice.checked, ink, ui.Transparent)).Children(func() {
 			if choice.checked {
@@ -182,25 +182,25 @@ func (m *collectFolderMenu) selected() []dy.CollectFolder {
 }
 
 func collectFolderSubmit(c *ui.Context, label string, disabled bool) bool {
-	b := ui.ButtonBase(c).Label(label).Disabled(disabled).Height(36).Radius(8).Center().
+	b := ui.ButtonBase(c).Label(tl(label)).Disabled(disabled).Height(36).Radius(8).Center().
 		Background(onOff(disabled, vid.raised, vid.accent))
 	b.Children(func() {
-		ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(onOff(disabled, vid.muted, white))
+		ui.Text(c, tl(label)).FontSize(13).FontWeight(600).TextColor(onOff(disabled, vid.muted, white))
 	})
 	return b.Clicked()
 }
 
 func (a *app) collectFolderCreateForm(c *ui.Context, m *collectFolderMenu) {
-	ui.Text(c, "新建收藏夹").FontSize(14).FontWeight(600).TextColor(vid.text)
+	ui.Text(c, tl("新建收藏夹")).FontSize(14).FontWeight(600).TextColor(vid.text)
 	ui.TextInputBase(c.Key("folder-name"), &m.name).AutoFocus().Disabled(m.creating).
-		Label("收藏夹名称").Placeholder("输入收藏夹名称（最多 15 个字）").MaxLength(15).
+		Label(tl("收藏夹名称")).Placeholder(tl("输入收藏夹名称（最多 15 个字）")).MaxLength(15).
 		Height(36).PaddingX(8).Radius(7).Background(vid.raised).TextColor(vid.text).PlaceholderColor(vid.muted)
 	ui.Row(c).Height(32).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "设置为公开").Grow(1).FontSize(13).TextColor(vid.text)
-		ui.Switch(c.Key("folder-public"), &m.public).Label("公开收藏夹开关").Disabled(m.creating)
+		ui.Text(c, tl("设置为公开")).Grow(1).FontSize(13).TextColor(vid.text)
+		ui.Switch(c.Key("folder-public"), &m.public).Label(tl("公开收藏夹开关")).Disabled(m.creating)
 	})
 	if m.createError != "" {
-		ui.Text(c, m.createError).FontSize(12).TextColor(vid.text).MaxLines(2)
+		ui.Text(c, tl(m.createError)).FontSize(12).TextColor(vid.text).MaxLines(2)
 	}
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		if menuItem(c, iconClose, "取消").Disabled(m.creating).Clicked() {

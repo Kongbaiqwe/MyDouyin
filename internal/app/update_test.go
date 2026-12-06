@@ -75,7 +75,7 @@ func TestUpdatePillAndDialog(t *testing.T) {
 	}
 	tt.Frame()
 	pump("the progress")
-	if !tt.HasText("正在下载更新…") || !tt.HasText("50%") || !tt.HasText("下载 50%") {
+	if !tt.HasText("正在下载更新，可以放到后台继续看视频") || !tt.HasText("50%") || !tt.HasText("下载 50%") {
 		t.Fatalf("downloading progress missing: %q", tt.Texts())
 	}
 	a.checkUpdate(false) // a check while it installs does nothing

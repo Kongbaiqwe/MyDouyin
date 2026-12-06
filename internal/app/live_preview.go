@@ -133,7 +133,7 @@ func (a *app) livePreview(c *ui.Context, p *page, s *slot) {
 	ui.Row(c.Key("live-preview")).Absolute().Top(14).Right(14).
 		Padding(6, 12).Radius(8).AlignItems(ui.Center).
 		Background(ui.RGBA(0, 0, 0, 0.45)).Children(func() {
-		ui.Text(c, "直播预览 · "+livePreviewViewers(s)).FontSize(12).TextColor(white).SingleLine()
+		ui.Text(c, tl("直播预览 · "+livePreviewViewers(s))).FontSize(12).TextColor(white).SingleLine()
 	})
 }
 

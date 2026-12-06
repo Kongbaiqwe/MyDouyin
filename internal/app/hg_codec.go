@@ -90,19 +90,19 @@ func (a *app) hevcFixMessage(msg string, code uint32) string {
 func (a *app) hevcFixButtons(c *ui.Context, key string, info hg.ErrorInfo, onInstalled func()) {
 	switch {
 	case a.hevc.state == hevcFixInstalling:
-		ui.Button(c.Key("hevc:"+key), "安装中…").Disabled(true)
+		ui.Button(c.Key("hevc:"+key), tl("安装中…")).Disabled(true)
 	case info.CodecUnlicensed:
 		// An unlicensed extension fails the same way after any install,
 		// so the offer stays: the replace removes it first.
-		if ui.Button(c.Key("hevc:"+key), "一键修复").Clicked() {
+		if ui.Button(c.Key("hevc:"+key), tl("一键修复")).Clicked() {
 			a.installHEVC(true, onInstalled)
 		}
 	case a.hevc.state == hevcFixIdle, a.hevc.state == hevcFixFailed:
-		if ui.Button(c.Key("hevc:"+key), "一键安装").Clicked() {
+		if ui.Button(c.Key("hevc:"+key), tl("一键安装")).Clicked() {
 			a.installHEVC(false, onInstalled)
 		}
 	}
-	if a.hevc.state == hevcFixFailed && ui.Button(c.Key("store:"+key), "打开微软商店").Clicked() {
+	if a.hevc.state == hevcFixFailed && ui.Button(c.Key("store:"+key), tl("打开微软商店")).Clicked() {
 		_ = openExternalBrowser(hevcStoreURL)
 	}
 }

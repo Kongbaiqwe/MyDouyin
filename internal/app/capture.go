@@ -18,20 +18,28 @@ import (
 // renderer cannot read AVPlayerLayer, which belongs to the system compositor.
 // Call from a worker: Snapshot may wait for a decoded picture.
 func (a *app) capture(w *mygo.Window) ([]byte, error) {
+	a.captureMu.Lock()
+	defer a.captureMu.Unlock()
 	var player *streamPlayer
 	var frame, clip, root ui.Rect
-	var cover bool
+	var cover, rotated bool
 	surface := &a.mainVideo
 	mygo.RunOnMain(func() {
 		if w == a.pip {
 			surface = &a.pipVideo
 		}
+		rotated = surface.rotation != nil && surface.rotation.turns != 0
 		if surface.player == nil || surface.player.layer == nil || !surface.player.layer.VisibleIn(w.NativeHandle()) {
 			return
 		}
 		player = surface.player
 	})
 	if player == nil {
+		if !rotated {
+			return w.CapturePage()
+		}
+		w.Update(func() { surface.unrotatedCapture = true })
+		defer w.Update(func() { surface.unrotatedCapture = false })
 		return w.CapturePage()
 	}
 	picture, err := player.live.Snapshot()

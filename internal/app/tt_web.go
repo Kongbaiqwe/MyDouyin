@@ -83,7 +83,7 @@ func (w *ttWeb) open(u string) error {
 			ph = 680
 		}
 		return &mygo.WindowOptions{
-			Title:  "TikTok 登录",
+			Title:  tl("TikTok 登录"),
 			Width:  pw,
 			Height: ph,
 			Page:   pageOpts,

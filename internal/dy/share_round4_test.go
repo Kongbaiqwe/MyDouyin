@@ -65,7 +65,7 @@ func TestShareRound4QueuedSender(t *testing.T) {
 
 			writeGate.lock(true)
 			done := make(chan error, 1)
-			go func() { done <- c.ShareTo("A", Video{ID: "video"}, User{ID: "recipient"}, true) }()
+			go func() { done <- c.ShareTo("A", Video{ID: "video"}, Sharee{ID: "recipient"}, true) }()
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				writeGate.mu.Lock()

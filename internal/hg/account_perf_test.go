@@ -98,7 +98,7 @@ func BenchmarkAccountRPC(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		for j := 0; j < calls; j++ {
 			started = time.Now()
-			obj, err := s.callWith(ctx, &accountSession{}, http.MethodGet, "/rpc", nil, nil)
+			obj, err := s.callWith(ctx, &accountSession{}, http.MethodGet, "/rpc", nil, nil, nil)
 			rpcTime += time.Since(started)
 			if err != nil || mapField(obj, "data")["ok"] != true {
 				b.Fatalf("RPC failed: %v, %v", obj, err)

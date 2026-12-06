@@ -99,10 +99,12 @@ func (s *AccountService) call(ctx context.Context, method, path string, params [
 	if sess == nil {
 		return nil, ErrNotLoggedIn
 	}
-	return s.callWith(ctx, sess, method, path, params, payload)
+	return s.callWith(ctx, sess, method, path, params, payload, nil)
 }
 
-func (s *AccountService) callWith(ctx context.Context, sess *accountSession, method, path string, params [][2]string, payload any) (map[string]any, error) {
+// callWith sends one account request under sess; extra are headers an
+// endpoint wants besides the app's own, as the 弹幕 ones' Comment-Source.
+func (s *AccountService) callWith(ctx context.Context, sess *accountSession, method, path string, params [][2]string, payload any, extra map[string]string) (map[string]any, error) {
 	dev, err := s.device(ctx)
 	if err != nil {
 		return nil, err
@@ -145,6 +147,9 @@ func (s *AccountService) callWith(ctx context.Context, sess *accountSession, met
 	}
 	if sess.Token != "" {
 		req.Header.Set("x-tt-token", sess.Token)
+	}
+	for k, v := range extra {
+		req.Header.Set(k, v)
 	}
 	resp, err := s.httpClient().Do(req)
 	if err != nil {
@@ -221,13 +226,13 @@ func deviceQueryPairs(id deviceIdentity) [][2]string {
 // fetchProfile reads the account behind sess; a session whose phone number
 // never opened the official app has no biz_user_id.
 func (s *AccountService) fetchProfile(ctx context.Context, sess *accountSession) (Account, error) {
-	obj, err := s.callWith(ctx, sess, http.MethodGet, "/reading/user/info/v1/", nil, nil)
+	obj, err := s.callWith(ctx, sess, http.MethodGet, "/reading/user/info/v1/", nil, nil, nil)
 	if err != nil {
 		var apiErr *AccountAPIError
 		if errors.As(err, &apiErr) || ctx.Err() != nil {
 			return Account{}, err
 		}
-		if obj, err = s.callWith(ctx, sess, http.MethodGet, "/reading/user/info/v", nil, nil); err != nil {
+		if obj, err = s.callWith(ctx, sess, http.MethodGet, "/reading/user/info/v", nil, nil, nil); err != nil {
 			return Account{}, err
 		}
 	}
@@ -704,6 +709,82 @@ func (s *AccountService) CloudReserve(ctx context.Context, seriesID string) erro
 		"subscribe_source": 0,
 	})
 	return err
+}
+
+// MaxDanmakuRunes is the longest 弹幕 SendDanmaku takes.
+const MaxDanmakuRunes = 100
+
+// danmakuHeaders select the timed 弹幕 service, as ListDanmaku's body does.
+var danmakuHeaders = map[string]string{"Comment-Source": "601", "Server-Channel": "1000", "Sdk-Version": "2"}
+
+// SendDanmaku posts text as a white scrolling 弹幕 on episodeID of seriesID
+// at at, as the app's player does: comment/add with comment_type 20 (#120).
+// The account must be signed in. It returns the 弹幕 as it will list.
+func (s *AccountService) SendDanmaku(ctx context.Context, seriesID, episodeID string, at time.Duration, text string) (Danmaku, error) {
+	text = strings.Join(strings.Fields(text), " ")
+	switch n := len([]rune(text)); {
+	case !isNumericID(seriesID) || !isNumericID(episodeID):
+		return Danmaku{}, errors.New("剧集编号无效")
+	case n == 0:
+		return Danmaku{}, errors.New("弹幕内容不能为空")
+	case n > MaxDanmakuRunes:
+		return Danmaku{}, fmt.Errorf("弹幕最多 %d 个字，现在 %d 个", MaxDanmakuRunes, n)
+	}
+	sess, _ := s.snapshot()
+	if sess == nil {
+		return Danmaku{}, ErrNotLoggedIn
+	}
+	at = max(at, 0)
+	ms := at.Milliseconds()
+	obj, err := s.callWith(ctx, sess, http.MethodPost, "/novel/commentapi/comment/add/v1/", nil, map[string]any{
+		"aid":            json.Number(appAID),
+		"comment_source": 601,
+		"server_channel": 1000,
+		"comment_type":   20,
+		"commit_source":  1500,
+		"data_type":      20,
+		"group_type":     30,
+		"group_id":       episodeID,
+		"text":           text,
+		"rich_text":      []any{},
+		"business_param": map[string]any{
+			"book_id":          seriesID,
+			"offset_time":      ms,
+			"offset":           ms,
+			"color":            "#FFFFFF",
+			"danmaku_type":     1, // scrolling; 2 top, 3 bottom
+			"ignore_urge_rule": false,
+			"shark_param": map[string]any{
+				"enter_from": "MainFragmentActivity", "previous_page": "", "page_list": "MainFragmentActivity",
+				"type": "short_play", "aid": appAID,
+			},
+		},
+	}, danmakuHeaders)
+	// The service says why in words a user reads, as 弹幕长度不正确
+	// (103001, 2026-12-04).
+	var apiErr *AccountAPIError
+	if errors.As(err, &apiErr) && apiErr.Message != "" {
+		return Danmaku{}, errors.New(apiErr.Message)
+	}
+	if err != nil {
+		return Danmaku{}, err
+	}
+	data := mapField(obj, "data")
+	posted := data
+	if m := mapField(data, "comment_info"); m != nil {
+		posted = m
+	} else if m := mapField(data, "comment"); m != nil {
+		posted = m
+	}
+	id := cmp.Or(stringField(posted, "comment_id"), stringField(data, "comment_id"))
+	if !isNumericID(id) || id == "0" || jsonInt(mapField(obj, "BaseResp"), "StatusCode") != 0 {
+		return Danmaku{}, errors.New("红果没有确认这条弹幕，先别重发，稍后看看它有没有出现")
+	}
+	created := time.Now()
+	if ts, ok := int64Field(mapField(posted, "common"), "create_timestamp"); ok && ts > 0 {
+		created = parseTimestamp(ts)
+	}
+	return Danmaku{ID: id, At: at, Text: text, CreatedAt: created}, nil
 }
 
 func (s *AccountService) hydrateBestEffort(ctx context.Context, ids []string) map[string]Series {

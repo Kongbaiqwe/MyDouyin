@@ -379,7 +379,6 @@ func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
 		posted:       make(chan func(), 64),
 		settingsFile: settingsPath,
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service {
 			initCalls++
 			return svc
@@ -454,7 +453,7 @@ func TestYTDisplayRejectsHDRAndResumesWithSDR(t *testing.T) {
 			}
 			a := withRoots(&app{
 				pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 128),
-				settingsFile: filepath.Join(t.TempDir(), "settings.json"), volume: 1, speed: 1,
+				settingsFile: filepath.Join(t.TempDir(), "settings.json"), volume: 1,
 				newYTService: func(yt.Config) yt.Service { return svc },
 				prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 					return ws.ServerABRURL, nil, nil
@@ -565,7 +564,6 @@ func TestYTDirectVideoURLOpensSABRPlayerWithSubtitlesAndChapters(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(dir, "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return strings.Replace(ws.ServerABRURL, "rawN", "solvedN", 1), []byte("po-token-bytes"), nil
@@ -944,7 +942,6 @@ func TestYTWatchBelowStageScrollAndStageHeight(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(dir, "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return ws.ServerABRURL, []byte("po"), nil
@@ -967,17 +964,17 @@ func TestYTWatchBelowStageScrollAndStageHeight(t *testing.T) {
 	})
 	tt.Frame()
 
-	// Collapsed state: click the description, as B 站's, to expand.
+	// Collapsed state: use the expansion button, as on Bilibili.
 	if a.yt.player.descOpen {
 		t.Fatal("expected description collapsed initially")
 	}
-	if err := tt.Click("简介"); err != nil {
-		t.Fatalf("click 简介: %v", err)
+	if err := tt.Click("展开"); err != nil {
+		t.Fatalf("click 展开: %v", err)
 	}
 	tt.Frame()
 
 	if !a.yt.player.descOpen {
-		t.Fatal("expected description expanded after clicking 简介")
+		t.Fatal("expected description expanded after clicking 展开")
 	}
 
 	subRect, ok := tt.Find("简介")
@@ -1042,7 +1039,6 @@ func TestYTProgressBarClickSeeks(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return ws.ServerABRURL, nil, nil
@@ -1122,7 +1118,6 @@ func TestYTSignInRefusalOffersVerify(t *testing.T) {
 				posted:       make(chan func(), 128),
 				settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 				volume:       1,
-				speed:        1,
 				newYTService: func(yt.Config) yt.Service { return svc },
 			})
 			tt := newTester(a)
@@ -1158,7 +1153,6 @@ func TestYTSeekShowsSpinnerUntilVideoPlaysOn(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return ws.ServerABRURL, nil, nil
@@ -1233,7 +1227,6 @@ func TestYTWatchStartsStreamBeforeDetailArrives(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return ws.ServerABRURL, nil, nil
@@ -1367,7 +1360,6 @@ func TestYTHoverPrefetchDebouncesConsumesOnceAndPreconnects(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return ws.ServerABRURL, nil, nil

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -683,13 +684,17 @@ func (c *Client) HotSearch(ctx context.Context) ([]HotWord, error) {
 	return out, nil
 }
 
-// VideoDetail fetches video metadata, multi-part pages, and UGC season info.
+// VideoDetail fetches video metadata, multi-part pages, UGC season info and
+// the video's tags. Tags load alongside the view and are left empty when
+// their request fails: a video plays without them.
 func (c *Client) VideoDetail(ctx context.Context, bvid string) (VideoDetail, error) {
 	bvid = strings.TrimSpace(bvid)
 	if bvid == "" {
 		return VideoDetail{}, errors.New("bili: empty bvid")
 	}
 	ref := "https://www.bilibili.com/video/" + bvid + "/"
+	tagsCh := make(chan []string, 1)
+	go func() { tagsCh <- c.videoTags(ctx, bvid, ref) }()
 	data, _, err := c.getAPI(ctx, "/x/web-interface/wbi/view", map[string]string{"bvid": bvid}, true, ref)
 	if err != nil {
 		return VideoDetail{}, err
@@ -768,7 +773,30 @@ func (c *Client) VideoDetail(ctx context.Context, bvid string) (VideoDetail, err
 			detail.Season = sn
 		}
 	}
+	detail.Tags = <-tagsCh
 	return detail, nil
+}
+
+// videoTags lists the names of a video's tags, as bilibili.com shows them
+// under the description; nil when the request fails.
+func (c *Client) videoTags(ctx context.Context, bvid, ref string) []string {
+	data, _, err := c.getAPI(ctx, "/x/web-interface/view/detail/tag", map[string]string{"bvid": bvid}, false, ref)
+	if err != nil {
+		return nil
+	}
+	var list []struct {
+		Name string `json:"tag_name"`
+	}
+	if json.Unmarshal(data, &list) != nil {
+		return nil
+	}
+	var out []string
+	for _, t := range list {
+		if name := strings.TrimSpace(t.Name); name != "" && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // Related fetches related recommendations for a video.

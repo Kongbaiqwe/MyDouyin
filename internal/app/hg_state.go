@@ -224,6 +224,7 @@ type hgApp struct {
 	filterGenre        string
 	filterRows         []hg.FilterRow
 	filterSelected     map[string]string
+	filterFolded       bool // the rows folded to one of what is picked, for more of the grid (#155)
 	filterResult       *hgSeriesList
 	filterPanelLoaded  bool
 	filterPanelLoading bool
@@ -849,11 +850,14 @@ func (a *app) hgLoadSearch(p *hgPage, reset bool) {
 				return
 			}
 			l.loaded = true
-			l.err = hg.ErrorInfo{}
-			l.appendUnique(page.Items)
-			nextCursor := page.Cursor
-			l.hasMore = page.HasMore && nextCursor != "" && nextCursor != cursor
-			l.cursor = nextCursor
+			added := l.appendUnique(page.Items)
+			// Past a few pages 红果 answers the same results again, still
+			// saying has_more: a page with nothing new ends the list.
+			l.hasMore = page.HasMore && page.Cursor != "" && page.Cursor != cursor && added > 0
+			l.cursor = page.Cursor
+			if cursor == "" && l.hasMore && a.mode == modeHongguo && h.top() == p {
+				a.hgLoadSearch(p, false)
+			}
 		})
 	}()
 }
@@ -1328,7 +1332,7 @@ func (a *app) hgPrefetchDetailTargetEpisode(p *hgPage) {
 	p.prefetchEpID = ep.ID
 	p.prefetchBusy = true
 	gen, epID, svc, quality := p.prefetchGen, ep.ID, h.svc, a.quality
-	prewarm := a.win != nil && a.openHGStream == nil
+	prewarm := a.win != nil && a.openHGStream == nil && !a.hgSourceReader
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
 		pb, err := svc.ResolvePlayback(ctx, epID)
@@ -1735,9 +1739,9 @@ func (a *app) hgLoadPersonWorks(p *hgPage, reset bool) {
 			}
 			l.loaded = true
 			l.err = hg.ErrorInfo{}
-			l.appendUnique(page.Items)
+			added := l.appendUnique(page.Items)
 			nextCursor := page.Cursor
-			l.hasMore = page.HasMore && nextCursor != "" && nextCursor != cursor
+			l.hasMore = page.HasMore && nextCursor != "" && nextCursor != cursor && added > 0 // as hgLoadSearch
 			l.cursor = nextCursor
 		})
 	}()

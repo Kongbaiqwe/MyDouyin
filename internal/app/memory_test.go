@@ -44,7 +44,7 @@ func TestPlaybackMemory(t *testing.T) {
 		p.list = append(p.list, &slot{v: dy.Video{ID: strconv.Itoa(i), Author: "性能测试", PlayURL: srv.URL + "/v.mp4", Duration: duration}})
 	}
 	a := &app{c: c, pages: []*page{p}, feed: p, dir: t.TempDir(), posted: make(chan func(), 100), dmOff: true}
-	a.setSpeed(1)
+	a.setSpeed(a.mode, 1)
 	a.setVolume(0, true)
 	defer func() {
 		for _, s := range p.list {

@@ -15,7 +15,7 @@ import (
 
 var (
 	commentLinkColor      = ui.Hex("#f9cc66")
-	commentLinkLightColor = ui.Hex("#b86b00")
+	commentLinkLightColor = ui.Hex("#a65a00")
 )
 
 func commentLinkInk() ui.Color {
@@ -23,6 +23,13 @@ func commentLinkInk() ui.Color {
 		return commentLinkColor
 	}
 	return commentLinkLightColor
+}
+
+func hoverLinkInk(ink ui.Color, hovered bool) ui.Color {
+	if hovered {
+		return ink.Mix(pal.strong, 0.5)
+	}
+	return ink
 }
 
 var (
@@ -100,10 +107,10 @@ func (a *app) followDouyinShort(raw string) {
 func (a *app) commentRichText(c *ui.Context, sh *sheet, cm dy.Comment, size float32) {
 	pics := emojiPics{}
 	linkInk := commentLinkInk()
-	searchIcons := map[int]bool{}
+	searchIcons := map[int]ui.Color{}
 	draw := func(p *ui.Painter, at int, r ui.Rect) {
-		if searchIcons[at] {
-			p.Icon(iconSearch, r, linkInk)
+		if ink, ok := searchIcons[at]; ok {
+			p.Icon(iconSearch, r, ink)
 			return
 		}
 		pics.draw(p, at, r)
@@ -120,7 +127,7 @@ func (a *app) commentRichText(c *ui.Context, sh *sheet, cm dy.Comment, size floa
 		return spans
 	}
 	first := cm.Links[0].Start
-	ui.RichText(c, textSpans(cm.Text[:first])...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).DrawObjects(draw).Children(func() {
+	ui.RichText(c, textSpans(cm.Text[:first])...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).DrawObjects(draw).Selectable().Children(func() {
 		last := first
 		for _, link := range cm.Links {
 			if last < link.Start {
@@ -131,15 +138,16 @@ func (a *app) commentRichText(c *ui.Context, sh *sheet, cm dy.Comment, size floa
 				label = "群聊 · " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(label), "[群聊]"))
 			}
 			offset += utf8.RuneCountInString(label)
-			var el ui.Element
-			if link.Kind == dy.CommentSearch {
-				searchIcons[offset] = true
+			search := link.Kind == dy.CommentSearch
+			el := ui.Link(c.Key(fmt.Sprint(link.Start)), tl(onOff(search, "", label)), "").FontSize(size).DecorationColor(ui.Color{})
+			ink := hoverLinkInk(linkInk, el.Hovered())
+			el.TextColor(ink)
+			if search {
+				searchIcons[offset] = ink
 				offset++
-				el = ui.Link(c.Key(fmt.Sprint(link.Start)), "", "").FontSize(size).TextColor(linkInk).Label(label).Children(func() {
+				el.Label(tl(label)).Children(func() {
 					ui.RichText(c, ui.Span{Text: label}, ui.Span{Text: "\uFFFC", ObjectWidth: size * 0.95, ObjectHeight: size * 0.85, ObjectDescent: size * 0.1})
 				})
-			} else {
-				el = ui.Link(c.Key(fmt.Sprint(link.Start)), label, "").FontSize(size).TextColor(linkInk)
 			}
 			if el.Clicked() {
 				switch link.Kind {
@@ -204,41 +212,47 @@ func (a *app) commentGroupDialog(c *ui.Context) {
 	d := a.group.data
 	ui.DialogBase(c.Key("comment-group"), &a.group.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(380).Padding(18, 20).Gap(12).Radius(14).Background(pal.raised).Label("群聊邀请")
+		panel.Width(380).Padding(18, 20).Gap(12).Radius(14).Background(pal.raised).Label(tl("群聊邀请"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "群聊邀请").FontSize(16).FontWeight(700).Grow(1)
+			ui.Text(c, tl("群聊邀请")).FontSize(16).FontWeight(700).Grow(1)
 			if iconButton(c.Key("close"), iconClose, 16, pal.muted, "关闭群聊邀请").Clicked() {
 				a.group.open = false
 			}
 		})
 		switch {
 		case d.loading:
-			ui.Text(c, "正在加载群聊…").TextColor(pal.muted)
+			ui.Text(c, tl("正在加载群聊…")).TextColor(pal.muted)
 		case d.failed:
-			ui.Text(c, d.label).FontWeight(600)
-			ui.Text(c, "暂时读不到群聊详情，可以到抖音网页查看。").TextColor(pal.muted)
+			ui.Text(c, tl(d.label)).FontWeight(600)
+			ui.Text(c, tl("暂时读不到群聊详情，可以到抖音网页查看。")).TextColor(pal.muted)
 		default:
 			g := d.group
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				a.avatar(c, pal, g.Avatar, g.Name, 40)
 				ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, fmt.Sprintf("%s · %d 人", g.Name, g.Members)).FontWeight(700)
+					ui.Text(c, tl(fmt.Sprintf("%s · %d 人", g.Name, g.Members))).FontWeight(700)
 					if g.Owner.Name != "" {
 						label := "群主 · " + g.Owner.Name
 						if g.Owner.SecUID == "" {
-							ui.Text(c, label).FontSize(13).TextColor(pal.muted)
-						} else if ui.Link(c.Key("owner"), label, "").FontSize(13).TextColor(commentLinkColor).Clicked() {
-							a.group.open = false
-							a.openAuthor(a.cur(), g.Owner.Name, g.Owner.SecUID)
+							ui.Text(c, tl(label)).FontSize(13).TextColor(pal.muted)
+						} else {
+							link := ui.ButtonBase(c.Key("owner")).Role(ui.RoleLink).Label(tl(label)).Cursor(ui.CursorPointer).AlignSelf(ui.Start)
+							link.Children(func() {
+								ui.Text(c, tl(label)).FontSize(13).TextColor(hoverLinkInk(commentLinkInk(), link.Hovered()))
+							})
+							if link.Clicked() {
+								a.group.open = false
+								a.openAuthor(a.cur(), g.Owner.Name, g.Owner.SecUID)
+							}
 						}
 					}
 				})
 			})
 			if g.Desc != "" {
-				ui.Text(c, g.Desc).MaxLines(4).FontSize(13).TextColor(pal.muted)
+				ui.Text(c, tl(g.Desc)).MaxLines(4).FontSize(13).TextColor(pal.muted)
 			}
 		}
-		if ui.Button(c.Key("official"), "在抖音网页查看").AlignSelf(ui.End).Clicked() {
+		if ui.Button(c.Key("official"), tl("在抖音网页查看")).AlignSelf(ui.End).Clicked() {
 			c.OpenURL(d.pageURL)
 		}
 	})

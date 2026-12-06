@@ -274,9 +274,11 @@ func (c *Client) PollDeviceLogin(ctx context.Context, deviceCode string) (Device
 	c.replaceSessionLocked(persistedSession{OAuth: tok, Account: Account{Name: "YouTube 用户"}})
 	gen = c.sessionGen
 	c.mu.Unlock()
-	_ = c.saveSession()
+	if err := c.saveSession(); err != nil {
+		return DeviceAuthPollResult{}, fmt.Errorf("yt: 保存登录态失败：%w", err)
+	}
 
-	acc, err := c.accountForSession(ctx, gen)
+	acc, err := c.accountForSession(ctx, gen, false)
 	if err != nil {
 		return DeviceAuthPollResult{}, err
 	}

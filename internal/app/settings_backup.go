@@ -1,0 +1,588 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	mygonetproxy "github.com/egoist/mygo/netproxy"
+	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/aisub"
+)
+
+// A settings backup (#189) is settings.json in an envelope that says what it
+// is, so 导入设置 and 从云端恢复 refuse any other file and a newer format.
+// MyDouyin on Windows, macOS and Linux writes and reads the same one.
+const (
+	settingsBackupFormat  = "mydouyin-settings"
+	settingsBackupVersion = 1
+	webdavBackupName      = "mydouyin-settings.json"
+	webdavProbeName       = "mydouyin-test.json" // 测试连接 puts it and takes it away
+	webdavTimeout         = 30 * time.Second
+)
+
+type backupFile struct {
+	Format     string          `json:"format"`
+	Version    int             `json:"version"`
+	ExportedAt time.Time       `json:"exportedAt"`
+	Platform   string          `json:"platform"` // GOOS/GOARCH of the computer it came from
+	AppVersion string          `json:"appVersion"`
+	Settings   json.RawMessage `json:"settings"`
+}
+
+// keepLocal puts into s from's fields that belong to one computer: secrets,
+// the mode it is in, and what fits only its network, GPU and LAN. A backup
+// takes them from the zero settings, so it carries none of them; a restore
+// takes them from this computer's, so it changes none of them.
+func (s *settings) keepLocal(from settings) {
+	s.Mode = from.Mode
+	s.HGSignerToken = from.HGSignerToken
+	s.HGSourceReader = from.HGSourceReader
+	s.ExtPlayerPath = from.ExtPlayerPath
+	s.ProxyURL = from.ProxyURL
+	var cfg, local aisub.Config
+	if s.AISub != nil {
+		cfg = *s.AISub
+	}
+	if from.AISub != nil {
+		local = *from.AISub
+	}
+	cfg.APIKey, cfg.LLMAPIKey = local.APIKey, local.LLMAPIKey
+	s.AISub = nil
+	if !cfg.IsZero() {
+		s.AISub = &cfg
+	}
+}
+
+// settingsBackupJSON is the settings as they are now, as a backup.
+func (a *app) settingsBackupJSON(now time.Time) ([]byte, error) {
+	s := a.current()
+	s.keepLocal(settings{})
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(backupFile{
+		Format:     settingsBackupFormat,
+		Version:    settingsBackupVersion,
+		ExportedAt: now,
+		Platform:   runtime.GOOS + "/" + runtime.GOARCH,
+		AppVersion: appVersion(),
+		Settings:   raw,
+	}, "", "  ")
+}
+
+// parseSettingsBackup reads a backup: its settings over the defaults, so a
+// setting newer than the backup starts as on a first launch.
+func parseSettingsBackup(b []byte) (backupFile, settings, error) {
+	var bk backupFile
+	if err := json.Unmarshal(b, &bk); err != nil || bk.Format != settingsBackupFormat || bk.Version < 1 {
+		return bk, settings{}, errors.New("这不是 MyDouyin 的设置备份")
+	}
+	if bk.Version > settingsBackupVersion {
+		return bk, settings{}, errors.New("备份来自更新版本的 MyDouyin，请先更新再恢复")
+	}
+	s := defaultSettings
+	if len(bk.Settings) == 0 || string(bk.Settings) == "null" || json.Unmarshal(bk.Settings, &s) != nil {
+		return bk, settings{}, errors.New("备份里的设置读不出来，文件可能损坏了")
+	}
+	return bk, s, nil
+}
+
+// restoreSettings replaces the settings with backup b's, but for this
+// computer's own (keepLocal), and puts them in place.
+func (a *app) restoreSettings(b []byte) (backupFile, error) {
+	bk, s, err := parseSettingsBackup(b)
+	if err != nil {
+		return bk, err
+	}
+	if a.settingsFile == "" {
+		return bk, errors.New("找不到设置文件夹")
+	}
+	s.keepLocal(a.current())
+	if err := a.writeSettingsValue(s); err != nil {
+		return bk, err
+	}
+	page := a.backup // the WebDAV fields as typed, not as last saved
+	a.loadSettings(a.settingsFile)
+	a.backup = page
+	return bk, nil
+}
+
+// webdavConfig is the WebDAV folder 云备份 goes to and its account. It is
+// kept in a file of its own, readable by this user only, and never in
+// settings.json, so no backup carries it.
+type webdavConfig struct {
+	URL      string `json:"url"` // the folder, as https://dav.jianguoyun.com/dav/MyDouyin/
+	User     string `json:"user"`
+	Password string `json:"password"`
+}
+
+func webdavFile(settingsFile string) string {
+	if settingsFile == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(settingsFile), "webdav.json")
+}
+
+func loadWebDAV(path string) webdavConfig {
+	var cfg webdavConfig
+	if b, err := os.ReadFile(path); err == nil {
+		json.Unmarshal(b, &cfg) // a damaged file leaves the fields empty
+	}
+	return cfg
+}
+
+func saveWebDAV(path string, cfg webdavConfig) error {
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil { // WriteFile keeps a leftover tmp's mode
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// davClient talks to the WebDAV folder of cfg; http nil uses the system proxy.
+type davClient struct {
+	cfg  webdavConfig
+	http *http.Client
+}
+
+func (d davClient) folder() (*url.URL, error) {
+	raw := strings.TrimSpace(d.cfg.URL)
+	if raw == "" {
+		return nil, errors.New("先填 WebDAV 地址")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, errors.New("WebDAV 地址要以 http:// 或 https:// 开头")
+	}
+	if !strings.HasSuffix(u.EscapedPath(), "/") {
+		u.Path += "/"
+		if u.RawPath != "" {
+			u.RawPath += "/"
+		}
+	}
+	// 坚果云's address is its account root, which lists folders but takes
+	// no file: a PUT there is 404 ObjectNotFound (#214).
+	if strings.EqualFold(u.Hostname(), "dav.jianguoyun.com") && u.EscapedPath() == "/dav/" {
+		u.Path, u.RawPath = "/dav/MyDouyin/", ""
+	}
+	return u, nil
+}
+
+func (d davClient) do(ctx context.Context, method string, u *url.URL, body []byte, header http.Header) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range header {
+		req.Header[k] = v
+	}
+	if d.cfg.User != "" || d.cfg.Password != "" {
+		req.SetBasicAuth(d.cfg.User, d.cfg.Password)
+	}
+	client := d.http
+	if client == nil {
+		client = &http.Client{Transport: mygonetproxy.Transport().Clone()}
+	}
+	if method != http.MethodGet {
+		dav := *client
+		dav.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			from := via[0].URL
+			if !strings.EqualFold(from.Host, next.URL.Host) || (from.Scheme != next.URL.Scheme && next.URL.Scheme != "https") {
+				return errors.New("WebDAV 重定向到其他站点，请直接填写目标文件夹地址")
+			}
+			if len(via) >= 10 {
+				return errors.New("WebDAV 重定向次数过多")
+			}
+			if next.Response.StatusCode == http.StatusSeeOther {
+				return http.ErrUseLastResponse
+			}
+			// net/http changes DAV methods to GET on 301/302 and drops
+			// the body for the rest of the redirect chain.
+			next.Method = req.Method
+			if next.Body == nil || next.Body == http.NoBody {
+				next.Body, _ = req.GetBody()
+				next.GetBody, next.ContentLength = req.GetBody, req.ContentLength
+			}
+			return nil
+		}
+		client = &dav
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("连不上 WebDAV 服务器：%w", err)
+	}
+	return resp, nil
+}
+
+func davError(op string, code int) error {
+	switch code {
+	case http.StatusUnauthorized:
+		return errors.New("WebDAV 用户名或密码不对")
+	case http.StatusForbidden:
+		return errors.New("WebDAV 拒绝访问，看看这个账号有没有这个文件夹的权限")
+	case http.StatusConflict:
+		return errors.New("WebDAV 上一级文件夹不存在，请先在网盘里建好")
+	case http.StatusInsufficientStorage:
+		return errors.New("WebDAV 空间不够了")
+	}
+	return fmt.Errorf("WebDAV %s失败（HTTP %d）", op, code)
+}
+
+const propfindBody = `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>`
+
+var errNoCloudBackup = errors.New("云端还没有备份，先在一台电脑上「上传备份」")
+
+// probeFolder returns the collection URL that actually answered PROPFIND.
+func (d davClient) probeFolder(ctx context.Context, dir *url.URL) (*url.URL, bool, error) {
+	resp, err := d.do(ctx, "PROPFIND", dir, []byte(propfindBody), http.Header{
+		"Depth":        {"0"},
+		"Content-Type": {"application/xml; charset=utf-8"},
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusMultiStatus:
+		return resp.Request.URL, true, nil
+	case http.StatusNotFound:
+		return resp.Request.URL, false, nil
+	case http.StatusOK:
+		var dav struct {
+			XMLName xml.Name `xml:"DAV: multistatus"`
+		}
+		if xml.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&dav) == nil {
+			return resp.Request.URL, true, nil
+		}
+		return nil, false, errors.New("服务器没有返回 WebDAV 目录，请填写网盘的 WebDAV 文件夹地址")
+	default:
+		return nil, false, davError("连接", resp.StatusCode)
+	}
+}
+
+func (d davClient) collection(ctx context.Context, create bool) (*url.URL, error) {
+	dir, err := d.folder()
+	if err != nil {
+		return nil, err
+	}
+	dir, exists, err := d.probeFolder(ctx, dir)
+	if err != nil || exists {
+		return dir, err
+	}
+	if !create {
+		return nil, errNoCloudBackup
+	}
+	resp, err := d.do(ctx, "MKCOL", dir, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusCreated:
+		return resp.Request.URL, nil
+	case http.StatusMethodNotAllowed: // Another client may have made it after the probe.
+		dir, exists, err = d.probeFolder(ctx, dir)
+		if err != nil || exists {
+			return dir, err
+		}
+	}
+	return nil, davError("建文件夹", resp.StatusCode)
+}
+
+func (d davClient) put(ctx context.Context, u *url.URL, data []byte) error {
+	resp, err := d.do(ctx, http.MethodPut, u, data, http.Header{"Content-Type": {"application/json"}})
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
+		return nil
+	case http.StatusNotFound: // the folder is there: it is one that takes no file
+		return errors.New("WebDAV 这个文件夹放不进文件，请填它下面的子文件夹，如 …/MyDouyin/")
+	}
+	return davError("上传", resp.StatusCode)
+}
+
+// check is 测试连接: the folder answers as WebDAV and takes a file, so an
+// upload goes where the test went.
+func (d davClient) check(ctx context.Context) error {
+	dir, err := d.collection(ctx, true)
+	if err != nil {
+		return err
+	}
+	probe := dir.JoinPath(webdavProbeName)
+	if err := d.put(ctx, probe, []byte("{}")); err != nil {
+		return err
+	}
+	if resp, err := d.do(ctx, http.MethodDelete, probe, nil, nil); err == nil {
+		resp.Body.Close()
+	}
+	return nil
+}
+
+func (d davClient) upload(ctx context.Context, data []byte) error {
+	dir, err := d.collection(ctx, true)
+	if err != nil {
+		return err
+	}
+	return d.put(ctx, dir.JoinPath(webdavBackupName), data)
+}
+
+func (d davClient) download(ctx context.Context) ([]byte, error) {
+	dir, err := d.collection(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := d.do(ctx, http.MethodGet, dir.JoinPath(webdavBackupName), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, errNoCloudBackup
+	default:
+		return nil, davError("下载", resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("下载备份没下完：%w", err)
+	}
+	return b, nil
+}
+
+// backupState is the settings' 备份 page: the WebDAV fields being edited,
+// and the action running.
+type backupState struct {
+	dav, saved               webdavConfig
+	urlBox, userBox, passBox ui.Handle
+	busy                     string // the key of the action running; "" for none
+}
+
+// saveWebDAV keeps the WebDAV fields as typed, when they changed.
+func (a *app) saveWebDAV() error {
+	b := &a.backup
+	path := webdavFile(a.settingsFile)
+	if path == "" || b.dav == b.saved {
+		return nil
+	}
+	if err := saveWebDAV(path, b.dav); err != nil {
+		return fmt.Errorf("WebDAV 设置没存上：%w", err)
+	}
+	b.saved = b.dav
+	return nil
+}
+
+func restoredNote(bk backupFile) string {
+	return fmt.Sprintf("（备份于 %s，来自 %s）", bk.ExportedAt.Local().Format("2006-01-02 15:04"), bk.Platform)
+}
+
+var backupFilters = []mygo.FileFilter{{Name: "MyDouyin 设置备份", Extensions: []string{"json"}}}
+
+func (a *app) exportSettings() {
+	now := time.Now()
+	data, err := a.settingsBackupJSON(now)
+	if err != nil {
+		a.backup.busy, a.toast = "", "导出失败："+err.Error()
+		return
+	}
+	win := a.win
+	go func() {
+		dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent:      win,
+			Title:       tl("导出设置"),
+			DefaultPath: "MyDouyin-设置备份-" + now.Format("20060102-1504") + ".json",
+			Filters:     backupFilters,
+		})
+		if err == nil && dest != "" {
+			err = os.WriteFile(dest, data, 0o644)
+		}
+		a.post(func() {
+			a.backup.busy = ""
+			switch {
+			case err != nil:
+				a.toast = "导出失败：" + err.Error()
+			case dest != "":
+				a.toast = "已导出设置"
+			}
+		})
+	}()
+}
+
+func (a *app) importSettings() {
+	win := a.win
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: tl("导入设置"), Filters: backupFilters})
+		var data []byte
+		if err == nil && len(paths) > 0 {
+			data, err = os.ReadFile(paths[0])
+		}
+		a.post(func() {
+			a.backup.busy = ""
+			if err == nil && data != nil {
+				var bk backupFile
+				if bk, err = a.restoreSettings(data); err == nil {
+					a.toast = "已导入设置" + restoredNote(bk)
+				}
+			}
+			if err != nil {
+				a.toast = "导入失败：" + err.Error()
+			}
+		})
+	}()
+}
+
+// webdavRun saves the WebDAV fields and runs work on the folder off the UI
+// goroutine, then done with its outcome on it.
+func (a *app) webdavRun(work func(context.Context, davClient) ([]byte, error), done func([]byte, error)) {
+	if err := a.saveWebDAV(); err != nil {
+		a.backup.busy, a.toast = "", err.Error()
+		return
+	}
+	d := davClient{cfg: a.backup.dav}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), webdavTimeout)
+		b, err := work(ctx, d)
+		cancel()
+		a.post(func() {
+			a.backup.busy = ""
+			done(b, err)
+		})
+	}()
+}
+
+func (a *app) webdavTest() {
+	a.webdavRun(func(ctx context.Context, d davClient) ([]byte, error) {
+		return nil, d.check(ctx)
+	}, func(_ []byte, err error) {
+		a.toast = "WebDAV 连接正常"
+		if err != nil {
+			a.toast = "连接失败：" + err.Error()
+		}
+	})
+}
+
+func (a *app) webdavUpload() {
+	data, err := a.settingsBackupJSON(time.Now())
+	if err != nil {
+		a.backup.busy, a.toast = "", "上传失败："+err.Error()
+		return
+	}
+	a.webdavRun(func(ctx context.Context, d davClient) ([]byte, error) {
+		return nil, d.upload(ctx, data)
+	}, func(_ []byte, err error) {
+		a.toast = "已上传设置备份到 WebDAV"
+		if err != nil {
+			a.toast = "上传失败：" + err.Error()
+		}
+	})
+}
+
+func (a *app) webdavRestore() {
+	win := a.win
+	go func() {
+		r, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:       win,
+			Type:         mygo.MessageWarning,
+			Message:      tl("用云端的备份替换现在的设置？"),
+			Detail:       "登录信息、密钥、代理和这台电脑专属的设置不会变。",
+			Buttons:      []string{"恢复", "取消"},
+			CancelButton: 1,
+		})
+		a.post(func() {
+			if err != nil || r.Button != 0 {
+				a.backup.busy = ""
+				return
+			}
+			a.webdavRun(func(ctx context.Context, d davClient) ([]byte, error) {
+				return d.download(ctx)
+			}, func(b []byte, err error) {
+				var bk backupFile
+				if err == nil {
+					bk, err = a.restoreSettings(b)
+				}
+				if err != nil {
+					a.toast = "恢复失败：" + err.Error()
+					return
+				}
+				a.toast = "已从云端恢复设置" + restoredNote(bk)
+			})
+		})
+	}()
+}
+
+// backupSettings is the settings' 备份 page (#189).
+func (a *app) backupSettings(c *ui.Context, group func(string, func()), row func(string, string, func())) {
+	b := &a.backup
+	button := func(key, label, doing string, run func()) {
+		btn := ui.Button(c.Key(key), tl(onOff(b.busy == key, doing, label)))
+		if b.busy != "" {
+			btn.Disabled(true)
+		} else if btn.Clicked() {
+			b.busy = key
+			run()
+		}
+	}
+	input := func(key string, box *ui.Handle, text *string, placeholder, label string, password bool) {
+		ui.Row(c.Key(key+"-wrap")).Width(230).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
+			Background(pal.searchTint).Border(1, onOff(c.Focused(*box), pal.focusBorder, pal.searchBorder)).Children(func() {
+			in := ui.TextInputBase(c.Key(key), text).Bind(box).Grow(1).Placeholder(tl(placeholder)).FontSize(12.5).Label(tl(label))
+			if password {
+				in.Password()
+			}
+		})
+	}
+	group("本地文件", func() {
+		row("导出设置", "存成一个文件，Windows、macOS、Linux 上的 MyDouyin 都能导入；不含登录信息、密钥和代理", func() {
+			button("export", "导出", "导出中…", a.exportSettings)
+		})
+		row("导入设置", "用备份文件里的设置替换现在的", func() {
+			button("import", "导入", "导入中…", a.importSettings)
+		})
+	})
+	group("WebDAV 云备份", func() {
+		row("地址", "网盘里的文件夹，如坚果云 https://dav.jianguoyun.com/dav/MyDouyin/", func() {
+			input("davURL", &b.urlBox, &b.dav.URL, "https://...", "WebDAV 地址", false)
+		})
+		row("用户名", "", func() {
+			input("davUser", &b.userBox, &b.dav.User, "用户名", "WebDAV 用户名", false)
+		})
+		row("密码", "坚果云填第三方应用密码；只存在这台电脑上，不进备份", func() {
+			input("davPass", &b.passBox, &b.dav.Password, "密码", "WebDAV 密码", true)
+		})
+		row("备份", webdavBackupName, func() {
+			ui.Row(c).Gap(8).Children(func() {
+				button("davTest", "测试连接", "连接中…", a.webdavTest)
+				button("davUpload", "上传备份", "上传中…", a.webdavUpload)
+				button("davRestore", "从云端恢复", "恢复中…", a.webdavRestore)
+			})
+		})
+	})
+}

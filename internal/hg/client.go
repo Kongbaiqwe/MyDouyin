@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,14 +17,16 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/beilunyang/openhongguo/adapters/filestore"
-	"github.com/beilunyang/openhongguo/adapters/httptransport"
 	"github.com/beilunyang/openhongguo/adapters/memstore"
 	"github.com/beilunyang/openhongguo/sdk"
 	"github.com/beilunyang/openhongguo/sdk/model"
 	"golang.org/x/net/http/httpproxy"
+
+	"douyin/internal/netproxy"
 )
 
 const (
@@ -166,16 +170,11 @@ func buildRuntime(cfg Config) (clientRuntime, error) {
 	localPath, remotePath := resolveProfilePaths(cfg)
 	localStore := newProfileStore(localPath)
 
-	var transport sdk.Transport
-	if cfg.Direct {
-		transport = newDirectTransport()
-	} else {
-		transport = httptransport.New()
-	}
-	transport = wrapHGTransport(transport)
+	transport := newSDKTransport(cfg.Direct)
+	wrappedTransport := wrapHGTransport(transport)
 
 	localSC, err := sdk.NewClient(sdk.Options{
-		Transport:     episodeDetailTransport{Transport: transport},
+		Transport:     episodeDetailTransport{Transport: wrappedTransport},
 		ProfileStore:  localStore,
 		RetryAttempts: 2,
 	})
@@ -272,38 +271,21 @@ func isCorruptJSONError(err error) bool {
 	return errors.As(err, &syn) || errors.As(err, &typ) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
-func newDirectTransport() sdk.Transport {
-	tr := cloneDefaultHTTPTransport()
-	tr.Proxy = nil
+func newSDKTransport(direct bool) *rawHTTPTransport {
+	tr := newHTTPTransport(direct)
 	tr.DisableCompression = true
 	return &rawHTTPTransport{
-		client: &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: tr,
-		},
+		direct: direct,
+		client: &http.Client{Timeout: 30 * time.Second, Transport: tr},
 	}
 }
 
 func newImageHTTPClient(direct bool) *http.Client {
-	tr := cloneDefaultHTTPTransport()
-	if direct {
-		tr.Proxy = nil
-	}
-	return &http.Client{
-		Timeout:   15 * time.Second,
-		Transport: tr,
-	}
+	return &http.Client{Timeout: 15 * time.Second, Transport: newHTTPTransport(direct)}
 }
 
 func newFallbackHTTPClient(direct bool) *http.Client {
-	tr := cloneDefaultHTTPTransport()
-	if direct {
-		tr.Proxy = nil
-	}
-	return &http.Client{
-		Timeout:   20 * time.Second,
-		Transport: tr,
-	}
+	return &http.Client{Timeout: 20 * time.Second, Transport: newHTTPTransport(direct)}
 }
 
 func newPlaybackConfigHTTPClient() *http.Client {
@@ -314,23 +296,32 @@ func newPlaybackConfigHTTPClient() *http.Client {
 }
 
 func newMediaHTTPClient(direct bool) *http.Client {
-	tr := &http.Transport{
-		DialContext: (&net.Dialer{
-			Timeout:   15 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		ForceAttemptHTTP2:     true,
-		ResponseHeaderTimeout: 20 * time.Second,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   16,
-		IdleConnTimeout:       60 * time.Second,
+	return &http.Client{Transport: netproxy.NewTransport(hongguoProxy(direct))}
+}
+
+func newHTTPTransport(direct bool) *http.Transport {
+	tr := cloneDefaultHTTPTransport()
+	tr.Proxy = hongguoProxy(direct)
+	return tr
+}
+
+func hongguoProxy(direct bool) func(*http.Request) (*url.URL, error) {
+	if direct {
+		return nil
 	}
-	if !direct {
-		tr.Proxy = func(r *http.Request) (*url.URL, error) {
-			return httpproxy.FromEnvironment().ProxyFunc()(r.URL)
+	return func(req *http.Request) (*url.URL, error) {
+		cfg := httpproxy.FromEnvironment()
+		proxy := &cfg.HTTPProxy
+		if req.URL.Scheme == "https" {
+			proxy = &cfg.HTTPSProxy
 		}
+		if *proxy == "" {
+			if p := netproxy.System(req.URL.Scheme); p != nil {
+				*proxy = p.String()
+			}
+		}
+		return cfg.ProxyFunc()(req.URL)
 	}
-	return &http.Client{Transport: tr}
 }
 
 func cloneDefaultHTTPTransport() *http.Transport {
@@ -349,8 +340,45 @@ func cloneDefaultHTTPTransport() *http.Transport {
 	return tr
 }
 
+// The SDK replaces transport errors with a redacted URL. Keep the cause's
+// category in the log without copying URLs, proxy addresses, or credentials.
+func anonymousNetworkError(err error) string {
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	var alert tls.AlertError
+	var timeout interface{ Timeout() bool }
+	var op *net.OpError
+	var errno syscall.Errno
+	var request *url.Error
+	switch {
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return "network timeout"
+	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+		return "connection closed before the response was complete"
+	case errors.As(err, &dns):
+		if dns.IsNotFound {
+			return "DNS name not found"
+		}
+		return "DNS lookup failed"
+	case errors.As(err, &cert):
+		return fmt.Sprintf("TLS certificate verification failed (%T)", cert.Err)
+	case errors.As(err, &record):
+		return "invalid TLS record"
+	case errors.As(err, &alert):
+		return alert.Error()
+	case errors.As(err, &op) && errors.As(err, &errno):
+		return fmt.Sprintf("%s %s: %s (errno %d)", op.Op, op.Net, errno.Error(), errno)
+	case errors.As(err, &request):
+		return fmt.Sprintf("request failed (%T)", request.Err)
+	default:
+		return fmt.Sprintf("request failed (%T)", err)
+	}
+}
+
 type rawHTTPTransport struct {
 	client *http.Client
+	direct bool
 }
 
 func (t *rawHTTPTransport) Do(ctx context.Context, req *sdk.Request) (*sdk.Response, error) {
@@ -375,6 +403,13 @@ func (t *rawHTTPTransport) Do(ctx context.Context, req *sdk.Request) (*sdk.Respo
 	}
 	resp, err := t.client.Do(hreq)
 	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			mode := "system"
+			if t.direct {
+				mode = "direct"
+			}
+			log.Printf("hongguo: anonymous %s %s (proxy=%s): %s", method, hreq.URL.Hostname(), mode, anonymousNetworkError(err))
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()

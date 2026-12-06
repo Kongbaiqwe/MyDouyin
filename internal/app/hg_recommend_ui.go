@@ -104,13 +104,13 @@ func (a *app) hgDiscoverView(c *ui.Context, h *hgApp) {
 					}
 				})
 				if f.refresh != nil {
-					ui.Text(c, "正在刷新…").FontSize(12).TextColor(pal.muted).SingleLine()
+					ui.Text(c, tl("正在刷新…")).FontSize(12).TextColor(pal.muted).SingleLine()
 				} else if f.loading {
 					label := "正在预载后续…"
 					if f.index+1 >= len(f.items) {
 						label = "正在加载下一部…"
 					}
-					ui.Text(c, label).FontSize(12).TextColor(pal.muted).SingleLine()
+					ui.Text(c, tl(label)).FontSize(12).TextColor(pal.muted).SingleLine()
 				}
 				if a.hgPill(c, "hg-feed-for-you", "猜你喜欢", h.forYouOpen) {
 					h.forYouOpen = !h.forYouOpen
@@ -122,15 +122,15 @@ func (a *app) hgDiscoverView(c *ui.Context, h *hgApp) {
 						a.hgOpenDetail(hp.series)
 					}
 					if len(hp.episodes) > 0 {
-						ui.Text(c, fmt.Sprintf("第 %d 集 / %d 集", hp.episodeNumber(hp.epIdx), max(len(hp.episodes), hp.series.EpisodeCount))).FontSize(12).TextColor(pal.muted).SingleLine()
+						ui.Text(c, tl(fmt.Sprintf("第 %d 集 / %d 集", hp.episodeNumber(hp.epIdx), max(len(hp.episodes), hp.series.EpisodeCount)))).FontSize(12).TextColor(pal.muted).SingleLine()
 					}
 					if f.index >= 0 && !hgFeedPersonalizationOff(a.hgUIPreferences()) {
 						if reason := f.reasons[hp.series.ID]; reason != "" {
-							ui.Text(c, reason).FontSize(12).TextColor(pal.accent).SingleLine()
+							ui.Text(c, tl(reason)).FontSize(12).TextColor(pal.accent).SingleLine()
 						}
 					}
 					ui.Spacer(c)
-					ui.Text(c, "滚轮 / ↑ ↓ 切剧").FontSize(12).TextColor(pal.muted).SingleLine()
+					ui.Text(c, tl("滚轮 / ↑ ↓ 切剧")).FontSize(12).TextColor(pal.muted).SingleLine()
 				})
 				if hp.series.Abstract != "" {
 					ui.Text(c, hp.series.Abstract).Padding(0, 12, 6, 12).FontSize(12).TextColor(pal.muted).MaxLines(1).Background(pal.raised)
@@ -148,7 +148,7 @@ func (a *app) hgDiscoverView(c *ui.Context, h *hgApp) {
 						text = "这个频道暂无可推荐短剧"
 					}
 					if f.err.Kind == hg.ErrKindNone {
-						ui.Text(c, text).FontSize(14).TextColor(white)
+						ui.Text(c, tl(text)).FontSize(14).TextColor(white)
 					}
 				})
 				return
@@ -158,9 +158,9 @@ func (a *app) hgDiscoverView(c *ui.Context, h *hgApp) {
 				if f.index+1 >= len(f.items) {
 					label = "正在加载下一部…"
 				}
-				ui.Text(c, label).Padding(2, 12).FontSize(12).TextColor(pal.muted)
+				ui.Text(c, tl(label)).Padding(2, 12).FontSize(12).TextColor(pal.muted)
 			} else if !f.hasMore && f.index+1 >= len(f.items) {
-				ui.Text(c, "本频道没有更多了").Padding(2, 12).FontSize(12).TextColor(pal.muted)
+				ui.Text(c, tl("本频道没有更多了")).Padding(2, 12).FontSize(12).TextColor(pal.muted)
 			}
 			// The shared player uses Contain and retains aspect ratio for portrait
 			// video; no search or card grid is mounted behind it.
@@ -181,18 +181,18 @@ func (a *app) hgForYouOverlay(c *ui.Context, h *hgApp, f *hgFeedState) {
 		back.Background(ui.RGBA(0, 0, 0, 0.58))
 		w, height := c.Size()
 		panel.Width(min(w-32, 520)).Height(min(height-48, 460)).Radius(16).Clip().Padding(16).Gap(12).
-			Background(pal.popover).Border(1, pal.popoverBd).Label("猜你喜欢")
+			Background(pal.popover).Border(1, pal.popoverBd).Label(tl("猜你喜欢"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "猜你喜欢").Grow(1).FontSize(16).FontWeight(700).TextColor(pal.strong)
+			ui.Text(c, tl("猜你喜欢")).Grow(1).FontSize(16).FontWeight(700).TextColor(pal.strong)
 			if iconButton(c.Key("hg-for-you-close"), iconClose, 16, pal.muted, "关闭猜你喜欢").Clicked() {
 				h.forYouOpen = false
 			}
 		})
-		ui.Text(c, "从本频道已加载的剧中，按本地偏好选出有匹配依据的候选。").FontSize(12).TextColor(pal.muted)
+		ui.Text(c, tl("从本频道已加载的剧中，按本地偏好选出有匹配依据的候选。")).FontSize(12).TextColor(pal.muted)
 		signals := hgFeedSignalSnapshot{prefs: a.hgUIPreferences()}
 		ui.Scroll(c.Key("hg-for-you-rows")).Grow(1).Gap(6).Children(func() {
 			if hgFeedPersonalizationOff(signals.prefs) {
-				ui.Text(c, "本地推荐已关闭。可在设置中重新开启。").FontSize(13).TextColor(pal.muted)
+				ui.Text(c, tl("本地推荐已关闭。可在设置中重新开启。")).FontSize(13).TextColor(pal.muted)
 				return
 			}
 			n := 0
@@ -202,13 +202,13 @@ func (a *app) hgForYouOverlay(c *ui.Context, h *hgApp, f *hgFeedState) {
 					continue
 				}
 				n++
-				if ui.Button(c.Key("hg-for-you:"+s.ID), s.Title+" · "+reason).Clicked() {
+				if ui.Button(c.Key("hg-for-you:"+s.ID), s.Title+" · "+tl(reason)).Clicked() {
 					h.forYouOpen = false
 					a.hgOpenDetail(s)
 				}
 			}
 			if n == 0 {
-				ui.Text(c, "暂时没有匹配内容。可在设置中选择喜欢的类型，或继续浏览。").FontSize(13).TextColor(pal.muted)
+				ui.Text(c, tl("暂时没有匹配内容。可在设置中选择喜欢的类型，或继续浏览。")).FontSize(13).TextColor(pal.muted)
 			}
 		})
 	})

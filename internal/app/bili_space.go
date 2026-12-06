@@ -208,13 +208,13 @@ func (a *app) biliLoadDynamic(reset bool) {
 }
 
 func (a *app) biliLoginRequiredCard(c *ui.Context, key, title, subtitle string) {
-	ui.Column(c.Key("bili-need-login:"+key)).Grow(1).Center().Padding(32).Gap(12).Children(func() {
+	ui.Column(c.Key("bili-need-login:" + key)).Grow(1).Center().Padding(32).Gap(12).Children(func() {
 		if biliLogo != nil {
 			ui.Image(c, biliLogo).Size(44, 44).Radius(12).Fit(ui.Cover)
 		}
-		ui.Text(c, title).FontSize(16).FontWeight(700).TextColor(pal.strong)
-		ui.Text(c, subtitle).FontSize(13).TextColor(pal.muted).TextAlign(ui.Center)
-		if ui.Button(c.Key("bili-need-login-btn:"+key), "扫码登录 bilibili").Clicked() {
+		ui.Text(c, tl(title)).FontSize(16).FontWeight(700).TextColor(pal.strong)
+		ui.Text(c, tl(subtitle)).FontSize(13).TextColor(pal.muted).TextAlign(ui.Center)
+		if ui.Button(c.Key("bili-need-login-btn:"+key), tl("扫码登录 bilibili")).Clicked() {
 			a.biliOpenLogin()
 		}
 	})
@@ -230,17 +230,17 @@ func (a *app) biliDynamicView(c *ui.Context, b *biliApp) {
 		d = &biliDynamicState{seen: map[string]bool{}, hasMore: true}
 		b.dynamic = d
 	}
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 	ui.Row(c.Key("bili-dyn-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "关注动态").FontSize(17).FontWeight(700).TextColor(pal.strong)
-		ui.Text(c, "你关注的 UP 主最新视频投稿").FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
+		ui.Text(c, tl("关注动态")).FontSize(17).FontWeight(700).TextColor(pal.strong)
+		ui.Text(c, tl("你关注的 UP 主最新视频投稿")).FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
 		rb := ui.ButtonBase(c.Key("bili-dyn-refresh")).Height(30).PaddingX(12).Gap(5).Radius(6).
-			AlignItems(ui.Center).FocusRing(false).Label("刷新动态")
+			AlignItems(ui.Center).FocusRing(false).Label(tl("刷新动态"))
 		rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 		rb.Children(func() {
-			ui.Icon(c, iconRefresh).Size(13, 13).TextColor(pal.text)
-			ui.Text(c, "刷新").FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
+			spinningRefresh(c, rb, iconRefresh, 13).TextColor(pal.text)
+			ui.Text(c, tl("刷新")).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
 		})
 		if rb.Clicked() {
 			a.biliLoadDynamic(true)
@@ -526,7 +526,7 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 	m := b.mine
 	a.biliEnsureMineLoaded()
 
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 	ui.Column(c.Key("bili-mine-header")).Padding(8, inset+barGutter, 0, inset).Children(func() {
 		ui.Row(c.Key("bili-mine-bar")).Height(42).Gap(24).AlignItems(ui.Center).Children(func() {
@@ -544,11 +544,11 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 			}
 			ui.Spacer(c)
 			rb := ui.ButtonBase(c.Key("bili-mine-refresh")).Height(30).PaddingX(12).Gap(5).Radius(6).
-				AlignItems(ui.Center).FocusRing(false).Label("刷新")
+				AlignItems(ui.Center).FocusRing(false).Label(tl("刷新"))
 			rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 			rb.Children(func() {
-				ui.Icon(c, iconRefresh).Size(13, 13).TextColor(pal.text)
-				ui.Text(c, "刷新").FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
+				spinningRefresh(c, rb, iconRefresh, 13).TextColor(pal.text)
+				ui.Text(c, tl("刷新")).FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
 			})
 			if rb.Clicked() {
 				switch m.tab {
@@ -580,7 +580,7 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 }
 
 func (a *app) biliMineHistoryBody(c *ui.Context, b *biliApp, h *biliHistoryState) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 	nItems := len(h.items)
 	cols := biliWideCols(winW, inset)
@@ -613,7 +613,7 @@ func (a *app) biliMineHistoryBody(c *ui.Context, b *biliApp, h *biliHistoryState
 					txt = "没有更多历史记录了"
 				}
 				if txt != "" {
-					ui.Text(c, txt).FontSize(12.5).TextColor(pal.faint)
+					ui.Text(c, tl(txt)).FontSize(12.5).TextColor(pal.faint)
 				}
 			})
 			return
@@ -655,13 +655,13 @@ func (a *app) biliHistoryCard(c *ui.Context, b *biliApp, i int, it bili.HistoryI
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					biliTag(c, biliFirstNonEmpty(v.Owner.Name, "番剧"), pal.accent, pal.accent.Alpha(0.16))
 					if it.PartTitle != "" {
-						ui.Text(c, it.PartTitle).FontSize(13.5).TextColor(pal.faint).SingleLine().Shrink(1).MinWidth(0)
+						ui.Text(c, tl(it.PartTitle)).FontSize(13.5).TextColor(pal.faint).SingleLine().Shrink(1).MinWidth(0)
 					}
 				})
 			} else {
 				biliUPLine(c, v.Owner.Name, it.PartTitle)
 			}
-			ui.Text(c, progText).FontSize(13.5).TextColor(onOff(it.Progress > 0, pal.accent.Alpha(0.85), pal.faint)).SingleLine()
+			ui.Text(c, tl(progText)).FontSize(13.5).TextColor(onOff(it.Progress > 0, pal.accent.Alpha(0.85), pal.faint)).SingleLine()
 		},
 	}) {
 		if it.Business == "pgc" && (it.SeasonID > 0 || it.EPID > 0) {
@@ -673,7 +673,7 @@ func (a *app) biliHistoryCard(c *ui.Context, b *biliApp, i int, it bili.HistoryI
 }
 
 func (a *app) biliMineFavoritesBody(c *ui.Context, b *biliApp, m *biliMineState) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 	if m.foldersErr != "" && len(m.folders) == 0 {
 		ui.Column(c).Padding(16, inset).Children(func() {
@@ -696,12 +696,12 @@ func (a *app) biliMineFavoritesBody(c *ui.Context, b *biliApp, m *biliMineState)
 		})
 	} else if m.foldersLoading {
 		ui.Column(c).Grow(1).Center().Children(func() {
-			ui.Text(c, "载入收藏夹列表中…").FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl("载入收藏夹列表中…")).FontSize(12.5).TextColor(pal.faint)
 		})
 		return
 	} else if m.foldersLoaded {
 		ui.Column(c).Grow(1).Center().Children(func() {
-			ui.Text(c, "暂无收藏夹").FontSize(12.5).TextColor(pal.faint)
+			ui.Text(c, tl("暂无收藏夹")).FontSize(12.5).TextColor(pal.faint)
 		})
 		return
 	}
@@ -717,7 +717,7 @@ func (a *app) biliMineFavoritesBody(c *ui.Context, b *biliApp, m *biliMineState)
 }
 
 func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 	if m.watchLaterErr != "" && len(m.watchLater) == 0 {
 		ui.Column(c).Padding(16, inset).Children(func() {
@@ -748,7 +748,7 @@ func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState
 					txt = fmt.Sprintf("共 %d 个视频", nItems)
 				}
 				if txt != "" {
-					ui.Text(c, txt).FontSize(12.5).TextColor(pal.faint)
+					ui.Text(c, tl(txt)).FontSize(12.5).TextColor(pal.faint)
 				}
 			})
 			return
@@ -922,7 +922,7 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 	}
 	prof := sp.profile
 
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 
 	// Authentic space.bilibili.com UP profile header card + underline sort tabs
@@ -932,7 +932,7 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 			a.biliAvatar(c, b, prof.Avatar, prof.Name, 64)
 			ui.Column(c).Gap(5).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, biliFirstNonEmpty(prof.Name, fmt.Sprintf("UP %d", sp.mid))).FontSize(18).FontWeight(700).TextColor(pal.strong).SingleLine()
+					ui.Text(c, tl(biliFirstNonEmpty(prof.Name, fmt.Sprintf("UP %d", sp.mid)))).FontSize(18).FontWeight(700).TextColor(pal.strong).SingleLine()
 					if prof.Level > 0 {
 						ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(pal.pillBg).Children(func() {
 							ui.Text(c, fmt.Sprintf("LV%d", prof.Level)).FontSize(10.5).FontWeight(700).TextColor(pal.text)
@@ -940,20 +940,20 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 					}
 					if prof.VIPLabel != "" {
 						ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(pal.accent.Alpha(0.16)).Children(func() {
-							ui.Text(c, prof.VIPLabel).FontSize(10.5).FontWeight(600).TextColor(pal.accent)
+							ui.Text(c, tl(prof.VIPLabel)).FontSize(10.5).FontWeight(600).TextColor(pal.accent)
 						})
 					}
 				})
 				if prof.Sign != "" {
-					ui.Text(c, prof.Sign).FontSize(12.5).TextColor(pal.muted).MaxLines(2)
+					ui.Text(c, tl(prof.Sign)).FontSize(12.5).TextColor(pal.muted).MaxLines(2)
 				}
 				ui.Row(c).Gap(18).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "粉丝 "+biliCount(prof.Fans)).FontSize(12.5).FontWeight(600).TextColor(pal.text)
+					ui.Text(c, tl("粉丝 "+biliCount(prof.Fans))).FontSize(12.5).FontWeight(600).TextColor(pal.text)
 					if prof.Likes > 0 {
-						ui.Text(c, "获赞 "+biliCount(prof.Likes)).FontSize(12.5).TextColor(pal.muted)
+						ui.Text(c, tl("获赞 "+biliCount(prof.Likes))).FontSize(12.5).TextColor(pal.muted)
 					}
 					if prof.ArchiveCount > 0 {
-						ui.Text(c, fmt.Sprintf("投稿 %d", prof.ArchiveCount)).FontSize(12.5).TextColor(pal.muted)
+						ui.Text(c, tl(fmt.Sprintf("投稿 %d", prof.ArchiveCount))).FontSize(12.5).TextColor(pal.muted)
 					}
 				})
 			})
@@ -962,14 +962,14 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 				label = "已关注"
 			}
 			fBtn := ui.ButtonBase(c.Key("bili-space-follow")).Height(34).PaddingX(18).Radius(6).
-				Center().FocusRing(false).Disabled(sp.followBusy).Label(label)
+				Center().FocusRing(false).Disabled(sp.followBusy).Label(tl(label))
 			if prof.IsFollowing {
 				fBtn.Background(onOff(fBtn.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.hairline)
 			} else {
 				fBtn.Background(onOff(fBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
 			}
 			fBtn.Children(func() {
-				ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(onOff(prof.IsFollowing, pal.muted, white)).SingleLine()
+				ui.Text(c, tl(label)).FontSize(13).FontWeight(600).TextColor(onOff(prof.IsFollowing, pal.muted, white)).SingleLine()
 			})
 			if fBtn.Clicked() {
 				a.biliToggleSpaceFollow(sp)
@@ -990,8 +990,8 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 				}
 				if sp.guestFallback && !b.signedIn {
 					ui.Spacer(c)
-					ui.Text(c, "游客模式受风控限制，仅展示部分视频").FontSize(11.5).TextColor(pal.faint)
-					if ui.Button(c.Key("bsp-login"), "登录看全部").Clicked() {
+					ui.Text(c, tl("游客模式受风控限制，仅展示部分视频")).FontSize(11.5).TextColor(pal.faint)
+					if ui.Button(c.Key("bsp-login"), tl("登录看全部")).Clicked() {
 						a.biliOpenLogin()
 					}
 				}

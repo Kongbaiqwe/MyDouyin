@@ -569,12 +569,12 @@ func TestHGCloudHistoryKeepsSeriesWhenSingleVideosFail(t *testing.T) {
 			{Series: hg.Series{ID: "2"}, EpisodeIndex: 1, UpdatedAt: time.Unix(200, 0), BookType: hg.BookTypeSingle},
 		},
 	}
-	got, err := hgReadCloudHistory(context.Background(), acct)
+	got, err := hg.ReadCloudHistory(context.Background(), acct)
 	if err != nil || len(got) != 2 || got[0].Series.ID != "2" {
 		t.Fatalf("both types = %+v, %v", got, err)
 	}
 	acct.singleErr = errors.New("boom")
-	got, err = hgReadCloudHistory(context.Background(), acct)
+	got, err = hg.ReadCloudHistory(context.Background(), acct)
 	if err != nil || len(got) != 1 || got[0].Series.ID != "1" {
 		t.Fatalf("single videos failing = %+v, %v", got, err)
 	}
@@ -713,4 +713,8 @@ func TestHGFavoriteToggleSyncsAccount(t *testing.T) {
 	if a.hg.hist.IsFavorited(s.ID) {
 		t.Fatal("local favorite does not follow the user's toggle")
 	}
+}
+
+func (f *fakeHGAccount) SendDanmaku(context.Context, string, string, time.Duration, string) (hg.Danmaku, error) {
+	return hg.Danmaku{}, nil
 }

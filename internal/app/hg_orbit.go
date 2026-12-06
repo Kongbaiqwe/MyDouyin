@@ -405,7 +405,7 @@ var (
 
 // hgOrbitView renders MyHongguo's Dual-Wing Orbital Home (红果引力场).
 func (a *app) hgOrbitView(c *ui.Context, h *hgApp) {
-	w, hWin := c.Size()
+	w, hWin := a.roomSize(c)
 	canvas := ui.Box(c.Key("hg-orbit-canvas")).Fill().DragWindow().HandleInput(a.handleHGOrbitScroll)
 	if pal.dark {
 		canvas.Background(pal.bg)
@@ -478,7 +478,7 @@ func (a *app) hgOrbitCenterHub(c *ui.Context, h *hgApp, w, hWin float32) {
 		field.Children(func() {
 			ui.Icon(c, iconSearch).Size(16, 16).TextColor(onOff(focused, pal.text, pal.muted))
 			in := ui.TextInputBase(c.Key("hg-orbit-search"), &a.query).Bind(&h.searchBox).Grow(1).
-				Placeholder("搜索短剧、漫剧、演员…").FontSize(15).Label("搜索")
+				Placeholder(tl("搜索短剧、漫剧、演员…")).FontSize(15).Label(tl("搜索"))
 			if in.Submitted() {
 				h.orbit.hotOpen = false
 				a.hgSearch(a.query)
@@ -493,7 +493,7 @@ func (a *app) hgOrbitCenterHub(c *ui.Context, h *hgApp, w, hWin float32) {
 				return
 			}
 			if hasCards && !h.orbit.hidden {
-				btn := iconButton(c.Key("hg-orbit-cycle"), iconRefresh, 14, onOff(h.orbit.pendingAdvance, pal.accent, pal.faint), "换一批")
+				btn := refreshIconButton(c.Key("hg-orbit-cycle"), 14, onOff(h.orbit.pendingAdvance, pal.accent, pal.faint), "换一批")
 				if h.orbit.pendingAdvance {
 					btn.Opacity(0.6)
 				} else if btn.Clicked() {
@@ -516,7 +516,7 @@ func (a *app) hgOrbitCenterHub(c *ui.Context, h *hgApp, w, hWin float32) {
 			for _, s := range hgOrbitSources {
 				on := h.orbit.source == s.id
 				b := ui.ButtonBase(c.Key("hg-src:" + s.label)).Height(27).PaddingX(12).Radius(14).Gap(5).
-					Row().Center().FocusRing(false).Label(s.label)
+					Row().Center().FocusRing(false).Label(tl(s.label))
 				bg, tc := ui.Transparent, pal.muted
 				switch {
 				case on:
@@ -532,7 +532,7 @@ func (a *app) hgOrbitCenterHub(c *ui.Context, h *hgApp, w, hWin float32) {
 					case hgOrbitComic:
 						ui.Box(c).Size(6, 6).Radius(3).Background(hgComicBadgeColor.Alpha(onOff(on, float32(1), 0.65)))
 					}
-					ui.Text(c, s.label).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(tc).SingleLine()
+					ui.Text(c, tl(s.label)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(tc).SingleLine()
 				})
 				if b.Clicked() {
 					a.hgSetOrbitSource(s.id)
@@ -542,9 +542,9 @@ func (a *app) hgOrbitCenterHub(c *ui.Context, h *hgApp, w, hWin float32) {
 
 		if h.orbit.source == hgOrbitTrack && !hasCards {
 			b := ui.ButtonBase(c.Key("hg-orbit-track-empty")).Margin(12, 0, 0, 0).Height(30).PaddingX(14).Radius(15).
-				Center().Background(pal.pillBg).Border(1, pal.pillBorder).FocusRing(false).Label("去双星引力场看看")
+				Center().Background(pal.pillBg).Border(1, pal.pillBorder).FocusRing(false).Label(tl("去双星引力场看看"))
 			b.Children(func() {
-				ui.Text(c, "暂无追剧记录 · 切回双星").FontSize(12).FontWeight(500).TextColor(pal.muted)
+				ui.Text(c, tl("暂无追剧记录 · 切回双星")).FontSize(12).FontWeight(500).TextColor(pal.muted)
 			})
 			if b.Clicked() {
 				a.hgSetOrbitSource(hgOrbitDual)
@@ -613,7 +613,7 @@ func (a *app) hgOrbitPopover(c *ui.Context, h *hgApp, hw float32, q string, focu
 			Shadow(0, 20, 48, -8, pal.searchShadow).Children(func() {
 			for _, word := range words {
 				row := ui.Row(c.Key("hg-opop:" + word)).Height(32).PaddingX(10).Gap(10).Radius(8).
-					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(word)
+					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tl(word))
 				row.HandleInput(func(ev ui.InputEvent) bool {
 					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
 						a.query = word
@@ -628,7 +628,7 @@ func (a *app) hgOrbitPopover(c *ui.Context, h *hgApp, hw float32, q string, focu
 				}
 				row.Children(func() {
 					ui.Icon(c, iconSearch).Size(12, 12).TextColor(pal.faint)
-					ui.Text(c, word).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					ui.Text(c, tl(word)).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				})
 			}
 		})
@@ -656,10 +656,10 @@ func (a *app) hgOrbitPopover(c *ui.Context, h *hgApp, hw float32, q string, focu
 			if board != nil && board.Name != "" {
 				title = board.Name
 			}
-			ui.Text(c, title).FontSize(11).FontWeight(600).TextColor(pal.faint).Grow(1)
-			closeBtn := ui.ButtonBase(c.Key("hg-hot-close")).FocusRing(false).Label("收起热搜")
+			ui.Text(c, tl(title)).FontSize(11).FontWeight(600).TextColor(pal.faint).Grow(1)
+			closeBtn := ui.ButtonBase(c.Key("hg-hot-close")).FocusRing(false).Label(tl("收起热搜"))
 			closeBtn.Children(func() {
-				ui.Text(c, "收起").FontSize(11).TextColor(onOff(closeBtn.Hovered(), pal.text, pal.muted))
+				ui.Text(c, tl("收起")).FontSize(11).TextColor(onOff(closeBtn.Hovered(), pal.text, pal.muted))
 			})
 			if closeBtn.Clicked() {
 				h.orbit.hotOpen = false
@@ -669,7 +669,7 @@ func (a *app) hgOrbitPopover(c *ui.Context, h *hgApp, hw float32, q string, focu
 			ui.Row(c.Key("hg-orbit-guesses")).Wrap().Gap(6).Padding(2, 6, 4, 6).Children(func() {
 				for _, g := range h.hot.Guesses[:min(6, len(h.hot.Guesses))] {
 					chip := ui.Row(c.Key("hg-oguess:"+g)).Height(26).PaddingX(9).Radius(13).AlignItems(ui.Center).
-						Background(pal.pillBg).Border(1, pal.pillBorder).Cursor(ui.CursorPointer).Label(g)
+						Background(pal.pillBg).Border(1, pal.pillBorder).Cursor(ui.CursorPointer).Label(tl(g))
 					if chip.Hovered() {
 						chip.Background(pal.pillHoverBg)
 					}
@@ -683,7 +683,7 @@ func (a *app) hgOrbitPopover(c *ui.Context, h *hgApp, hw float32, q string, focu
 						return false
 					})
 					chip.Children(func() {
-						ui.Text(c, g).FontSize(11.5).TextColor(pal.text).SingleLine()
+						ui.Text(c, tl(g)).FontSize(11.5).TextColor(pal.text).SingleLine()
 					})
 				}
 			})
@@ -691,7 +691,7 @@ func (a *app) hgOrbitPopover(c *ui.Context, h *hgApp, hw float32, q string, focu
 		if board != nil {
 			for i, it := range board.Items[:min(6, len(board.Items))] {
 				row := ui.Row(c.Key(fmt.Sprintf("hg-ohot:%d:%s", i, it.Word))).Height(30).PaddingX(8).Gap(10).Radius(8).
-					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(it.Word)
+					AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tl(it.Word))
 				if row.Hovered() {
 					row.Background(pal.popoverHover)
 				}
@@ -711,10 +711,10 @@ func (a *app) hgOrbitPopover(c *ui.Context, h *hgApp, hw float32, q string, focu
 					} else if i < 3 {
 						col = ui.Hex("#ff9f43")
 					}
-					ui.Text(c, fmt.Sprint(i+1)).FontSize(12).FontWeight(700).TextColor(col).Width(16)
-					ui.Text(c, it.Word).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					ui.Text(c, tl(fmt.Sprint(i+1))).FontSize(12).FontWeight(700).TextColor(col).Width(16)
+					ui.Text(c, tl(it.Word)).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 					if it.Score != "" {
-						ui.Text(c, it.Score).FontSize(11).TextColor(pal.faint).SingleLine()
+						ui.Text(c, tl(it.Score)).FontSize(11).TextColor(pal.faint).SingleLine()
 					}
 				})
 			}
@@ -735,12 +735,12 @@ func (a *app) hgOrbitCards(c *ui.Context, h *hgApp, w, hWin float32) {
 	if h.orbit.source == hgOrbitDual {
 		wingLabel := func(key, text string, tint ui.Color, x, y float32, target hgOrbitSource) {
 			b := ui.ButtonBase(c.Key(key)).Absolute().Left(x).Top(max(58, y)).Height(25).PaddingX(11).Radius(13).
-				Row().Gap(6).AlignItems(ui.Center).FocusRing(false).ZIndex(18).Label("只看" + text)
+				Row().Gap(6).AlignItems(ui.Center).FocusRing(false).ZIndex(18).Label(tl("只看" + text))
 			bd := tint.Alpha(onOff(b.Hovered(), float32(0.55), 0.24))
 			b.Background(onOff(b.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, bd)
 			b.Children(func() {
 				ui.Box(c).Size(6.5, 6.5).Radius(3.5).Background(tint)
-				ui.Text(c, text).FontSize(12).FontWeight(600).TextColor(onOff(b.Hovered(), pal.strong, pal.text)).SingleLine()
+				ui.Text(c, tl(text)).FontSize(12).FontWeight(600).TextColor(onOff(b.Hovered(), pal.strong, pal.text)).SingleLine()
 			})
 			if b.Clicked() {
 				a.hgSetOrbitSource(target)
@@ -766,7 +766,7 @@ func (a *app) hgOrbitCards(c *ui.Context, h *hgApp, w, hWin float32) {
 			strings.Contains(strings.ToLower(s.Abstract), q)
 
 		b := ui.ButtonBase(c.Key(fmt.Sprintf("hg-orbit-card:%d:%s", i, s.ID))).Absolute().Left(r.x).Top(r.y).Size(r.w, r.h).
-			Radius(16).Clip().Background(pal.well).FocusRing(false).Label(s.Title).Transition(orbitCardMotion(i))
+			Radius(16).Clip().Background(pal.well).FocusRing(false).Label(tl(s.Title)).Transition(orbitCardMotion(i))
 		hovered := b.Hovered()
 		bd, z, pose := pal.cardBorder, 10, ui.Pose{}
 		switch {
@@ -794,7 +794,7 @@ func (a *app) hgOrbitCards(c *ui.Context, h *hgApp, w, hWin float32) {
 			if card.progress != "" {
 				ui.Row(c).Absolute().Top(9).Left(9).Height(20).PaddingX(7).Radius(10).
 					AlignItems(ui.Center).Background(pal.accent.Alpha(0.88)).Children(func() {
-					ui.Text(c, card.progress).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
+					ui.Text(c, tl(card.progress)).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine()
 				})
 			}
 			ui.Box(c.Key("play")).Absolute().Top(9).Right(9).Size(28, 28).Radius(14).
@@ -806,7 +806,7 @@ func (a *app) hgOrbitCards(c *ui.Context, h *hgApp, w, hWin float32) {
 				Padding(onOff(small, float32(42), 52), onOff(small, float32(11), 13), onOff(small, float32(10), 12), onOff(small, float32(11), 13)).Gap(3).
 				Gradient(ui.RGBA(6, 8, 14, 0), ui.RGBA(6, 8, 14, 0.92), 180).
 				Children(func() {
-					ui.Text(c, hgFirstNonEmpty(s.Title, "未命名剧集")).FontSize(onOff(small, float32(12.5), 14)).FontWeight(700).
+					ui.Text(c, tl(hgFirstNonEmpty(s.Title, "未命名剧集"))).FontSize(onOff(small, float32(12.5), 14)).FontWeight(700).
 						TextColor(ui.RGBA(255, 255, 255, 0.96)).SingleLine()
 					meta := hgOrbitMeta(s)
 					if meta != "" || card.wingTag != "" {
@@ -815,7 +815,7 @@ func (a *app) hgOrbitCards(c *ui.Context, h *hgApp, w, hWin float32) {
 								ui.Box(c).Size(5.5, 5.5).Radius(3).Background(card.wingTint)
 							}
 							if meta != "" {
-								ui.Text(c, meta).FontSize(onOff(small, float32(10.5), 11.5)).TextColor(ui.RGBA(255, 255, 255, 0.78)).SingleLine()
+								ui.Text(c, tl(meta)).FontSize(onOff(small, float32(10.5), 11.5)).TextColor(ui.RGBA(255, 255, 255, 0.78)).SingleLine()
 							}
 						})
 					}

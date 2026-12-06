@@ -226,7 +226,10 @@ func isHEVC(codec, gear string) bool {
 		strings.Contains(g, "265") || strings.Contains(g, "hevc") || strings.Contains(g, "bytevc1")
 }
 
-func pickTikTokPlayURL(item ttItem) (playURL string, w, h int, size int64, qs []dy.Quality) {
+// pickTikTokPlayURL prefers H.264 for the default pick and each definition.
+// A definition TikTok has only in HEVC is offered when hevc says this machine
+// decodes it: without a decoder Windows fails it with 0xc00d5212 (#127).
+func pickTikTokPlayURL(item ttItem, hevc bool) (playURL string, w, h int, size int64, qs []dy.Quality) {
 	w, h = item.Video.Width, item.Video.Height
 
 	smaller := func(cand, have int64) bool {
@@ -288,7 +291,7 @@ func pickTikTokPlayURL(item ttItem) (playURL string, w, h int, size int64, qs []
 		if class <= 1 && c.bitrate != have.bitrate {
 			better = c.bitrate > have.bitrate
 		}
-		if have.URL == "" || (have.h265 && !h265) || (have.h265 == h265 && better) {
+		if (hevc || !h265) && (have.URL == "" || (have.h265 && !h265) || (have.h265 == h265 && better)) {
 			byClass[class] = c
 		}
 	}
@@ -382,7 +385,7 @@ func parseAllSubtitleTracks(infos []ttSubtitleInfo, claInfos []ttCLACaptionInfo)
 func parseItems(items []ttItem) []dy.Video {
 	out := make([]dy.Video, 0, len(items))
 	for _, it := range items {
-		playURL, w, h, size, qs := pickTikTokPlayURL(it)
+		playURL, w, h, size, qs := pickTikTokPlayURL(it, media.SupportsHEVCHardware())
 		album := ttAlbum(it)
 		if playURL == "" && album == nil {
 			continue

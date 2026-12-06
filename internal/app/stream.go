@@ -53,6 +53,15 @@ const noPictureFor = 20 * time.Second
 
 var errNoPicture = errors.New("media: the stream sent no picture for 20 s")
 
+// vodStallReload is how long an on-demand video may show no new picture
+// before the feed opens it again: past the slowest start on a working line,
+// 9.9 s in 36 (#121). vodReloadGap keeps a reopened stream to its own
+// noPictureFor.
+const (
+	vodStallReload = 10 * time.Second
+	vodReloadGap   = 30 * time.Second
+)
+
 const livePictureTimeout = 5 * time.Second
 
 var errLivePictureStalled = errors.New("media: live picture stopped advancing for 5 s")
@@ -284,8 +293,8 @@ func video(c *ui.Context, p videoPlayer) ui.Element {
 			s.live.Sync()
 			element := ui.Video(c, s.engine)
 			s.watch(c.Now())
-			if s.room && !s.paused {
-				c.After(500 * time.Millisecond)
+			if !s.paused {
+				c.After(500 * time.Millisecond) // MF can stop waking the window on a stall.
 			}
 			return element
 		}
@@ -354,7 +363,7 @@ func (s *seekWait) spinning(c *ui.Context, playing bool, pos time.Duration) bool
 func seekSpinner(c *ui.Context, key string) {
 	ui.Column(c.Key(key)).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().ZIndex(13).Children(func() {
 		ui.Box(c).Size(56, 56).Radius(28).Background(ui.RGBA(0, 0, 0, 0.55)).Center().PassThrough().Children(func() {
-			ui.Spinner(c).Size(26, 26).TextColor(white).Label("正在缓冲")
+			ui.Spinner(c).Size(26, 26).TextColor(white).Label(tl("正在缓冲"))
 		})
 	})
 }

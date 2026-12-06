@@ -30,11 +30,12 @@ const (
 	scopeDouyin                     // 抖音 and TikTok's short videos
 	scopeDouyinOnly                 // 抖音 only
 	scopeHG                         // 红果短剧's episodes
+	scopeWindow                     // the window, whatever it shows: 循环切换模式
 	scopeGlobal                     // system wide, the app focused or not: 老板键
 )
 
 func (s keyScope) overlaps(o keyScope) bool {
-	return s == o || s == scopePlayer || o == scopePlayer || s == scopeGlobal || o == scopeGlobal ||
+	return s == o || s == scopePlayer || o == scopePlayer || s == scopeGlobal || o == scopeGlobal || s == scopeWindow || o == scopeWindow ||
 		s == scopeDouyin && o == scopeDouyinOnly || s == scopeDouyinOnly && o == scopeDouyin
 }
 
@@ -64,13 +65,19 @@ const (
 	actBoss
 	actNotInterested
 	actRecommend
+	actRotateVideo
+	actResetRotation
+	actHGFavorite
+	actHGEpisodes
+	actHGSeason
+	actCycleMode
 	actCount
 	actNone keyActionID = -1
 )
 
 // keyAction is what a key does, and the keys that do it by default. run is
-// nil for the keys playerKeys and view handle themselves: play/pause and the
-// seeks; and for 老板键, which the system takes (applyBossKey).
+// nil for the keys playerKeys and view handle themselves: play/pause, the
+// seeks and 循环切换模式; and for 老板键, which the system takes (applyBossKey).
 type keyAction struct {
 	id    string // as settings.KeyBindings saves it
 	scope keyScope
@@ -85,7 +92,7 @@ var keyActions = [actCount]keyAction{
 	actPlayPause:   {"playPause", scopePlayer, "播放/暂停", key1(ui.KeySpace), nil},
 	actSeekBack:    {"seekBack", scopePlayer, "后退 5 秒，按住连续后退", []keyCombo{{0, ui.KeyLeft}, {0, ui.KeyA}}, nil},
 	actSeekForward: {"seekForward", scopePlayer, "前进 5 秒，按住 2 倍速播放", []keyCombo{{0, ui.KeyRight}, {0, ui.KeyD}}, nil},
-	actClear:       {"clear", scopePlayer, "清屏", key1(ui.KeyJ), func(a *app, _ *slot) { a.clear = !a.clear }},
+	actClear:       {"clear", scopePlayer, "清屏", key1(ui.KeyJ), func(a *app, _ *slot) { a.setClear(!a.clear) }},
 	actFullscreen:  {"fullscreen", scopePlayer, "全屏", key1(ui.KeyH), func(a *app, _ *slot) { a.toggleFullScreen() }},
 	actTheater:     {"theater", scopePlayer, "网页全屏", key1(ui.KeyY), func(a *app, _ *slot) { a.toggleTheater() }},
 	actVolumeUp:    {"volumeUp", scopePlayer, "增大音量", []keyCombo{{ui.Shift, ui.KeyEqual}}, func(a *app, _ *slot) { a.nudgeVolume(0.1) }},
@@ -99,7 +106,7 @@ var keyActions = [actCount]keyAction{
 			a.like(s)
 		}
 	}},
-	actNotInterested: {"notInterested", scopeDouyinOnly, "不感兴趣（抖音推荐）", key1(ui.KeyR), func(a *app, s *slot) {
+	actNotInterested: {"notInterested", scopeDouyinOnly, "不感兴趣（抖音推荐）", []keyCombo{{ui.Alt, ui.KeyR}}, func(a *app, s *slot) {
 		a.sendVideoFeedback(s, feedbackNotInterested)
 	}},
 	actRecommend: {"recommend", scopeDouyinOnly, "推荐给朋友 / 取消推荐（抖音）", key1(ui.KeyP), func(a *app, s *slot) {
@@ -144,7 +151,19 @@ var keyActions = [actCount]keyAction{
 		a.toast = onOff(a.dmOff, "已关闭弹幕", "已开启弹幕")
 	}},
 
+	actRotateVideo:   {"rotateVideo", scopePlayer, "顺时针旋转画面 90°", key1(ui.KeyR), func(a *app, _ *slot) { a.videoRotation.rotate(false) }},
+	actResetRotation: {"resetRotation", scopePlayer, "画面回正", []keyCombo{{ui.Shift, ui.KeyR}}, func(a *app, _ *slot) { a.videoRotation.rotate(true) }},
+
 	actHGComments: {"hgComments", scopeHG, "打开/关闭评论", key1(ui.KeyX), func(a *app, _ *slot) { a.hgToggleComments(a.hg.player) }},
+	actHGFavorite: {"hgFavorite", scopeHG, "追剧/取消追剧", key1(ui.KeyC), func(a *app, _ *slot) {
+		if s := a.hg.player.series; s.ID != "" {
+			a.hgToggleFavorite(s)
+		}
+	}},
+	actHGEpisodes: {"hgEpisodes", scopeHG, "选集：方向键挑、回车播放、Esc 关闭", key1(ui.KeyE), func(a *app, _ *slot) { a.hg.player.togglePicker() }},
+	actHGSeason:   {"hgSeason", scopeHG, "选季：换到下一季", []keyCombo{{ui.Shift, ui.KeyE}}, func(a *app, _ *slot) { a.hgNextSeason(a.hg.player) }},
+
+	actCycleMode: {"cycleMode", scopeWindow, "循环切换模式", key1(ui.KeyM), nil},
 
 	// None by default: a key taken system wide is taken from every app.
 	actBoss: {"boss", scopeGlobal, "老板键", nil, nil},
@@ -203,15 +222,15 @@ var keyGroups = []struct {
 	{"播放", []fixedKey{
 		{"↑ / ↓  或  W / S", "上一个/下一个（红果：上一集/下一集，刷剧里换一部）"},
 		{"?", "快捷键列表"},
-	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset}},
+	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation}},
 	{"抖音 / TikTok", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
-	{"红果短剧", nil, []keyActionID{actHGComments}},
+	{"红果短剧", nil, []keyActionID{actHGComments, actHGFavorite, actHGEpisodes, actHGSeason}},
 	{"窗口", []fixedKey{
 		{onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5", "Ctrl + 1 / 2 / 3 / 4 / 5"), "切换抖音 / 红果短剧 / TikTok / 哔哩哔哩 / YouTube"},
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
-	}, []keyActionID{actBoss}},
+	}, []keyActionID{actCycleMode, actBoss}},
 }
 
 // globalKeyOK reports whether k can be taken system wide: with Ctrl, Alt
@@ -378,7 +397,8 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		}
 		b[id] = bind(combos)
 	}
-	for _, id := range []keyActionID{actNotInterested, actRecommend} {
+	// Existing custom bindings take precedence over defaults added later.
+	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actHGFavorite, actHGEpisodes, actHGSeason, actCycleMode} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
 			b[id] = bind([]keyCombo{})
@@ -549,13 +569,18 @@ type forward struct {
 
 const backEvery = 200 * time.Millisecond
 
-// rate is what the videos play at: the speed chosen, or boostRate while →
-// is held.
+// rate is what the mode showing plays at.
 func (a *app) rate() float64 {
-	if a.fwd.boosted {
+	return a.rateOf(a.mode)
+}
+
+// rateOf is what m's videos play at: its speed, or boostRate while → is held
+// over the mode showing, which the keys go to.
+func (a *app) rateOf(m appMode) float64 {
+	if a.fwd.boosted && m == a.mode {
 		return boostRate
 	}
-	return a.playSpeed()
+	return a.speedOf(m)
 }
 
 // shownVideo is the short video the player shows, nil over covers.
@@ -641,6 +666,8 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 			active = a.canMarkNotInterested(s)
 		case actRecommend:
 			active = a.canRecommend(s)
+		case actRotateVideo, actResetRotation:
+			active = a.videoRotation.player != nil
 		}
 		if run == nil || !active {
 			continue
@@ -708,7 +735,7 @@ func (a *app) boostBadge(c *ui.Context) {
 	}
 	ui.Row(c.Key("boost")).Absolute().Top(18).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
 		ui.Row(c).Height(30).PaddingX(14).Radius(15).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
-			ui.Text(c, fmt.Sprintf("%g 倍速播放中 ▸▸", float64(boostRate))).FontSize(13).FontWeight(600).TextColor(white)
+			ui.Text(c, tl(fmt.Sprintf("%g 倍速播放中 ▸▸", float64(boostRate)))).FontSize(13).FontWeight(600).TextColor(white)
 		})
 	})
 }
@@ -820,11 +847,11 @@ func (a *app) stageIndicator(c *ui.Context) {
 			Background(ui.RGBA(0, 0, 0, 0.65)).Border(1, white.Alpha(0.2)). // over a white picture, 4.8:1 for the label
 			Opacity(1-p).Scale(0.97+0.06*p, 0.97+0.06*p).TransformOrigin(0, 0.5).Children(func() {
 			if in.value == "" {
-				ui.Text(c, in.label).FontSize(13).FontWeight(600).TextColor(white)
+				ui.Text(c, tl(in.label)).FontSize(13).FontWeight(600).TextColor(white)
 				return
 			}
-			ui.Text(c, in.label).FontSize(12).TextColor(white.Alpha(0.75))
-			ui.Text(c, in.value).FontSize(16).FontWeight(600).FontFeatures("tnum").TextColor(white)
+			ui.Text(c, tl(in.label)).FontSize(12).TextColor(white.Alpha(0.75))
+			ui.Text(c, tl(in.value)).FontSize(16).FontWeight(600).FontFeatures("tnum").TextColor(white)
 		})
 	})
 }
@@ -834,14 +861,15 @@ func (a *app) stageIndicator(c *ui.Context) {
 func (a *app) indicatorElsewhere(c *ui.Context) {
 	in := &a.indicator
 	if in.fresh && !in.drawn {
-		c.AddToast(ui.Toast{ID: "indicator", Title: strings.TrimSpace(in.label + " " + in.value)})
+		c.AddToast(ui.Toast{ID: "indicator", Title: tl(strings.TrimSpace(in.label + " " + in.value))})
 		*in = indicator{}
 	}
 	in.fresh, in.drawn = false, false
 }
 
 // toggleTheater fills the window with the video (网页全屏), or not; out of
-// full screen either way.
+// full screen either way. MyYouTube opens its next video as this left it
+// (#130); Escape only leaves it.
 func (a *app) toggleTheater() {
 	if a.fullScreen() {
 		a.win.SetFullScreen(false)

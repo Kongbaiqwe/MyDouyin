@@ -676,7 +676,7 @@ func TestControlBar(t *testing.T) {
 	ready(t, p.list[0])
 	p.list[0].v.Qualities = []dy.Quality{{Name: "1080P"}, {Name: "720P"}}
 	a := withRoots(&app{pages: []*page{p}})
-	a.setSpeed(1)
+	a.setSpeed(a.mode, 1)
 	tt := newTester(a)
 	for _, name := range []string{"弹幕", "连播", "清屏"} {
 		if err := tt.Click(name); err != nil {
@@ -700,8 +700,8 @@ func TestControlBar(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.speed != 1.5 || a.speedOpen || !tt.HasText("1.5x") {
-		t.Fatalf("speed %v, menu open %v", a.speed, a.speedOpen)
+	if a.speedOf(a.mode) != 1.5 || a.speedOpen || !tt.HasText("1.5x") {
+		t.Fatalf("speed %v, menu open %v", a.speedOf(a.mode), a.speedOpen)
 	}
 	if err := tt.Click("清晰度：智能"); err != nil {
 		t.Fatal(err)
@@ -730,7 +730,7 @@ func TestControlBar(t *testing.T) {
 	if a.theater || !tt.HasText("精选") || len(a.pages) != 1 {
 		t.Fatal("Escape did not leave 网页全屏, or left the page")
 	}
-	a.setSpeed(1)
+	a.setSpeed(a.mode, 1)
 	s := p.list[0]
 	if a.watch(s, 10*time.Second) || a.watch(s, 30*time.Second) {
 		t.Fatal("next while playing on")
@@ -1450,7 +1450,7 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 	if p.idx != 0 {
 		t.Fatal("rejected feedback advanced the video")
 	}
-	tt.Key(0, ui.KeyR)
+	tt.Key(ui.Alt, ui.KeyR)
 	tt.Frame()
 	checkSent("skip 1")
 	if !tt.HasText("正在标记不感兴趣…") || p.idx != 0 {
@@ -1464,7 +1464,7 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 	}
 
 	a.lastNav = time.Time{}
-	tt.Key(0, ui.KeyR)
+	tt.Key(ui.Alt, ui.KeyR)
 	tt.Frame()
 	checkSent("skip 2")
 	tt.Key(0, ui.KeyDown)
@@ -1481,7 +1481,7 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 	t.Cleanup(func() { close(next) })
 	p.next = func() ([]dy.Video, error) { return <-next, nil }
 	p.done = false
-	tt.Key(0, ui.KeyR)
+	tt.Key(ui.Alt, ui.KeyR)
 	tt.Frame()
 	checkSent("skip 3")
 	reply <- nil
@@ -1514,21 +1514,21 @@ func TestShareFriendsDiscardsPreviousSession(t *testing.T) {
 	old := make(chan struct{})
 	newSession := make(chan struct{})
 	t.Cleanup(func() { close(newSession) })
-	a.friendsToShare = func() ([]dy.User, error) {
+	a.friendsToShare = func() ([]dy.Sharee, error) {
 		<-old
-		return []dy.User{{ID: "old"}}, nil
+		return []dy.Sharee{{ID: "old"}}, nil
 	}
 	a.loadShareFriends()
-	a.shareFriends = []dy.User{{ID: "cached"}}
+	a.shareFriends = []dy.Sharee{{ID: "cached"}}
 	a.shareMsg = "previous error"
 	a.resetShareFriends()
 	close(old)
 	if a.shareLoading || a.shareMsg != "" || a.shareFriends != nil {
 		t.Fatal("previous session's share state survived reset")
 	}
-	a.friendsToShare = func() ([]dy.User, error) {
+	a.friendsToShare = func() ([]dy.Sharee, error) {
 		<-newSession
-		return []dy.User{{ID: "new"}}, nil
+		return []dy.Sharee{{ID: "new"}}, nil
 	}
 	a.loadShareFriends()
 	select {
@@ -1555,12 +1555,12 @@ func TestSharePanel(t *testing.T) {
 		follows: []dy.User{{ID: "b", Name: "乙 丙", Remark: "同事 Alice"}, {ID: "z", Name: "只关注没聊过"}}})
 	file := filepath.Join(testutil.PersistentTempDir(t), "dy-share-history.json")
 	a.shareHistory = loadShareHistory(file)
-	a.friendsToShare = func() ([]dy.User, error) {
-		return []dy.User{{ID: "a", Name: "甲", Remark: "同事"}, {ID: "b", Name: "乙 丙"}}, nil
+	a.friendsToShare = func() ([]dy.Sharee, error) {
+		return []dy.Sharee{{ID: "a", Name: "甲"}, {ID: "b", Name: "乙 丙"}}, nil
 	}
 	answer := make(chan error)
 	var sent []string
-	a.sendShare = func(v dy.Video, u dy.User) error { sent = append(sent, v.ID+" "+u.Name); return <-answer }
+	a.sendShare = func(v dy.Video, u dy.Sharee) error { sent = append(sent, v.ID+" "+u.Name); return <-answer }
 	tt := newTester(a)
 	if err := tt.Click("分享"); err != nil {
 		t.Fatal(err)
@@ -1605,7 +1605,7 @@ func TestSharePanel(t *testing.T) {
 	}
 	answer <- nil
 	waitFor(t, a, tt, func() bool { return tt.HasText("已分享") })
-	a.shareQuery = "同事"
+	a.shareQuery = ""
 	tt.Frame()
 	texts := tt.Texts()
 	first, second := slices.Index(texts, "乙 丙"), slices.Index(texts, "甲")
@@ -2827,11 +2827,11 @@ func TestDanmakuPlaybackSpeedCompensationAndStyleControls(t *testing.T) {
 	// 1. Speed compensation: after 4 real seconds (4s video at 1x, 8s video at 2x),
 	// a bullet starting at 0s must be at the exact same x position.
 	dm := []dy.Danmaku{{At: 0, Text: "倍速弹幕测试"}}
-	a1 := &app{speed: 1}
+	a1 := &app{speeds: [modeCount]float64{1}}
 	f1 := &dmField{}
 	at1x, _ := flyDanmaku(a1, f1, dm, sameDanmaku, 4*time.Second, 800)
 
-	a2 := &app{speed: 2}
+	a2 := &app{speeds: [modeCount]float64{2}}
 	f2 := &dmField{}
 	at2x, _ := flyDanmaku(a2, f2, dm, sameDanmaku, 8*time.Second, 800)
 
@@ -2841,7 +2841,7 @@ func TestDanmakuPlaybackSpeedCompensationAndStyleControls(t *testing.T) {
 
 	// Slowing danmaku speed to 0.5x doubles crossing duration: at 4s it has only
 	// crossed half as far as at 1x.
-	aSlow := &app{speed: 1, dmStyle: danmakuStyle{Speed: 0.5}}
+	aSlow := &app{speeds: [modeCount]float64{1}, dmStyle: danmakuStyle{Speed: 0.5}}
 	fSlow := &dmField{}
 	atSlow, _ := flyDanmaku(aSlow, fSlow, dm, sameDanmaku, 4*time.Second, 800)
 	if len(atSlow) != 1 || atSlow[0].x <= at1x[0].x {

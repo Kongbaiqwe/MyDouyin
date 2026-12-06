@@ -1578,6 +1578,46 @@ func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64) error {
 	defer p.fragMu.Unlock()
 
 	total := uint64(p.totalSize)
+	var windowOffset uint64
+	var window []byte
+	readWindow := func(offset, size uint64) ([]byte, error) {
+		if offset > total || size > total-offset {
+			return nil, io.ErrUnexpectedEOF
+		}
+		if offset >= windowOffset && offset-windowOffset+size <= uint64(len(window)) {
+			start := offset - windowOffset
+			return window[start : start+size], nil
+		}
+		if data, ok := p.lookupCached(offset, size); ok {
+			return data, nil
+		}
+		data, err := p.readBytes(ctx, offset, min(max(size, 32<<10), total-offset))
+		if err != nil {
+			return nil, err
+		}
+		windowOffset, window = offset, data
+		return data[:size], nil
+	}
+	header := func(pos uint64) (mp4Box, error) {
+		if pos > total || total-pos < 8 {
+			return mp4Box{}, io.ErrUnexpectedEOF
+		}
+		b, err := readWindow(pos, min(uint64(32), total-pos))
+		if err != nil {
+			return mp4Box{}, err
+		}
+		return parseBoxHeader(b, pos, total)
+	}
+	parseMoof := func(box mp4Box) error {
+		if box.size > cencMaxMoofBytes {
+			return fmt.Errorf("media: moof too large (%d bytes)", box.size)
+		}
+		b, err := readWindow(box.offset, box.size)
+		if err != nil {
+			return err
+		}
+		return p.parseMoofLocked(ctx, b, box)
+	}
 	changed := false
 
 	if len(p.sidx) > 0 {
@@ -1588,12 +1628,12 @@ func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64) error {
 			if p.parsedMoofs[se.offset] {
 				continue
 			}
-			box, err := p.readBoxHeaderAt(ctx, se.offset, total)
+			box, err := header(se.offset)
 			if err != nil {
 				return err
 			}
 			if box.typ == fourCC("moof") {
-				if err := p.loadAndParseMoofLocked(ctx, box); err != nil {
+				if err := parseMoof(box); err != nil {
 					return err
 				}
 				p.parsedMoofs[se.offset] = true
@@ -1602,7 +1642,7 @@ func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64) error {
 		}
 	} else {
 		for p.fragScanPos < end && p.fragScanPos < total {
-			box, err := p.readBoxHeaderAt(ctx, p.fragScanPos, total)
+			box, err := header(p.fragScanPos)
 			if err != nil {
 				return err
 			}
@@ -1610,7 +1650,7 @@ func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64) error {
 				return fmt.Errorf("media: invalid fragment box %q at %d", string(box.typ[:]), p.fragScanPos)
 			}
 			if box.typ == fourCC("moof") && !p.parsedMoofs[box.offset] {
-				if err := p.loadAndParseMoofLocked(ctx, box); err != nil {
+				if err := parseMoof(box); err != nil {
 					return err
 				}
 				p.parsedMoofs[box.offset] = true
@@ -1624,17 +1664,6 @@ func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64) error {
 		p.sortIndexLocked()
 	}
 	return nil
-}
-
-func (p *cencPlan) loadAndParseMoofLocked(ctx context.Context, moof mp4Box) error {
-	if moof.size > cencMaxMoofBytes {
-		return fmt.Errorf("media: moof too large (%d bytes)", moof.size)
-	}
-	buf, err := p.readBytes(ctx, moof.offset, moof.size)
-	if err != nil {
-		return err
-	}
-	return p.parseMoofLocked(ctx, buf, moof)
 }
 
 // parseMoofLocked records the samples of one moof box whose bytes are buf.

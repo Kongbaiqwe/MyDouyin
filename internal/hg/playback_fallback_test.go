@@ -105,7 +105,7 @@ func newPlaybackTestClient(t *testing.T, profileDir string, answer func(playback
 	c.profiles = store
 	c.fallbackBase = srv.URL
 	c.sdk, err = sdk.NewClient(sdk.Options{
-		Transport:      newDirectTransport(),
+		Transport:      newSDKTransport(true),
 		ProfileStore:   store,
 		APIOrigin:      srv.URL,
 		RegisterOrigin: srv.URL,

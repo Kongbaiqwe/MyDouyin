@@ -18,12 +18,23 @@ type Layer struct {
 	frame                      [8]float64
 	cover, hidden, masked      bool
 	radius                     float32
+	turns                      int
 	gravities                  [2]objc.ID
 }
 
 type layerRect struct {
 	_          structs.HostLayout
 	X, Y, W, H float64
+}
+
+type layerPoint struct {
+	_    structs.HostLayout
+	X, Y float64
+}
+
+type layerAffine struct {
+	_                  structs.HostLayout
+	A, B, C, D, TX, TY float64
 }
 
 // NewLayer switches the stream from pixel output to native presentation.
@@ -84,10 +95,26 @@ func (v *Layer) Place(window uintptr, x, y, w, h float64, cover bool) error {
 }
 
 // PlaceIn clips a full picture to its scroll viewport without changing its aspect ratio.
-func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radius float32) error {
+func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radius float32, rotation ...int) error {
+	turns := 0
+	if len(rotation) > 0 {
+		turns = rotation[0] & 3
+	}
 	defer autorelease()()
 	x, y, w, h := float64(picture.X), float64(picture.Y), float64(picture.W), float64(picture.H)
-	mx, my, mw, mh := float64(clip.X-picture.X), float64(picture.H-(clip.Y-picture.Y)-clip.H), float64(clip.W), float64(clip.H)
+	mx, my, mw, mh := float64(clip.X-picture.X), float64(clip.Y-picture.Y), float64(clip.W), float64(clip.H)
+	bw, bh := w, h
+	switch turns {
+	case 1:
+		bw, bh = h, w
+		mx, my, mw, mh = my, w-mx-mw, mh, mw
+	case 2:
+		mx, my = w-mx-mw, h-my-mh
+	case 3:
+		bw, bh = h, w
+		mx, my, mw, mh = h-my-mh, mx, mh, mw
+	}
+	my = bh - my - mh
 	if v.layer == 0 {
 		return errors.New("media: video layer closed")
 	}
@@ -125,7 +152,8 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 	}
 	view := v.view
 	parent := view.Send(sel("layer"))
-	if !objc.Send[bool](parent, sel("isGeometryFlipped")) {
+	flipped := objc.Send[bool](parent, sel("isGeometryFlipped"))
+	if !flipped {
 		bounds := objc.Send[layerRect](view, sel("bounds"))
 		y = bounds.H - y - h
 	}
@@ -138,14 +166,23 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 		v.hidden = false
 	}
 	frame := [8]float64{x, y, w, h, mx, my, mw, mh}
-	if !moved && v.frame == frame && v.cover == cover && v.radius == radius {
+	if !moved && v.frame == frame && v.cover == cover && v.radius == radius && v.turns == turns {
 		return nil
 	}
 	transaction := objc.ID(objc.GetClass("CATransaction"))
 	transaction.Send(sel("begin"))
 	defer transaction.Send(sel("commit"))
 	transaction.Send(sel("setDisableActions:"), true)
-	v.layer.Send(sel("setFrame:"), layerRect{X: x, Y: y, W: w, H: h})
+	v.layer.Send(sel("setBounds:"), layerRect{W: bw, H: bh})
+	v.layer.Send(sel("setPosition:"), layerPoint{X: x + w/2, Y: y + h/2})
+	if moved || v.turns != turns {
+		cos := [4]float64{1, 0, -1, 0}[turns]
+		sin := [4]float64{0, -1, 0, 1}[turns]
+		if flipped {
+			sin = -sin
+		}
+		v.layer.Send(sel("setAffineTransform:"), layerAffine{A: cos, B: sin, C: -sin, D: cos})
+	}
 	if cropped := clip != picture; cropped {
 		v.mask.Send(sel("setFrame:"), layerRect{X: mx, Y: my, W: mw, H: mh})
 		if !v.masked {
@@ -162,7 +199,7 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 		gravity = v.gravities[1]
 	}
 	v.layer.Send(sel("setVideoGravity:"), gravity)
-	v.frame, v.cover, v.radius = frame, cover, radius
+	v.frame, v.cover, v.radius, v.turns = frame, cover, radius, turns
 	return nil
 }
 

@@ -205,8 +205,8 @@ func TestDouyinRecommendationDeduplicatesAndRefills(t *testing.T) {
 	a.empty(feed)
 	a.more(feed)
 	waitPosted(t, a, func() bool { return !feed.fetching })
-	if len(feed.list) != 1 || feed.list[0].v.ID != first.ID {
-		t.Fatalf("new round should accept %q again, got %d items", first.ID, len(feed.list))
+	if len(feed.list) != 0 || !strings.Contains(feed.msg, "看过的视频") {
+		t.Fatalf("refresh should still exclude watched videos, got %d items, message %q", len(feed.list), feed.msg)
 	}
 }
 
@@ -384,7 +384,7 @@ func TestDouyinRecommendationEnablesSkipLiveAfterRepeats(t *testing.T) {
 	a.fill()
 	waitPosted(t, a, func() bool { return !feed.fetching })
 	if len(feed.list) != 1 || feed.list[0].v.Live != nil || feed.emptyBatches != maxEmptySkipBatches ||
-		feed.liveOnlyBatches != 0 || !strings.Contains(feed.msg, "没有新内容") || calls.Load() != 1+maxEmptySkipBatches {
+		feed.liveOnlyBatches != 0 || !strings.Contains(feed.msg, "看过的视频") || calls.Load() != 1+maxEmptySkipBatches {
 		t.Fatalf("expected a pure repeat pause: len=%d empty=%d live=%d msg=%q calls=%d",
 			len(feed.list), feed.emptyBatches, feed.liveOnlyBatches, feed.msg, calls.Load())
 	}
@@ -441,8 +441,8 @@ func TestDouyinRecommendationKeepsRepeatedVideosWithoutID(t *testing.T) {
 	a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 16)})
 	a.fill()
 	waitPosted(t, a, func() bool { return !feed.fetching })
-	if len(feed.list) != 2 || feed.feedSeen[""] {
-		t.Fatalf("expected both records without tracking an empty ID: len=%d feedSeen[empty]=%v", len(feed.list), feed.feedSeen[""])
+	if len(feed.list) != 2 {
+		t.Fatalf("expected both records without tracking an empty ID: len=%d", len(feed.list))
 	}
 }
 
@@ -532,7 +532,7 @@ func TestDouyinRecommendationRefillsAfterEmptyResponse(t *testing.T) {
 	a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 16)})
 	a.fill()
 	waitPosted(t, a, func() bool { return !feed.fetching })
-	if len(feed.list) != 1 || feed.done || calls.Load() != 2+maxEmptySkipBatches || !strings.Contains(feed.msg, "没有新内容") {
+	if len(feed.list) != 1 || feed.done || calls.Load() != 2+maxEmptySkipBatches || !strings.Contains(feed.msg, "看过的视频") {
 		t.Fatalf("expected recovery from the first empty batch and a bounded pause later, len=%d done=%v calls=%d msg=%q", len(feed.list), feed.done, calls.Load(), feed.msg)
 	}
 }

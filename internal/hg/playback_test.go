@@ -29,7 +29,7 @@ func newHermeticPlaybackClient(t *testing.T, cfg Config, apiURL string) *Client 
 	}
 	c.fallbackBase = apiURL
 	c.sdk, err = sdk.NewClient(sdk.Options{
-		Transport:      newDirectTransport(),
+		Transport:      newSDKTransport(true),
 		ProfileStore:   c.profiles,
 		APIOrigin:      apiURL,
 		RegisterOrigin: apiURL,

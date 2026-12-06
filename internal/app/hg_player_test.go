@@ -197,7 +197,6 @@ func newHGPlayerTestEnv(t *testing.T, svc *playerStubHGService, dur time.Duratio
 		settingsFile: filepath.Join(dir, "settings.json"),
 		hgDirect:     true,
 		volume:       0.8,
-		speed:        1,
 		newHGService: func(hg.Config) (hg.Service, error) {
 			return svc, nil
 		},
@@ -1204,7 +1203,7 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	mu.Unlock()
 
 	a.setVolume(0.35, false)
-	a.setSpeed(1.5)
+	a.setSpeed(a.mode, 1.5)
 	vp.mu.Lock()
 	gotVol, gotMuted, gotSpeed := vp.volume, vp.muted, vp.speed
 	vp.mu.Unlock()
@@ -1616,6 +1615,9 @@ func TestHGPlayerListEpisodesErrorDoesNotLoopLoading(t *testing.T) {
 	// Pump frames: before the fix, hgEnsurePlayerResumed ignores listErr and
 	// re-fires hgFetchPlayerEpisodes on every frame after the first failure,
 	// keeping "正在加载剧集列表…" stuck on screen.
+	waitUntil(t, a, tt, "episode list error", func() bool {
+		return !a.hg.player.listLoading && a.hg.player.listErr.Kind != hg.ErrKindNone
+	})
 	deadline := time.Now().Add(150 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		select {

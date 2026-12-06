@@ -42,7 +42,7 @@ func BenchmarkHGPreferenceSettings(b *testing.B) {
 	a.openSettings(settingsHongguo)
 	tt := newTester(a)
 	tt.Frame()
-	tt.Scroll(650, 475, 0, 700)
+	tt.Scroll(650, 475, 0, 780)
 	if !tt.HasText("来自 64 部看过 / 收藏的剧") {
 		b.Fatalf("missing fixture learning summary in %q", tt.Texts())
 	}
@@ -177,10 +177,13 @@ func TestHGPreferenceSettingsPicksGenresAndClearsLearning(t *testing.T) {
 	if !tt.HasText("来自 2 部看过 / 收藏的剧") || !tt.HasText("奇幻 · 1 部剧 · 相对权重 100%") || !tt.HasText("武侠 · 1 部剧 · 相对权重 33%") {
 		t.Fatalf("learning bars or summary missing from %q", tt.Texts())
 	}
-	img := tt.Image()
+	bars := ui.NewTester(func(c *ui.Context) {
+		hgUILearningBars(c, a.hgUILearnedGenres())
+	}, 600, 100)
+	img := bars.Image()
 	fill := onOff(pal.dark, ui.Hex("#f6493a"), ui.Hex("#c72f24"))
 	barWidth := func(label string) int {
-		bounds, ok := tt.Find(label)
+		bounds, ok := bars.Find(label)
 		if !ok {
 			t.Fatalf("missing learning row %q", label)
 		}

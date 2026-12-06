@@ -109,7 +109,20 @@ type dashPlan struct {
 	masterM3U8 string
 	videoM3U8  string
 	audioM3U8  string
+
+	// The picture without the sound, and the sound as audio.ts, for a player
+	// that plays the sound itself (StreamOptions.SplitAudio): nil where the
+	// muxed stream is all the plan serves.
+	videoOnlyInit []byte
+	videoOnlyM3U8 string
+	playheadMu    sync.Mutex
+	playhead      time.Duration // where the picture is: audio.ts fetches no further than splitAhead past it
 }
+
+const (
+	dashSplitVideo     = "video-only.m3u8"
+	dashSplitVideoInit = "video-only-init.mp4"
+)
 
 func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, headers map[string]string) (*dashPlan, error) {
 	if src == nil {
@@ -175,7 +188,7 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 	switch mode {
 	case dashModeMuxedFMP4:
 		if vState.meta == nil || (vState.meta.Codec != "avc" && vState.meta.Codec != "hevc") {
-			return nil, fmt.Errorf("media: muxed fMP4 DASH bridge requires H.264/HEVC video (got %q)", vState.track.Codecs)
+			return nil, fmt.Errorf("media: muxed fMP4 DASH bridge requires H.264/HEVC video (got %q): %w", vState.track.Codecs, errNotMuxable)
 		}
 		var (
 			aInit []byte
@@ -183,7 +196,7 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 		)
 		if aState != nil {
 			if aState.meta == nil || aState.meta.Codec != "aac" {
-				return nil, fmt.Errorf("media: muxed fMP4 DASH bridge requires AAC audio (got %q)", aState.track.Codecs)
+				return nil, fmt.Errorf("media: muxed fMP4 DASH bridge requires AAC audio (got %q): %w", aState.track.Codecs, errNotMuxable)
 			}
 			aInit = aState.initBytes
 			aMeta = aState.meta
@@ -193,7 +206,13 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 			return nil, err
 		}
 		p.initMP4 = initMP4
-		p.masterM3U8 = buildMuxedFMP4Playlist(vState)
+		p.masterM3U8 = buildMuxedFMP4Playlist(vState, "init.mp4", "seg_")
+		if aMeta != nil && tsAudioSupported(aMeta) == nil {
+			if p.videoOnlyInit, err = buildDASHMuxedInit(vState.initBytes, vState.meta, nil, nil, vState.track.Width, vState.track.Height, 0); err != nil {
+				return nil, err
+			}
+			p.videoOnlyM3U8 = buildMuxedFMP4Playlist(vState, dashSplitVideoInit, "vseg_")
+		}
 	default:
 		p.masterM3U8 = buildFMP4MasterPlaylist(vState, aState)
 		p.videoM3U8 = buildFMP4MediaPlaylist(vState, "video.m4s")
@@ -532,6 +551,16 @@ func (p *dashPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 		serveM3U8(w, r, p.masterM3U8)
 		return
 	}
+	if p.mode == dashModeMuxedFMP4 && p.audio != nil && r.Header.Get(subtitleAudioHeader) != "" {
+		switch leaf {
+		case "audio.m3u8":
+			serveM3U8(w, r, buildFMP4MediaPlaylist(p.audio, "audio.m4s"))
+			return
+		case "audio.m4s":
+			p.serveM4S(ctx, w, r, p.audio, "audio/mp4")
+			return
+		}
+	}
 	switch p.mode {
 	case dashModeSplitFMP4:
 		switch {
@@ -547,16 +576,30 @@ func (p *dashPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 			http.NotFound(w, r)
 		}
 	case dashModeMuxedFMP4:
+		split := p.videoOnlyInit != nil
 		switch {
 		case leaf == "init.mp4":
 			serveBytesWithRange(w, r, "video/mp4", p.initMP4)
 		case strings.HasPrefix(leaf, "seg_") && strings.HasSuffix(leaf, ".m4s"):
-			idx, ok := p.parseSegIndex(leaf, ".m4s")
+			idx, ok := p.parseSegIndex(strings.TrimPrefix(leaf, "seg_"), ".m4s")
 			if !ok {
 				http.NotFound(w, r)
 				return
 			}
-			p.serveMuxedFMP4Segment(ctx, w, r, idx)
+			p.serveMuxedFMP4Segment(ctx, w, r, idx, true)
+		case split && leaf == dashSplitVideo:
+			serveM3U8(w, r, p.videoOnlyM3U8)
+		case split && leaf == dashSplitVideoInit:
+			serveBytesWithRange(w, r, "video/mp4", p.videoOnlyInit)
+		case split && strings.HasPrefix(leaf, "vseg_") && strings.HasSuffix(leaf, ".m4s"):
+			idx, ok := p.parseSegIndex(strings.TrimPrefix(leaf, "vseg_"), ".m4s")
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			p.serveMuxedFMP4Segment(ctx, w, r, idx, false)
+		case split && leaf == "audio.ts":
+			p.serveSplitAudio(ctx, w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -565,9 +608,8 @@ func (p *dashPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 	}
 }
 
-func (p *dashPlan) parseSegIndex(leaf, suffix string) (int, bool) {
-	idxStr := strings.TrimSuffix(strings.TrimPrefix(leaf, "seg_"), suffix)
-	idx, err := strconv.Atoi(idxStr)
+func (p *dashPlan) parseSegIndex(name, suffix string) (int, bool) {
+	idx, err := strconv.Atoi(strings.TrimSuffix(name, suffix))
 	if err != nil || idx < 0 || idx >= len(p.video.sidx.Refs) {
 		return 0, false
 	}
@@ -788,7 +830,7 @@ func estimatedTrackSize(ts *dashTrackState) int64 {
 	return total
 }
 
-func (p *dashPlan) loadSegmentSamples(ctx context.Context, segIdx int) (vSamples, aSamples []fMP4Sample, err error) {
+func (p *dashPlan) loadSegmentSamples(ctx context.Context, segIdx int, withAudio bool) (vSamples, aSamples []fMP4Sample, err error) {
 	vRef := p.video.sidx.Refs[segIdx]
 	vStartSec := float64(p.video.cumDur[segIdx]) / float64(p.video.sidx.Timescale)
 	vEndSec := float64(p.video.cumDur[segIdx+1]) / float64(p.video.sidx.Timescale)
@@ -811,7 +853,7 @@ func (p *dashPlan) loadSegmentSamples(ctx context.Context, segIdx int) (vSamples
 		vSamples, vErr = ParseMoofSegment(raw, p.video.meta)
 	}()
 
-	if p.audio != nil && p.audio.sidx != nil && p.audio.meta != nil {
+	if withAudio && p.audio != nil && p.audio.sidx != nil && p.audio.meta != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -829,15 +871,15 @@ func (p *dashPlan) loadSegmentSamples(ctx context.Context, segIdx int) (vSamples
 	return vSamples, aSamples, nil
 }
 
-func (p *dashPlan) serveMuxedFMP4Segment(ctx context.Context, w http.ResponseWriter, r *http.Request, segIdx int) {
-	vSamples, aSamples, err := p.loadSegmentSamples(ctx, segIdx)
+func (p *dashPlan) serveMuxedFMP4Segment(ctx context.Context, w http.ResponseWriter, r *http.Request, segIdx int, withAudio bool) {
+	vSamples, aSamples, err := p.loadSegmentSamples(ctx, segIdx, withAudio)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 
 	var aMeta *InitTrackMeta
-	if p.audio != nil {
+	if withAudio && p.audio != nil {
 		aMeta = p.audio.meta
 	}
 	fragBytes, err := muxDASHSegmentToFMP4(uint32(segIdx+1), p.video.meta, vSamples, aMeta, aSamples)
@@ -927,6 +969,107 @@ func (p *dashPlan) getAudioSubsegment(ctx context.Context, refIdx int) ([]fMP4Sa
 	}
 	a.segMu.Unlock()
 	return samples, nil
+}
+
+// The split sound (split_windows.go) plays audio.ts from the audio
+// subsegment a position is in, on the timeline the muxed stream gives both
+// tracks: the track's own, less its edit (trackTimeSeconds).
+
+func (p *dashPlan) current() splitState { return splitOn }
+
+// audioTime is where the audio subsegment that begins ticks (in sidx
+// timescale) after the track's first one begins.
+func (p *dashPlan) audioTime(ticks uint64) time.Duration {
+	a := p.audio
+	at := float64(a.sidx.EarliestPresentationTime+ticks) / float64(a.sidx.Timescale)
+	at -= float64(a.meta.MediaTimeOffset-a.meta.EditDelayTicks) / float64(a.meta.Timescale)
+	return time.Duration(at * float64(time.Second))
+}
+
+// locate returns the audio subsegment t is in and where it begins.
+func (p *dashPlan) locate(t time.Duration) (int, time.Duration) {
+	cum := p.audio.cumDur
+	n := len(cum) - 1
+	i := min(sort.Search(n, func(i int) bool { return p.audioTime(cum[i+1]) > t }), n-1)
+	return i, p.audioTime(cum[i])
+}
+
+func (p *dashPlan) length() time.Duration {
+	return p.audioTime(p.audio.cumDur[len(p.audio.cumDur)-1])
+}
+
+// leadOf is 0: audio.ts?from=i begins with the first frame of subsegment i,
+// where locate says it does.
+func (p *dashPlan) leadOf(int) time.Duration { return 0 }
+
+func (p *dashPlan) setPlayhead(t time.Duration) {
+	p.playheadMu.Lock()
+	p.playhead = t
+	p.playheadMu.Unlock()
+}
+
+// serveSplitAudio serves audio.ts?from=i: the audio subsegments from i on,
+// decrypted, as MPEG-TS without picture, one stream of unknown length, no
+// further ahead of the picture than splitAhead.
+func (p *dashPlan) serveSplitAudio(ctx context.Context, w http.ResponseWriter, r *http.Request) {
+	a := p.audio
+	from, _ := strconv.Atoi(r.URL.Query().Get("from"))
+	if from < 0 || from >= len(a.sidx.Refs) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "video/mp2t")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	flusher, _ := w.(http.Flusher)
+	for i := from; i < len(a.sidx.Refs); i++ {
+		if i > from && p.waitForAudio(ctx, i) != nil {
+			return
+		}
+		samples, err := p.getAudioSubsegment(ctx, i)
+		var ts []byte
+		if err == nil {
+			ts, err = muxDASHSegmentToTS(nil, nil, a.meta, samples)
+		}
+		if err != nil {
+			VideoDiagf("DASH split audio %d: %v", i, err)
+			if i == from {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+			}
+			return
+		}
+		if i == from {
+			w.WriteHeader(http.StatusOK)
+		}
+		if _, err := w.Write(ts); err != nil {
+			return
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+}
+
+// waitForAudio waits until audio subsegment i is due: within splitAhead of
+// the playhead.
+func (p *dashPlan) waitForAudio(ctx context.Context, i int) error {
+	start := p.audioTime(p.audio.cumDur[i])
+	for {
+		p.playheadMu.Lock()
+		due := start <= p.playhead+splitAhead
+		p.playheadMu.Unlock()
+		if due {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 func buildFMP4MasterPlaylist(v, a *dashTrackState) string {

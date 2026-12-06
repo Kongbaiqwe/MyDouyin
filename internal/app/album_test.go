@@ -530,11 +530,11 @@ func TestAlbumLifecycle(t *testing.T) {
 func TestAlbumKeysSayWhy(t *testing.T) {
 	a, tt, _ := newAlbumApp(t, albumVideo("p", 2, ""))
 	for key, want := range map[ui.Key]string{ui.KeyB: "图文不支持弹幕", ui.KeyBracketRight: "图文不能调倍速"} {
-		dmOff, speed := a.dmOff, a.speed
+		dmOff, speed := a.dmOff, a.speedOf(a.mode)
 		tt.Key(0, key)
 		tt.Frame()
-		if a.indicator.label != want || a.dmOff != dmOff || a.speed != speed {
-			t.Fatalf("%v: indicator %q, danmaku off %v, speed %g", key, a.indicator.label, a.dmOff, a.speed)
+		if a.indicator.label != want || a.dmOff != dmOff || a.speedOf(a.mode) != speed {
+			t.Fatalf("%v: indicator %q, danmaku off %v, speed %g", key, a.indicator.label, a.dmOff, a.speedOf(a.mode))
 		}
 	}
 }

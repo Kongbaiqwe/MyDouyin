@@ -211,12 +211,12 @@ func TestCommentLoginExpiryDiscardsShareFriends(t *testing.T) {
 			old := make(chan struct{})
 			defer close(old)
 			a := &app{signedIn: true, loginOpen: true, posted: make(chan func(), 2)}
-			a.friendsToShare = func() ([]dy.User, error) {
+			a.friendsToShare = func() ([]dy.Sharee, error) {
 				<-old
-				return []dy.User{{ID: "old"}}, nil
+				return []dy.Sharee{{ID: "old"}}, nil
 			}
 			a.loadShareFriends()
-			a.shareFriends = []dy.User{{ID: "cached"}}
+			a.shareFriends = []dy.Sharee{{ID: "cached"}}
 			a.shareOrder = a.shareFriends
 			a.shareMsg = "previous error"
 			sh := &sheet{v: dy.Video{ID: "video"}}
@@ -252,7 +252,7 @@ func TestCommentLoginExpiryFollowsRequestPlatform(t *testing.T) {
 			a := &app{signedIn: true, posted: make(chan func(), 2), tt: &tiktok.Client{}, ttFeed: stub("TikTok", 1)}
 			a.pages = []*page{stub("Douyin", 1)}
 			a.me = dy.User{ID: "dy"}
-			a.shareFriends = []dy.User{{ID: "friend"}}
+			a.shareFriends = []dy.Sharee{{ID: "friend"}}
 			a.shareOrder = a.shareFriends
 			a.shareLoading, a.shareMsg = true, "cached error"
 			key := shareKey{sender: "dy", video: "video", recipient: "friend"}

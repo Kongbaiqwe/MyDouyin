@@ -139,7 +139,6 @@ func TestLoudnessYTVideoOptions(t *testing.T) {
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(testutil.PersistentTempDir(t), "settings.json"),
 		volume:       1,
-		speed:        1,
 		newYTService: func(yt.Config) yt.Service { return svc },
 		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 			return ws.ServerABRURL, nil, nil

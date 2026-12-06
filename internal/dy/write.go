@@ -2,6 +2,7 @@ package dy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -486,35 +488,107 @@ func (c *Client) SendDanmaku(id, uid string, at time.Duration, text string) erro
 	return c.post("/aweme/v1/web/danmaku/post_v2/", q.Encode(), "", form)
 }
 
-// ShareFriends lists whom the web page's share panel offers, in its order
-// (im/spotlight/relation): some of the accounts the user follows, not all,
-// and no one else, for the panel shares to no one it does not list (#53).
-func (c *Client) ShareFriends() ([]User, error) {
+type Sharee struct {
+	ID           string // the account's sec_uid, or the group's conversation short ID
+	Name, Avatar string
+	Group        bool
+}
+
+// ShareFriends lists the accounts and group chats the web page's share panel
+// offers, in its order, for the panel shares to no one it does not list
+// (#53). The page asks im/spotlight/relation as below and lists, leaving out
+// whom remove_share_panel_info names, those shared to lately, then
+// sorted_info's, then the followings, mutual ones first (its ShareContent
+// chunk, 2026-12-04). Without source=coldup and the time now the recent ones
+// never came, and the list was only whom the user follows (#134).
+func (c *Client) ShareFriends() ([]Sharee, error) {
+	type entry struct {
+		SecUID  string `json:"sec_uid"`
+		ConvID  string `json:"conv_id"`
+		ShortID string `json:"conv_short_id_str"`
+	}
 	var r struct {
 		status
-		List []struct {
-			SecUID   string `json:"sec_uid"`
-			Nickname string
-			Remark   string `json:"remark_name"`
-			Avatar   addr   `json:"avatar_thumb"`
-		} `json:"followings"`
+		Recent     []entry  `json:"mix_recent_share_users"`
+		Sorted     []entry  `json:"sorted_info"`
+		Removed    []entry  `json:"remove_share_panel_info"`
+		Followings []imUser `json:"followings"`
 	}
-	q := "count=50&with_fstatus=1&max_time=0&min_time=0&source_type=1&need_remove_share_panel=true&need_sorted_info=true"
+	q := fmt.Sprintf("count=50&source=coldup&max_time=%d&min_time=0&need_remove_share_panel=true&need_sorted_info=true&with_fstatus=1", time.Now().UnixMilli())
 	if err := c.getJSON("/aweme/v1/web/im/spotlight/relation/", q, &r); err != nil {
 		return nil, err
 	}
-	out := make([]User, len(r.List))
-	for i, u := range r.List {
-		out[i] = User{ID: u.SecUID, Name: u.Nickname, Remark: u.Remark, Avatar: u.Avatar.first()}
+	seen := map[string]bool{}
+	for _, e := range r.Removed {
+		seen[cmp.Or(e.ConvID, e.SecUID)] = true
 	}
-	return out, nil
+	var chatted []entry
+	var userIDs, groupIDs []string
+	take := func(key string, e entry) {
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		chatted = append(chatted, e)
+		if e.SecUID != "" {
+			userIDs = append(userIDs, e.SecUID)
+		} else {
+			groupIDs = append(groupIDs, e.ShortID)
+		}
+	}
+	for _, e := range r.Recent {
+		take(cmp.Or(e.SecUID, e.ConvID), entry{SecUID: e.SecUID, ShortID: e.ConvID})
+	}
+	for _, e := range r.Sorted {
+		short := cmp.Or(e.ShortID, e.ConvID)
+		take(cmp.Or(e.SecUID, short), entry{SecUID: e.SecUID, ShortID: short})
+	}
+	var byStatus [3][]Sharee
+	for _, u := range r.Followings {
+		if u.SecUID == "" || seen[u.SecUID] || u.Blocked || u.FollowStatus < 0 || u.FollowStatus > 2 {
+			continue
+		}
+		seen[u.SecUID] = true
+		byStatus[u.FollowStatus] = append(byStatus[u.FollowStatus], u.sharee())
+	}
+	users, err := c.imUsers(userIDs)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := c.imGroups(groupIDs)
+	if err != nil {
+		return nil, err
+	}
+	var out []Sharee
+	for _, e := range chatted {
+		if u, ok := users[e.SecUID]; ok && !u.Blocked {
+			out = append(out, u.sharee())
+		} else if g, ok := groups[e.ShortID]; ok && e.SecUID == "" {
+			out = append(out, g)
+		}
+	}
+	return slices.Concat(out, byStatus[2], byStatus[1], byStatus[0]), nil
+}
+
+// PrepareShare loads v's page, where ShareTo shares it from, as its share
+// panel opens: by the time a friend is picked the page is there, as on the
+// web, rather than loaded then (#134).
+func (c *Client) PrepareShare(v Video) error {
+	writeGate.lock(true)
+	defer writeGate.unlock()
+	if c.web == nil {
+		return errNoWeb
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return c.web.Load(ctx, v.PageURL(), false)
 }
 
 // ShareTo sends the video with the given ID to one of ShareFriends in a
 // direct message, as the web page's share panel does. With dry it goes as
 // far as the message leaving and stops it there, which tests the way
 // without sending anything. A 图文 post shares from its own page, /note/.
-func (c *Client) ShareTo(sender string, v Video, to User, dry bool) error {
+func (c *Client) ShareTo(sender string, v Video, to Sharee, dry bool) error {
 	writeGate.lock(true)
 	defer writeGate.unlock()
 	if c.web == nil {
@@ -533,7 +607,17 @@ func (c *Client) ShareTo(sender string, v Video, to User, dry bool) error {
 	if err != nil {
 		return err
 	}
-	avatar, err := shareRecipientAvatar(friends, to.ID)
+	avatar, err := func() (string, error) {
+		users := make([]User, 0, len(friends))
+		for _, friend := range friends {
+			user := User{Avatar: friend.Avatar}
+			if friend.Group == to.Group {
+				user.ID = friend.ID
+			}
+			users = append(users, user)
+		}
+		return shareRecipientAvatar(users, to.ID)
+	}()
 	if err != nil {
 		return err
 	}

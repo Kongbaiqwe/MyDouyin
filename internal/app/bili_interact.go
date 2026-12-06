@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/aisub"
 	"douyin/internal/bili"
 	"douyin/internal/hub"
 	"douyin/internal/media"
@@ -120,41 +121,68 @@ func (a *app) biliSelectSubtitle(bp *biliPlayer, idx int) {
 	}()
 }
 
-func (a *app) biliSubtitleMenu(c *ui.Context, bp *biliPlayer) {
-	if len(bp.subtitles) == 0 && !bp.needLoginSubtitle {
-		return
+func (bp *biliPlayer) aiSubKey() string {
+	if bp == nil || bp.video.BVID == "" {
+		return ""
 	}
-	active := bp.activeSubIdx >= 0 && bp.activeSubIdx < len(bp.subtitles)
+	return fmt.Sprintf("bili:%s:%d", bp.video.BVID, bp.currentCID())
+}
+
+func (bp *biliPlayer) aiSubSource() aisub.StreamSource {
+	if bp == nil || bp.video.BVID == "" {
+		return aisub.StreamSource{}
+	}
+	rawURL := bp.pb.URL
+	if rawURL == "" {
+		rawURL = bp.pb.DurlURL
+	}
+	return aisub.StreamSource{
+		Key:      bp.aiSubKey(),
+		URL:      rawURL,
+		Headers:  bp.pb.MediaHeaders,
+		Duration: bp.duration(),
+		Media:    bp.pl.live,
+	}
+}
+
+func (a *app) biliSubtitleMenu(c *ui.Context, bp *biliPlayer) {
+	nativeActive := !a.aiSub.on && bp.activeSubIdx >= 0 && bp.activeSubIdx < len(bp.subtitles)
+	active := a.aiSub.on || nativeActive
 	label := "字幕"
-	if active {
+	if a.aiSub.on {
+		label = "AI 字幕"
+	} else if nativeActive {
 		label = "字幕 开"
 	}
 	btn := chip(c.Key("bili-subtitle"), label, active)
-	btn.Label("字幕")
+	btn.Label(tl("字幕"))
 	if btn.Clicked() {
 		bp.subtitleOpen = !bp.subtitleOpen
 		if bp.subtitleOpen {
 			bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.coinOpen = false, false, false, false, false
 		}
 	}
-	barMenu(c, "bili-subtitle-menu", btn, &bp.subtitleOpen, 152, func() {
+	key := bp.aiSubKey()
+	barMenu(c, "bili-subtitle-menu", btn, &bp.subtitleOpen, 184, func() {
+		if choice(c, "关闭字幕", !a.aiSub.on && bp.activeSubIdx < 0).Clicked() {
+			bp.subtitleOpen = false
+			a.setAISubEnabled(false, key)
+			a.biliSelectSubtitle(bp, -1)
+		}
 		if len(bp.subtitles) == 0 && bp.needLoginSubtitle {
-			if choice(c, "扫码登录解锁 AI 字幕", false).Clicked() {
+			if choice(c, "扫码登录解锁 B 站字幕", false).Clicked() {
 				bp.subtitleOpen = false
 				a.biliOpenLogin()
 			}
-			return
-		}
-		if choice(c, "关闭字幕", bp.activeSubIdx < 0).Clicked() {
-			bp.subtitleOpen = false
-			a.biliSelectSubtitle(bp, -1)
 		}
 		for i, tr := range bp.subtitles {
-			if choice(c, biliFirstNonEmpty(tr.Label, tr.Lang), bp.activeSubIdx == i).Clicked() {
+			if choice(c, biliFirstNonEmpty(tr.Label, tr.Lang), !a.aiSub.on && bp.activeSubIdx == i).Clicked() {
 				bp.subtitleOpen = false
+				a.setAISubEnabled(false, key)
 				a.biliSelectSubtitle(bp, i)
 			}
 		}
+		a.aiSubMenuItems(c, "bili-sub", key, func() { bp.subtitleOpen = false }, func() { a.biliSelectSubtitle(bp, -1) })
 		a.subtitleSizeRow(c, "bili-sub-size")
 	})
 }
@@ -175,7 +203,7 @@ func (a *app) biliSubtitleOverlay(c *ui.Context, bp *biliPlayer, at time.Duratio
 		Justify(ui.Center).AlignItems(ui.End).PassThrough().ZIndex(18).Children(func() {
 		size := a.subtitleFont(stageH)
 		ui.Box(c).Padding(size*0.38, size*0.85).Radius(8).Background(ui.RGBA(0, 0, 0, 0.64)).PassThrough().Children(func() {
-			ui.Text(c, text).FontSize(size).FontWeight(600).TextColor(white).TextAlign(ui.Center).MaxLines(3).PassThrough()
+			ui.Text(c, tl(text)).FontSize(size).FontWeight(600).TextColor(white).TextAlign(ui.Center).MaxLines(3).PassThrough()
 		})
 	})
 }
@@ -493,14 +521,14 @@ func (a *app) biliFollowButton(c *ui.Context, bp *biliPlayer) {
 // filled in the accent until done, then quiet.
 func followPill(c *ui.Context, key, label string, done, busy bool) bool {
 	btn := ui.ButtonBase(c.Key(key)).Height(26).PaddingX(10).Radius(13).
-		Center().FocusRing(false).Disabled(busy).Label(label)
+		Center().FocusRing(false).Disabled(busy).Label(tl(label))
 	if done {
 		btn.Background(onOff(btn.Hovered(), pal.hover, pal.pillBg)).Border(1, pal.hairline)
 	} else {
 		btn.Background(onOff(btn.Hovered(), pal.accent.Alpha(0.9), pal.accent))
 	}
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(11.5).FontWeight(600).
+		ui.Text(c, tl(label)).FontSize(11.5).FontWeight(600).
 			TextColor(onOff(done, pal.muted, white)).SingleLine()
 	})
 	return btn.Clicked()
@@ -564,7 +592,7 @@ func (a *app) biliDrawerActionBar(c *ui.Context, bp *biliPlayer) {
 		allDone := bp.rel.Liked && bp.rel.Coins >= 2 && bp.rel.Favorited
 		label := onOff(allDone, "已三连", "一键三连")
 		triple := ui.ButtonBase(c.Key("bili-act-triple")).Height(34).PaddingX(16).Gap(6).Radius(17).
-			AlignItems(ui.Center).FocusRing(false).Disabled(bp.tripleBusy).Label(label)
+			AlignItems(ui.Center).FocusRing(false).Disabled(bp.tripleBusy).Label(tl(label))
 		if allDone {
 			triple.Background(pal.accent.Alpha(0.14))
 		} else {
@@ -576,7 +604,7 @@ func (a *app) biliDrawerActionBar(c *ui.Context, bp *biliPlayer) {
 		}
 		triple.Children(func() {
 			ui.Icon(c, onOff(allDone, iconCheck, iconSpark)).Size(15, 15).TextColor(onOff(allDone, pal.accent, white))
-			ui.Text(c, label).FontSize(13).FontWeight(700).TextColor(onOff(allDone, pal.accent, white)).SingleLine()
+			ui.Text(c, tl(label)).FontSize(13).FontWeight(700).TextColor(onOff(allDone, pal.accent, white)).SingleLine()
 		})
 		if triple.Clicked() && !allDone {
 			a.biliTripleVideo(bp)
@@ -592,14 +620,14 @@ func (a *app) biliDrawerActionBar(c *ui.Context, bp *biliPlayer) {
 // and its word.
 func watchQuiet(c *ui.Context, key string, icon *ui.SVG, label string) ui.Element {
 	btn := ui.ButtonBase(c.Key(key)).Height(34).PaddingX(10).Gap(5).Radius(17).
-		AlignItems(ui.Center).FocusRing(false).Label(label)
+		AlignItems(ui.Center).FocusRing(false).Label(tl(label))
 	if btn.Hovered() {
 		btn.Background(pal.hover)
 	}
 	btn.Children(func() {
 		col := onOff(btn.Hovered(), pal.text, pal.muted)
 		ui.Icon(c, icon).Size(15, 15).TextColor(col)
-		ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(col).SingleLine()
+		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(500).TextColor(col).SingleLine()
 	})
 	return btn
 }
@@ -609,14 +637,14 @@ func watchQuiet(c *ui.Context, key string, icon *ui.SVG, label string) ui.Elemen
 // the viewer gave it.
 func watchStat(c *ui.Context, key string, icon *ui.SVG, word, count string, active, busy bool) ui.Element {
 	btn := ui.ButtonBase(c.Key(key)).Height(40).PaddingX(10).Gap(7).Radius(10).
-		AlignItems(ui.Center).FocusRing(false).Disabled(busy).Label(word + " " + count)
+		AlignItems(ui.Center).FocusRing(false).Disabled(busy).Label(tl(word + " " + count))
 	if btn.Hovered() {
 		btn.Background(pal.hover)
 	}
 	hot := active || btn.Hovered()
 	btn.Children(func() {
 		ui.Icon(c, icon).Size(24, 24).TextColor(onOff(hot, pal.accent, pal.muted))
-		ui.Text(c, count).FontSize(14).FontWeight(onOff(active, 700, 600)).
+		ui.Text(c, tl(count)).FontSize(14).FontWeight(onOff(active, 700, 600)).
 			TextColor(onOff(hot, pal.accent, pal.text)).SingleLine()
 	})
 	return btn
@@ -632,9 +660,9 @@ func (a *app) biliFavDialog(c *ui.Context) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
 		panel.Width(340).MaxHeight(440).Padding(18, 20).Gap(12).Radius(16).
 			AlignItems(ui.Stretch).Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 18, 44, -10, pal.cardShadow).Label("添加到收藏夹")
+			Shadow(0, 18, 44, -10, pal.cardShadow).Label(tl("添加到收藏夹"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "添加到收藏夹").FontSize(15).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("添加到收藏夹")).FontSize(15).FontWeight(700).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("bili-fav-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				bp.favOpen = false
 			}
@@ -644,20 +672,20 @@ func (a *app) biliFavDialog(c *ui.Context) {
 		switch {
 		case bp.favLoading:
 			ui.Column(c).Height(120).Center().Children(func() {
-				ui.Text(c, "正在加载收藏夹…").FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl("正在加载收藏夹…")).FontSize(12.5).TextColor(pal.faint)
 			})
 		case bp.favErr != "":
-			ui.Text(c, bp.favErr).FontSize(12.5).TextColor(pal.accent)
+			ui.Text(c, tl(bp.favErr)).FontSize(12.5).TextColor(pal.accent)
 		case len(bp.favFolders) == 0:
 			ui.Column(c).Height(100).Center().Children(func() {
-				ui.Text(c, "暂无可用收藏夹").FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl("暂无可用收藏夹")).FontSize(12.5).TextColor(pal.faint)
 			})
 		default:
 			ui.Scroll(c.Key("bili-fav-list")).MaxHeight(260).Gap(6).Children(func() {
 				for _, f := range bp.favFolders {
 					sel := bp.favSelected[f.ID]
 					row := ui.ButtonBase(c.Key(fmt.Sprintf("bfav:%d", f.ID))).Row().FillWidth().Padding(9, 10).Gap(10).Radius(8).
-						AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(f.Title)
+						AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(f.Title))
 					if sel {
 						row.Background(pal.accent.Alpha(0.12)).Border(1, pal.accent.Alpha(0.4))
 					} else if row.Hovered() {
@@ -673,7 +701,7 @@ func (a *app) biliFavDialog(c *ui.Context) {
 								ui.Icon(c, iconCheck).Size(11, 11).TextColor(white)
 							}
 						})
-						ui.Text(c, f.Title).FontSize(13).FontWeight(onOff(sel, 600, 400)).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						ui.Text(c, tl(f.Title)).FontSize(13).FontWeight(onOff(sel, 600, 400)).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 						ui.Text(c, fmt.Sprintf("%d", f.Count)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 					})
 					if row.Clicked() {
@@ -684,10 +712,10 @@ func (a *app) biliFavDialog(c *ui.Context) {
 		}
 
 		ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c.Key("bili-fav-cancel"), "取消").Clicked() {
+			if ui.Button(c.Key("bili-fav-cancel"), tl("取消")).Clicked() {
 				bp.favOpen = false
 			}
-			if ui.Button(c.Key("bili-fav-save"), onOff(bp.favSaving, "保存中…", "确认")).Disabled(bp.favLoading || bp.favSaving).Clicked() {
+			if ui.Button(c.Key("bili-fav-save"), tl(onOff(bp.favSaving, "保存中…", "确认"))).Disabled(bp.favLoading || bp.favSaving).Clicked() {
 				a.biliSaveFavFolders(bp)
 			}
 		})

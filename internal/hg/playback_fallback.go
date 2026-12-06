@@ -15,6 +15,7 @@ import (
 	"log"
 	mrand "math/rand/v2"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -151,6 +152,9 @@ func (c *Client) runPlaybackPass(ctx context.Context, dev deviceIdentity, episod
 		lastErr        error
 		contentMissing bool
 		skipToLegacy   bool
+		// undecodable is a route's answer in codecs no system player decodes
+		// (video_tab sends bytevc2, #141), kept in case every route answers so.
+		undecodable *Playback
 	)
 
 	for _, route := range routes {
@@ -189,7 +193,9 @@ func (c *Client) runPlaybackPass(ctx context.Context, dev deviceIdentity, episod
 		pb, perr := parseFallbackPlayback(raw, parseCT, episodeID)
 		if perr == nil {
 			hgTracef("stage=playback-route episode=%s route=%s ct=%s dur=%s streams=%d", episodeID, route, ctKey, hgTraceDur(routeStart), len(pb.Streams))
-			return playbackPassResult{pb: pb}
+			if slices.ContainsFunc(PlayableStreams(pb), func(s Stream) bool { return IsSupportedCodec(s.Codec) }) {
+				return playbackPassResult{pb: pb}
+			}
 		}
 		if isTerminalPlaybackError(perr) {
 			return playbackPassResult{err: perr}
@@ -216,8 +222,14 @@ func (c *Client) runPlaybackPass(ctx context.Context, dev deviceIdentity, episod
 	if err := ctx.Err(); err != nil {
 		return playbackPassResult{err: err}
 	}
+	// A route that answered an empty 200 rejected this device, and once it is
+	// reset v5_player answers in bytevc1 again: video_tab's bytevc2 must not
+	// hide that behind a codec failure (#141).
 	if len(attempts) > 0 && !contentMissing {
 		return playbackPassResult{err: &PlaybackGatewayError{EpisodeID: episodeID, Attempts: attempts}}
+	}
+	if undecodable != nil {
+		return playbackPassResult{pb: *undecodable}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("hg: playback model unavailable")

@@ -132,7 +132,7 @@ func TestImagesFullUsesHigherResolutionThanThumbnail(t *testing.T) {
 
 	im.getFull("same")
 	(<-done)()
-	full := im.getFull("same")
+	full, _ := im.getFull("same")
 	if full == nil {
 		t.Fatal("missing full image")
 	}

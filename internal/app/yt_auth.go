@@ -213,7 +213,7 @@ func (a *app) ytLoginDialog(c *ui.Context) {
 		back.Background(ui.RGBA(0, 0, 0, 0.56))
 		card.Width(388).Padding(22, 24).Gap(14).Radius(18).
 			AlignItems(ui.Center).Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 20, 48, -12, pal.cardShadow).Label("登录 YouTube")
+			Shadow(0, 20, 48, -12, pal.cardShadow).Label(tl("登录 YouTube"))
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
 		ui.Themed(c, &dlgTheme).FillWidth().AlignItems(ui.Center).Gap(14).Background(ui.Transparent).Children(func() {
@@ -222,21 +222,21 @@ func (a *app) ytLoginDialog(c *ui.Context) {
 					if youtubeLogo != nil {
 						ui.Image(c, youtubeLogo).Size(24, 24).Radius(6).Fit(ui.Cover)
 					}
-					ui.Text(c, "登录 YouTube").FontSize(15.5).FontWeight(700).TextColor(pal.strong)
+					ui.Text(c, tl("登录 YouTube")).FontSize(15.5).FontWeight(700).TextColor(pal.strong)
 				})
 				if iconButton(c.Key("yt-login-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 					open = false
 				}
 			})
 
-			ui.Text(c, "登录后自动同步个性化首页、频道订阅、观看历史、稍后观看与点赞互动").
+			ui.Text(c, tl("登录后自动同步个性化首页、频道订阅、观看历史、稍后观看与点赞互动")).
 				FontSize(12).TextColor(pal.muted).TextAlign(ui.Center)
 
 			// Primary one-click browser login button (opens pre-filled youtube.com/activate)
 			ready := !y.authLoading && y.authErr == "" && y.authActivateURL != "" &&
 				y.authStatus != yt.DeviceAuthExpired && y.authStatus != yt.DeviceAuthDenied
 			openBtn := ui.ButtonBase(c.Key("yt-auth-open-browser")).FillWidth().Height(40).Radius(20).
-				Center().Gap(8).FocusRing(false).Disabled(!ready).Label("一键前往浏览器登录")
+				Center().Gap(8).FocusRing(false).Disabled(!ready).Label(tl("一键前往浏览器登录"))
 			if !ready {
 				openBtn.Background(pal.pillBg)
 			} else {
@@ -244,7 +244,7 @@ func (a *app) ytLoginDialog(c *ui.Context) {
 			}
 			openBtn.Children(func() {
 				ui.Icon(c, iconGlobe).Size(15, 15).TextColor(onOff(ready, white, pal.faint))
-				ui.Text(c, onOff(y.authBrowserOpened, "再次打开浏览器授权页", "一键前往浏览器登录")).
+				ui.Text(c, tl(onOff(y.authBrowserOpened, "再次打开浏览器授权页", "一键前往浏览器登录"))).
 					FontSize(13.5).FontWeight(600).TextColor(onOff(ready, white, pal.faint))
 			})
 			if openBtn.Clicked() && ready {
@@ -284,11 +284,11 @@ func (a *app) ytLoginDialog(c *ui.Context) {
 				Background(white).Border(1, pal.hairline).Center().Children(func() {
 				switch {
 				case y.authLoading:
-					ui.Text(c, "正在生成授权码…").FontSize(12.5).TextColor(ui.Hex("#555a66"))
+					ui.Text(c, tl("正在生成授权码…")).FontSize(12.5).TextColor(ui.Hex("#555a66"))
 				case y.authErr != "":
 					ui.Column(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, y.authErr).FontSize(12).TextColor(youtubeAccent).TextAlign(ui.Center).MaxLines(3)
-						if ui.Button(c.Key("yt-auth-retry"), "重新获取").Clicked() {
+						ui.Text(c, tl(y.authErr)).FontSize(12).TextColor(youtubeAccent).TextAlign(ui.Center).MaxLines(3)
+						if ui.Button(c.Key("yt-auth-retry"), tl("重新获取")).Clicked() {
 							a.ytStartDeviceAuth()
 						}
 					})
@@ -298,14 +298,14 @@ func (a *app) ytLoginDialog(c *ui.Context) {
 						ui.Column(c.Key("yt-qr-expired")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
 							Background(ui.RGBA(0, 0, 0, 0.76)).Center().Gap(10).Children(func() {
 							lbl := onOff(y.authStatus == yt.DeviceAuthDenied, "授权已取消", "授权码已过期")
-							ui.Text(c, lbl).FontSize(13).FontWeight(600).TextColor(white)
-							if ui.Button(c.Key("yt-qr-refresh"), "点击刷新").Clicked() {
+							ui.Text(c, tl(lbl)).FontSize(13).FontWeight(600).TextColor(white)
+							if ui.Button(c.Key("yt-qr-refresh"), tl("点击刷新")).Clicked() {
 								a.ytStartDeviceAuth()
 							}
 						})
 					}
 				default:
-					ui.Text(c, "授权码准备中…").FontSize(12.5).TextColor(ui.Hex("#555a66"))
+					ui.Text(c, tl("授权码准备中…")).FontSize(12.5).TextColor(ui.Hex("#555a66"))
 				}
 			})
 
@@ -313,8 +313,8 @@ func (a *app) ytLoginDialog(c *ui.Context) {
 			if y.authUserCode != "" && y.authErr == "" {
 				ui.Row(c.Key("yt-code-pill")).Padding(6, 12).Gap(10).Radius(10).AlignItems(ui.Center).
 					Background(pal.hover).Border(1, pal.hairline).Children(func() {
-					ui.Text(c, "授权码").FontSize(11.5).TextColor(pal.faint)
-					ui.Text(c, strings.TrimSpace(y.authUserCode)).FontSize(14).FontWeight(700).TextColor(pal.strong)
+					ui.Text(c, tl("授权码")).FontSize(11.5).TextColor(pal.faint)
+					ui.Text(c, tl(strings.TrimSpace(y.authUserCode))).FontSize(14).FontWeight(700).TextColor(pal.strong)
 					if iconButton(c.Key("yt-code-copy"), iconCopy, 13, pal.muted, "复制授权码").Clicked() {
 						if a.win != nil {
 							mygo.Clipboard.WriteText(y.authUserCode)
@@ -333,18 +333,18 @@ func (a *app) ytLoginDialog(c *ui.Context) {
 				} else if y.authStatus == yt.DeviceAuthExpired || y.authStatus == yt.DeviceAuthDenied {
 					col = ui.Hex("#ff9f43")
 				}
-				ui.Text(c, y.authMsg).FontSize(12.5).FontWeight(weight).TextColor(col).TextAlign(ui.Center)
+				ui.Text(c, tl(y.authMsg)).FontSize(12.5).FontWeight(weight).TextColor(col).TextAlign(ui.Center)
 			}
 
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c.Key("yt-auth-reload"), "刷新授权码").Disabled(y.authLoading).Clicked() {
+				if ui.Button(c.Key("yt-auth-reload"), tl("刷新授权码")).Disabled(y.authLoading).Clicked() {
 					a.ytStartDeviceAuth()
 				}
-				if ui.Button(c.Key("yt-auth-proxy"), "代理设置").Clicked() {
+				if ui.Button(c.Key("yt-auth-proxy"), tl("代理设置")).Clicked() {
 					open = false
 					a.openSettings(settingsAccount)
 				}
-				if ui.Button(c.Key("yt-auth-cancel"), "取消").Clicked() {
+				if ui.Button(c.Key("yt-auth-cancel"), tl("取消")).Clicked() {
 					open = false
 				}
 			})
@@ -365,16 +365,16 @@ func (a *app) ytAccountDialog(c *ui.Context) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		card.Width(320).Padding(20, 22).Gap(14).Radius(16).
 			AlignItems(ui.Stretch).Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 18, 44, -10, pal.cardShadow).Label("YouTube 账号")
+			Shadow(0, 18, 44, -10, pal.cardShadow).Label(tl("YouTube 账号"))
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
 		ui.Themed(c, &dlgTheme).FillWidth().AlignItems(ui.Stretch).Gap(14).Background(ui.Transparent).Children(func() {
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				a.ytAvatar(c, y, acc.Avatar, acc.Name, 48)
 				ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, ytFirstNonEmpty(acc.Name, "YouTube 账号")).FontSize(15.5).FontWeight(700).TextColor(pal.strong).SingleLine()
+					ui.Text(c, tl(ytFirstNonEmpty(acc.Name, "YouTube 账号"))).FontSize(15.5).FontWeight(700).TextColor(pal.strong).SingleLine()
 					if acc.Handle != "" {
-						ui.Text(c, acc.Handle).FontSize(12).TextColor(pal.muted).SingleLine()
+						ui.Text(c, tl(acc.Handle)).FontSize(12).TextColor(pal.muted).SingleLine()
 					}
 				})
 				if iconButton(c.Key("yt-acc-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
@@ -385,11 +385,11 @@ func (a *app) ytAccountDialog(c *ui.Context) {
 			ui.Box(c).Height(1).Background(pal.hairline)
 
 			ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c.Key("yt-acc-proxy"), "海外代理设置").Clicked() {
+				if ui.Button(c.Key("yt-acc-proxy"), tl("海外代理设置")).Clicked() {
 					y.accountOpen = false
 					a.openSettings(settingsAccount)
 				}
-				if ui.Button(c.Key("yt-acc-logout"), onOff(y.logoutBusy, "退出中…", "退出登录")).Disabled(y.logoutBusy).Clicked() {
+				if ui.Button(c.Key("yt-acc-logout"), tl(onOff(y.logoutBusy, "退出中…", "退出登录"))).Disabled(y.logoutBusy).Clicked() {
 					a.ytLogout()
 				}
 			})

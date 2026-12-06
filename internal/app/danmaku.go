@@ -147,11 +147,17 @@ func (a *app) setDanmakuStyle(s danmakuStyle) {
 	a.dmStyle = next
 }
 
+// playSpeed is the speed chosen for the mode showing.
 func (a *app) playSpeed() float64 {
-	if a.speed <= 0 {
+	return a.speedOf(a.mode)
+}
+
+// speedOf is the speed chosen for m's videos, each mode its own (#217).
+func (a *app) speedOf(m appMode) float64 {
+	if int(m) >= modeCount || a.speeds[m] <= 0 {
 		return 1
 	}
-	return a.speed
+	return a.speeds[m]
 }
 
 // dmRealFlight is how long a bullet comment takes to cross the video in wall-clock time.
@@ -1148,14 +1154,14 @@ func (a *app) danmakuSettingsButton(c *ui.Context, key string, open *bool, onOpe
 		st := a.danmakuStyle()
 		ui.Column(c).Padding(6, 8).Gap(9).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "弹幕设置").FontSize(13).FontWeight(700).TextColor(white).Grow(1)
+				ui.Text(c, tl("弹幕设置")).FontSize(13).FontWeight(700).TextColor(white).Grow(1)
 				if st != defaultDanmakuStyle {
-					r := ui.ButtonBase(c.Key(key + "-reset")).Height(22).PaddingX(7).Radius(6).Center().FocusRing(false).Label("重置弹幕设置")
+					r := ui.ButtonBase(c.Key(key + "-reset")).Height(22).PaddingX(7).Radius(6).Center().FocusRing(false).Label(tl("重置弹幕设置"))
 					if r.Hovered() {
 						r.Background(vid.hover)
 					}
 					r.Children(func() {
-						ui.Text(c, "重置").FontSize(11.5).TextColor(vid.muted)
+						ui.Text(c, tl("重置")).FontSize(11.5).TextColor(vid.muted)
 					})
 					if r.Clicked() {
 						a.setDanmakuStyle(defaultDanmakuStyle)
@@ -1168,7 +1174,7 @@ func (a *app) danmakuSettingsButton(c *ui.Context, key string, open *bool, onOpe
 			})
 			ui.Column(c.Key(key + "-size")).Gap(5).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "字号").FontSize(11.5).FontWeight(600).TextColor(vid.muted).Grow(1)
+					ui.Text(c, tl("字号")).FontSize(11.5).FontWeight(600).TextColor(vid.muted).Grow(1)
 					bold := st.Weight >= dmWeightBold
 					if dmToggle(c, key+"-bold", "粗体", "字重：粗体", bold).Clicked() {
 						if bold {
@@ -1196,9 +1202,9 @@ func (a *app) danmakuSettingsButton(c *ui.Context, key string, open *bool, onOpe
 				st.Speed = v
 				a.setDanmakuStyle(st)
 			})
-			ui.Text(c, "倍速播放时自动保持弹幕阅读速度").FontSize(11).TextColor(vid.faint)
+			ui.Text(c, tl("倍速播放时自动保持弹幕阅读速度")).FontSize(11).TextColor(vid.faint)
 			ui.Row(c.Key(key + "-filter")).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "过滤").FontSize(11.5).FontWeight(600).TextColor(vid.muted).Grow(1)
+				ui.Text(c, tl("过滤")).FontSize(11.5).FontWeight(600).TextColor(vid.muted).Grow(1)
 				if dmToggle(c, key+"-merge", "合并重复", "合并重复弹幕", !a.dmMergeOff).Clicked() {
 					a.dmMergeOff = !a.dmMergeOff
 				}
@@ -1217,7 +1223,7 @@ func (a *app) danmakuSettingsButton(c *ui.Context, key string, open *bool, onOpe
 
 // dmToggle is a small pill of the danmaku popover, lit while on.
 func dmToggle(c *ui.Context, key, text, label string, on bool) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).Height(20).PaddingX(8).Radius(5).Center().FocusRing(false).Label(label)
+	b := ui.ButtonBase(c.Key(key)).Height(20).PaddingX(8).Radius(5).Center().FocusRing(false).Label(tl(label))
 	switch {
 	case on:
 		b.Background(vid.accent.Alpha(0.22)).Border(1, vid.accent.Alpha(0.55))
@@ -1227,13 +1233,13 @@ func dmToggle(c *ui.Context, key, text, label string, on bool) ui.Element {
 		b.Background(ui.RGBA(255, 255, 255, 0.08))
 	}
 	return b.Children(func() {
-		ui.Text(c, text).FontSize(11).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, white, vid.muted)).SingleLine()
+		ui.Text(c, tl(text)).FontSize(11).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, white, vid.muted)).SingleLine()
 	})
 }
 
 func dmOptionRow[T comparable](c *ui.Context, key, title string, choices []dmChoice[T], cur T, onPick func(T)) {
 	ui.Column(c.Key(key)).Gap(5).Children(func() {
-		ui.Text(c, title).FontSize(11.5).FontWeight(600).TextColor(vid.muted)
+		ui.Text(c, tl(title)).FontSize(11.5).FontWeight(600).TextColor(vid.muted)
 		dmOptionButtons(c, key, title, choices, cur, onPick)
 	})
 }
@@ -1242,7 +1248,7 @@ func dmOptionButtons[T comparable](c *ui.Context, key, title string, choices []d
 	ui.Row(c).Gap(4).Children(func() {
 		for i, ch := range choices {
 			on := ch.val == cur
-			b := ui.ButtonBase(c.Key(key + ":" + strconv.Itoa(i))).Grow(1).Height(26).Radius(6).Center().FocusRing(false).Label(title + "：" + ch.label)
+			b := ui.ButtonBase(c.Key(key + ":" + strconv.Itoa(i))).Grow(1).Height(26).Radius(6).Center().FocusRing(false).Label(tl(title + "：" + ch.label))
 			switch {
 			case on:
 				b.Background(vid.accent)
@@ -1252,7 +1258,7 @@ func dmOptionButtons[T comparable](c *ui.Context, key, title string, choices []d
 				b.Background(ui.RGBA(255, 255, 255, 0.08))
 			}
 			b.Children(func() {
-				ui.Text(c, ch.label).FontSize(11.5).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, white, vid.text)).SingleLine()
+				ui.Text(c, tl(ch.label)).FontSize(11.5).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, white, vid.text)).SingleLine()
 			})
 			if b.Clicked() && !on {
 				onPick(ch.val)

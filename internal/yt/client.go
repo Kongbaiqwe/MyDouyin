@@ -1221,11 +1221,14 @@ func (c *Client) Account(ctx context.Context) (Account, error) {
 	if !hasOAuthSession(tok) {
 		return Account{}, ErrNeedLogin
 	}
-	return c.accountForSession(ctx, gen)
+	return c.accountForSession(ctx, gen, true)
 }
 
-func (c *Client) accountForSession(ctx context.Context, gen uint64) (Account, error) {
+func (c *Client) accountForSession(ctx context.Context, gen uint64, retryUnauthorized bool) (Account, error) {
 	accessToken := func(ctx context.Context, forceRefresh bool) (string, error) {
+		if forceRefresh && !retryUnauthorized {
+			return "", ErrNeedLogin
+		}
 		tok, currentGen := c.oauthSession()
 		if currentGen != gen {
 			return "", ErrNeedLogin

@@ -71,11 +71,11 @@ func (n *nextVideo) close() {
 }
 
 func (a *app) preloadNextVideo(p *page) {
-	if a.paused || !p.plays() || p.idx+1 >= len(p.list) {
+	if a.paused || !p.plays() || !a.hasAutoNext(p) {
 		a.preload.close()
 		return
 	}
-	current, next := p.list[p.idx], p.list[p.idx+1]
+	current, next := p.list[p.idx], p.list[p.idx+a.autoStep(p)]
 	if current.v.Live != nil || !current.opened() || current.vp != nil && current.vp.Err() != nil || next.v.Live != nil || next.opened() {
 		a.preload.close()
 		return

@@ -1,7 +1,7 @@
 {
   "name": "MyDouyin",
   "identifier": "dev.margbug.mydouyin",
-  "version": "0.2.80",
+  "version": "0.2.88",
   "out": "build.noindex",
   "windows": {
     "installerInclude": "scripts/windows-installer.nsh"

@@ -404,7 +404,7 @@ func TestLoginJSDetectsSecondVerifyWithoutHookingNatives(t *testing.T) {
 		`vc-second-valid-container`,
 		`douyin_login_comp_scan_code_avatar`,
 	} {
-		if !strings.Contains(loginJS, want) {
+		if !strings.Contains(dy.LoginStateJS, want) {
 			t.Fatalf("loginJS missing %q", want)
 		}
 	}
@@ -412,11 +412,11 @@ func TestLoginJSDetectsSecondVerifyWithoutHookingNatives(t *testing.T) {
 		`window.fetch =`,
 		`XMLHttpRequest.prototype.open =`,
 	} {
-		if strings.Contains(loginJS, forbidden) {
+		if strings.Contains(dy.LoginStateJS, forbidden) {
 			t.Fatalf("loginJS must not monkey-patch native APIs (%q)", forbidden)
 		}
 	}
-	if !strings.Contains(captchaStateJS, `#uc-second-verify`) {
+	if !strings.Contains(dy.CaptchaStateJS, `#uc-second-verify`) {
 		t.Fatalf("captchaStateJS missing #uc-second-verify")
 	}
 }

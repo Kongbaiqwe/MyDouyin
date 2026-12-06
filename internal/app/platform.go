@@ -376,11 +376,14 @@ func (a *app) refreshFollows() {
 	if next == nil || !a.signedIn || !g.start() {
 		return
 	}
-	tiktok := a.isTikTok()
+	tiktok, gen := a.isTikTok(), a.acctGen
 	go func() {
 		us, err := allUsers(next)
 		a.post(func() {
 			g.busy = false
+			if !tiktok && a.acctGen != gen { // another Douyin account's now
+				return
+			}
 			a.setFollows(tiktok, us, err)
 		})
 	}()

@@ -271,6 +271,7 @@ type VideoDetail struct {
 	Video
 	Pages  []Page
 	Season *Season
+	Tags   []string // names of the video's tags, each a search away
 }
 
 // QualityOption is one selectable stream definition advertised by playurl.

@@ -239,11 +239,7 @@ func (s *AccountService) httpClient() *http.Client {
 	if s.rpcClient == nil {
 		tr := s.transport
 		if tr == nil {
-			built := cloneDefaultHTTPTransport()
-			if s.cfg.Direct {
-				built.Proxy = nil
-			}
-			tr = built
+			tr = newHTTPTransport(s.cfg.Direct)
 		}
 		s.rpcClient = &http.Client{
 			Timeout:       20 * time.Second,

@@ -83,7 +83,7 @@ func (h *shareHistory) record(key shareKey, at time.Time) error {
 	return os.Rename(temp, h.file)
 }
 
-func (h *shareHistory) rank(sender string, users []dy.User, now time.Time) []dy.User {
+func (h *shareHistory) rank(sender string, users []dy.Sharee, now time.Time) []dy.Sharee {
 	if sender == "" {
 		return users
 	}
@@ -100,8 +100,15 @@ func (h *shareHistory) rank(sender string, users []dy.User, now time.Time) []dy.
 		return users
 	}
 	ranked := slices.Clone(users)
-	slices.SortStableFunc(ranked, func(left, right dy.User) int {
-		return cmp.Compare(scores[right.ID], scores[left.ID])
+	slices.SortStableFunc(ranked, func(left, right dy.Sharee) int {
+		return cmp.Compare(scores[shareRecipientKey(right)], scores[shareRecipientKey(left)])
 	})
 	return ranked
+}
+
+func shareRecipientKey(recipient dy.Sharee) string {
+	if recipient.Group {
+		return "group:" + recipient.ID
+	}
+	return recipient.ID
 }

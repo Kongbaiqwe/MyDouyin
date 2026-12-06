@@ -312,7 +312,7 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	switch {
 	case i < n-1:
 		s.clock.show(i+1, now)
-	case a.autoNext && p.idx+1 < len(p.list) && p.list[p.idx] == s:
+	case a.autoNext && a.hasAutoNext(p) && p.list[p.idx] == s:
 		s.clock.stop(now) // once: the step comes after this frame
 		a.advanceAfterFrame(p, s)
 		return 0
@@ -560,7 +560,7 @@ func (a *app) syncClipPreload() {
 	_, i := s.photoAt()
 	ni := i + 1
 	if ni >= len(ps) {
-		if a.autoNext && p.idx+1 < len(p.list) {
+		if a.autoNext && a.hasAutoNext(p) {
 			a.clipPreload.close()
 			return
 		}
@@ -690,7 +690,7 @@ func (a *app) albumPicture(c *ui.Context, s *slot, surface *nativeSurface, radiu
 			ui.Image(c, bmp).Fill().Fit(ui.Contain)
 		} else {
 			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
-				ui.Text(c, onOff(a.photoFailed(ph), "图片没载入", "图片载入中…")).FontSize(13).TextColor(vid.muted)
+				ui.Text(c, tl(onOff(a.photoFailed(ph), "图片没载入", "图片载入中…"))).FontSize(13).TextColor(vid.muted)
 			})
 		}
 	})
@@ -708,11 +708,11 @@ func (a *app) livePhotoBadge(c *ui.Context, s *slot) {
 	}
 	done := a.clip != nil && a.clip.s == s && a.clip.done
 	b := ui.ButtonBase(c.Key("live-photo")).Absolute().Top(top).Left(14).Height(24).PaddingX(9).Gap(4).Radius(12).Row().AlignItems(ui.Center).
-		FocusRing(false).Label("再播一遍实况")
+		FocusRing(false).Label(tl("再播一遍实况"))
 	b.Background(ui.RGBA(0, 0, 0, onOff[float32](b.Hovered(), 0.65, 0.45)))
 	b.Children(func() {
 		ui.Icon(c, iconLivePhoto).Size(14, 14).TextColor(white)
-		ui.Text(c, onOff(done || b.Hovered(), "实况 · 再播一遍", "实况")).FontSize(12).FontWeight(600).TextColor(white)
+		ui.Text(c, tl(onOff(done || b.Hovered(), "实况 · 再播一遍", "实况"))).FontSize(12).FontWeight(600).TextColor(white)
 	})
 	if b.Clicked() {
 		a.replayClip()
@@ -733,7 +733,7 @@ func (a *app) albumNav(c *ui.Context, s *slot, h, alpha float32, active bool) bo
 		label string
 		d     int
 	}{{"photo-prev", iconBack, "上一张", -1}, {"photo-next", iconNext, "下一张", 1}} {
-		b := ui.ButtonBase(c.Key(it.key)).Absolute().Top(max(0, h/2-20)).Size(40, 40).Radius(20).Center().FocusRing(false).Label(it.label).Opacity(alpha)
+		b := ui.ButtonBase(c.Key(it.key)).Absolute().Top(max(0, h/2-20)).Size(40, 40).Radius(20).Center().FocusRing(false).Label(tl(it.label)).Opacity(alpha)
 		if !active {
 			b.PassThrough()
 		}
@@ -763,7 +763,7 @@ func (a *app) albumProgress(c *ui.Context, s *slot) {
 	if n < 2 {
 		return
 	}
-	bar := ui.Box(c.Key("album-progress")).Height(18).Margin(0, 12).Cursor(ui.CursorPointer).Label("图片进度")
+	bar := ui.Box(c.Key("album-progress")).Height(18).Margin(0, 12).Cursor(ui.CursorPointer).Label(tl("图片进度"))
 	w := bar.Bounds().W
 	at := func(x float32) int {
 		if w <= 0 {
@@ -848,14 +848,17 @@ func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active boo
 			if iconButton(c.Key("toggle"), onOff(a.paused, iconPlay, iconPause), 16, white, onOff(a.paused, "播放", "暂停")).Clicked() {
 				a.toggle()
 			}
-			ui.Text(c, albumCount(s)).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 2).
+			ui.Text(c, tl(albumCount(s))).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 2).
 				SingleLine().Shrink(1).MinWidth(0)
 			ui.Box(c).Grow(1)
 			if fits(75) && toggleChip(c.Key("next"), "连播", a.autoNext).Clicked() {
 				a.autoNext = !a.autoNext
 			}
+			if a.cur().ordered() && fits(75) && toggleChip(c.Key("reverse"), "倒序", a.reverseNext).Clicked() {
+				a.reverseNext = !a.reverseNext
+			}
 			if fits(75) && toggleChip(c.Key("clear"), "清屏", a.clear).Clicked() {
-				a.clear = !a.clear
+				a.setClear(!a.clear)
 			}
 			if fits(39) && iconButton(c.Key("photo-full"), iconZoomIn, 17, white, "查看原图").Clicked() {
 				a.openPhotoViewer(s)
