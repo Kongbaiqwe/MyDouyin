@@ -30,6 +30,7 @@ func (s *CueStore) Append(in ...Cue) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	added := 0
+	needsSort := false
 	for _, c := range in {
 		c.Text = strings.TrimSpace(c.Text)
 		c.Translated = strings.TrimSpace(c.Translated)
@@ -42,21 +43,28 @@ func (s *CueStore) Append(in ...Cue) int {
 		if s.hasNearDuplicateLocked(c) {
 			continue
 		}
+		if n := len(s.cues); n > 0 && cueBefore(c, s.cues[n-1]) {
+			needsSort = true
+		}
 		s.cues = append(s.cues, c)
 		if c.End > s.aheadTo {
 			s.aheadTo = c.End
 		}
 		added++
 	}
-	if added > 0 {
+	if needsSort {
 		sort.SliceStable(s.cues, func(i, j int) bool {
-			if s.cues[i].Start != s.cues[j].Start {
-				return s.cues[i].Start < s.cues[j].Start
-			}
-			return s.cues[i].End < s.cues[j].End
+			return cueBefore(s.cues[i], s.cues[j])
 		})
 	}
 	return added
+}
+
+func cueBefore(a, b Cue) bool {
+	if a.Start != b.Start {
+		return a.Start < b.Start
+	}
+	return a.End < b.End
 }
 
 func (s *CueStore) hasNearDuplicateLocked(c Cue) bool {
@@ -117,7 +125,8 @@ func (s *CueStore) Active(at time.Duration) (Cue, bool) {
 	if idx == 0 {
 		return Cue{}, false
 	}
-	var matched []Cue
+	var nearby [2]Cue
+	matched := nearby[:0]
 	for i := idx - 1; i >= 0; i-- {
 		c := s.cues[i]
 		if at >= c.Start && at < c.End {
