@@ -80,7 +80,7 @@ func TestDynamicHistoryFavWatchLaterAndSpace(t *testing.T) {
 
 	// Sign in and verify Dynamic, History, FavResources, WatchLater, SpaceVideos, SearchUsers.
 	c.SetSession(Session{SESSDATA: "S1", BiliJCT: "J1", Account: Account{MID: 77}})
-	dyn, err := c.DynamicVideos(ctx, "")
+	dyn, err := c.DynamicVideos(ctx, DynamicQuery{})
 	if err != nil || len(dyn.Items) != 1 || dyn.Items[0].Stat.View != 152000 || !dyn.HasMore || dyn.NextOffset != "off_2" {
 		t.Fatalf("DynamicVideos: %+v err=%v", dyn, err)
 	}
@@ -421,7 +421,8 @@ func TestDynamicStringPubTSAndFlexJSON(t *testing.T) {
 			]},"page":{"pn":1,"ps":20,"count":1}}}`))
 		case "/x/web-interface/history/cursor":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"cursor":{"max":"100","view_at":"1735000000","business":"pgc"},"list":[
-				{"title":"凡人修仙传","show_title":"第1话 凡人风起天南1重制版","cover":"//i0.hdslb.com/f.jpg","kid":"28747","duration":"1203","progress":"300","view_at":"1735000000","badge":"国创","history":{"oid":"28747","epid":"733316","cid":"1022370693","business":"pgc"}}
+				{"title":"凡人修仙传","show_title":"第1话 凡人风起天南1重制版","cover":"//i0.hdslb.com/f.jpg","kid":"28747","uri":"https://www.bilibili.com/bangumi/play/ss28747","duration":"1203","progress":"300","view_at":"1735000000","badge":"国创","history":{"oid":"1905711884","epid":"785544","cid":"1022370693","business":"pgc"}},
+				{"title":"没有 kid 的番剧","uri":"https://www.bilibili.com/bangumi/play/ss33415?from=history","view_at":"1734999000","history":{"oid":"1905000001","epid":"700001","business":"pgc"}}
 			]}}`))
 		default:
 			http.NotFound(w, r)
@@ -437,7 +438,7 @@ func TestDynamicStringPubTSAndFlexJSON(t *testing.T) {
 		t.Fatalf("NavAccount VIP nested fallback failed: acc=%+v ok=%v err=%v", acc, ok, err)
 	}
 
-	dyn, err := c.DynamicVideos(context.Background(), "")
+	dyn, err := c.DynamicVideos(context.Background(), DynamicQuery{})
 	if err != nil || len(dyn.Items) != 2 {
 		t.Fatalf("DynamicVideos(string pub_ts): len=%d err=%v", len(dyn.Items), err)
 	}
@@ -454,8 +455,39 @@ func TestDynamicStringPubTSAndFlexJSON(t *testing.T) {
 	}
 
 	hist, err := c.History(context.Background(), HistoryCursor{})
-	if err != nil || len(hist.Items) != 1 || hist.Items[0].Business != "pgc" || hist.Items[0].SeasonID != 28747 || hist.Items[0].EPID != 733316 {
-		t.Fatalf("History(pgc): %+v err=%v", hist, err)
+	if err != nil || len(hist.Items) != 2 || hist.Items[0].Business != "pgc" || hist.Items[0].SeasonID != 28747 || hist.Items[0].EPID != 785544 {
+		t.Fatalf("History(pgc): season from kid, not the episode's aid in history.oid: %+v err=%v", hist, err)
+	}
+	if hist.Items[1].SeasonID != 33415 || hist.Items[1].EPID != 700001 {
+		t.Fatalf("History(pgc) without kid: season from uri: %+v", hist.Items[1])
+	}
+}
+
+// A season that no longer exists (older history saved the episode's aid as
+// the season) still opens through its episode.
+func TestPGCSeasonDetailFallsBackToEpisodeOn404(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/pgc/view/web/season" {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		switch {
+		case q.Get("season_id") == "28747" || q.Get("ep_id") == "785544":
+			_, _ = w.Write([]byte(`{"code":0,"result":{"season_id":28747,"title":"凡人修仙传","episodes":[{"id":785544,"aid":1905711884,"cid":1022370693,"title":"1"}]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"code":-404,"message":"啥都木有"}`))
+		}
+	}))
+	defer srv.Close()
+	c := New(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
+
+	det, err := c.PGCSeasonDetail(context.Background(), 1905711884, 785544)
+	if err != nil || det.SeasonID != 28747 || len(det.Episodes) != 1 || det.Episodes[0].EPID != 785544 {
+		t.Fatalf("PGCSeasonDetail(bad season, good ep): %+v err=%v", det, err)
+	}
+	if _, err := c.PGCSeasonDetail(context.Background(), 1905711884, 0); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Fatalf("PGCSeasonDetail(bad season, no ep): want the -404 error, got %v", err)
 	}
 }
 
@@ -513,6 +545,27 @@ func TestPlayURLAutoCapsSDRAndBuildsFallbacks(t *testing.T) {
 	}
 	if pbHDR.Quality != 125 || pbHDR.DASH.Video.Codecs != "hvc1.2.4.L153.90" || len(pbHDR.FallbackDASH) == 0 {
 		t.Fatalf("expected explicit 125 HDR + fallbacks, got qn=%d fb=%d", pbHDR.Quality, len(pbHDR.FallbackDASH))
+	}
+
+	// An SDR-only player (Windows) neither lists HDR nor plays it, even when asked.
+	sdr := New(Config{BaseURL: srv.URL, HTTPClient: srv.Client(), SDROnly: true})
+	sdr.SetSession(Session{SESSDATA: "s", BiliJCT: "j", Account: Account{MID: 77, VIPType: 2}})
+	pbSDR, err := sdr.PGCPlayURL(context.Background(), 733316, 1022370693, 125)
+	if err != nil {
+		t.Fatalf("SDROnly PGCPlayURL(125): %v", err)
+	}
+	if pbSDR.Quality != 120 {
+		t.Fatalf("SDROnly: want 4K 120 in place of HDR, got qn=%d", pbSDR.Quality)
+	}
+	for _, q := range pbSDR.AcceptQualities {
+		if q.QN == 125 {
+			t.Fatalf("SDROnly still offers HDR: %+v", pbSDR.AcceptQualities)
+		}
+	}
+	for _, fb := range pbSDR.FallbackDASH {
+		if fb.Video.ID == 125 {
+			t.Fatalf("SDROnly falls back to HDR: %+v", fb.Video)
+		}
 	}
 }
 

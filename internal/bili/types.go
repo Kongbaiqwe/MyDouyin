@@ -92,6 +92,7 @@ type Config struct {
 	ProfileDir  string       // directory for persistent bilibili-device.json & bilibili-session.json; "" keeps in memory
 	Direct      bool         // bypass system proxy (recommended for CN Bilibili access)
 	PreferH264  bool         // prefer H.264 AVC over HEVC/AV1 in DASH selection (Windows default)
+	SDROnly     bool         // the player shows SDR only: hide and skip 125 HDR / 126 Dolby Vision, whose PQ picture tone-maps dark
 	HTTPClient  *http.Client // optional override for tests
 	BaseURL     string       // optional override for https://api.bilibili.com
 	SuggestURL  string       // optional override for https://s.search.bilibili.com
@@ -237,6 +238,9 @@ type Video struct {
 	Desc       string
 	TName      string
 	RcmdReason string
+	// Link is the page of a 关注动态 post that is no video (图文), opened in
+	// the browser; "" for a video, which plays.
+	Link string
 }
 
 // Page is one part (分P) of a multi-part Bilibili video.
@@ -441,6 +445,22 @@ type HotWord struct {
 
 // --- Phase 3 Types: Dynamic, Library, Space, Live, and PGC ---
 
+// DynamicQuery picks a page of 关注动态: from Offset on, every post that
+// makes a card (All, 综合) or videos only (视频), of one followed uploader
+// when MID is set.
+type DynamicQuery struct {
+	Offset string
+	All    bool
+	MID    int64
+}
+
+// DynamicUp is a followed uploader of 动态's side panel; Updated when they
+// posted since the user last looked.
+type DynamicUp struct {
+	Author
+	Updated bool
+}
+
 // DynamicPage is a cursor-paginated page of followed uploaders' video updates.
 type DynamicPage struct {
 	Items      []Video
@@ -607,7 +627,33 @@ type PGCSeason struct {
 	Evaluate   string
 	Areas      string
 	SeasonType string
-	Episodes   []PGCEpisode
+	// Kind is Bilibili's season_type, as PGCCategories numbers it (1 番剧,
+	// 2 电影, 3 纪录片, 4 国创, 5 电视剧, 7 综艺); 0 when the source left it out.
+	Kind     int
+	Episodes []PGCEpisode
+	// Progress is where the viewer got to, as B站's follow list says it
+	// (看到第3话 10:00); empty elsewhere.
+	Progress string
+}
+
+// PGCUserStatus is what Bilibili keeps of the signed-in viewer and one
+// season: whether they follow it, and where they last stopped.
+type PGCUserStatus struct {
+	Follow   bool
+	LastEPID int64
+	// LastTime is how far into LastEPID playback got; negative when that
+	// episode was watched through.
+	LastTime time.Duration
+}
+
+// WatchProgress is one report of how far a video played. SeasonID and EPID
+// name a Bangumi episode, whose progress Bilibili keeps on its season.
+type WatchProgress struct {
+	AID, CID       int64
+	SeasonID, EPID int64
+	Kind           int // the season's season_type, for a Bangumi episode
+	Progress       time.Duration
+	Duration       time.Duration
 }
 
 // Service defines the Bilibili operations consumed by the UI layer.
@@ -655,10 +701,11 @@ type Service interface {
 	PostComment(ctx context.Context, aid, rootRPID, parentRPID int64, message string) (Comment, error)
 	LikeComment(ctx context.Context, aid, rpid int64, like bool) error
 	SendDanmaku(ctx context.Context, aid, cid int64, at time.Duration, text string, color uint32, mode int) (int64, error)
-	ReportProgress(ctx context.Context, aid, cid int64, progress time.Duration) error
+	ReportProgress(ctx context.Context, w WatchProgress) error
 
 	// Phase 3: Dynamic, Library, UP Space, Multi-Search, Live, and PGC
-	DynamicVideos(ctx context.Context, offset string) (DynamicPage, error)
+	DynamicVideos(ctx context.Context, q DynamicQuery) (DynamicPage, error)
+	DynamicUps(ctx context.Context) ([]DynamicUp, error)
 	History(ctx context.Context, cursor HistoryCursor) (HistoryPage, error)
 	FavResources(ctx context.Context, folderID int64, page int) ([]Video, bool, error)
 	WatchLater(ctx context.Context) ([]Video, error)
@@ -677,6 +724,9 @@ type Service interface {
 	SendLiveDanmaku(ctx context.Context, roomID int64, msg string) error
 	PGCIndex(ctx context.Context, seasonType int, page int) ([]PGCSeason, bool, error)
 	PGCSeasonDetail(ctx context.Context, seasonID, epID int64) (PGCSeason, error)
+	PGCUserStatus(ctx context.Context, seasonID int64) (PGCUserStatus, error)
+	PGCFollows(ctx context.Context, list, page int) ([]PGCSeason, bool, error)
+	FollowPGC(ctx context.Context, seasonID int64, follow bool) error
 	PGCPlayURL(ctx context.Context, epID, cid int64, qn int) (Playback, error)
 }
 

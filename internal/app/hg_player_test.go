@@ -320,6 +320,10 @@ func TestHGPlayerEncryptedStreamDecryptKeyAndStart(t *testing.T) {
 	if !bytes.Equal(rec.opts.DecryptKey, wantKey) {
 		t.Fatalf("DecryptKey = %x, want %x", rec.opts.DecryptKey, wantKey)
 	}
+	// Most episodes are encrypted single MP4s: they split too (#223).
+	if !rec.opts.SplitMP4Audio || rec.opts.SplitAudio {
+		t.Fatalf("encrypted single file SplitMP4Audio = %v, SplitAudio = %v; want the MP4 split (#223)", rec.opts.SplitMP4Audio, rec.opts.SplitAudio)
+	}
 	if !rec.player.Playing() {
 		t.Fatal("expected encrypted episode player to be playing")
 	}
@@ -1246,8 +1250,24 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	}
 	tt.ClickAt(x, y)
 	tt.Advance(250 * time.Millisecond)
-	if !tt.HasText("音量大小") {
+	slider, ok := tt.Find("音量大小")
+	if !ok {
 		t.Fatal("clicking the volume button did not open the slider")
+	}
+	sx, sy := slider.X+slider.W/2, slider.Y+slider.H/2
+	tt.Wheel(sx, sy, 0, -40)
+	vp.mu.Lock()
+	gotVol = vp.volume
+	vp.mu.Unlock()
+	if math.Abs(gotVol-0.47) > 1e-9 || a.hg.player.epIdx != 0 || !tt.HasText("音量大小") {
+		t.Fatalf("wheel over the open volume slider: volume %v, episode index %d, popup open %v", gotVol, a.hg.player.epIdx, tt.HasText("音量大小"))
+	}
+	tt.ClickAt(sx, slider.Y+slider.H*0.7)
+	vp.mu.Lock()
+	gotVol = vp.volume
+	vp.mu.Unlock()
+	if gotVol >= 0.47 {
+		t.Fatalf("clicking the lower part of the volume slider left volume at %v", gotVol)
 	}
 	tt.ClickAt(x, y)
 
@@ -2102,7 +2122,9 @@ func TestHGTheaterFitWindow(t *testing.T) {
 			tt.Frame()
 			waitUntil(t, a, tt, "player ready", func() bool { return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading })
 			hp := a.hg.player
-			hp.drawerOpen, hp.drawerInit, hp.paused, a.theater = tc.drawer, true, true, true
+			hp.paused, a.theater = true, true
+			tt.Frame() // 网页全屏 puts the episodes away (#285): opened again, as 选集 does
+			hp.drawerOpen, hp.drawerInit = tc.drawer, true
 			a.uiScale = tc.zoom // 界面大小, which the view zooms by
 			tt.SetSize(tc.w, tc.h)
 			tt.Frame()
@@ -2146,4 +2168,10 @@ func TestHGTheaterFitWindow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (f *fakeHGVideoPlayer) seekLog() []time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.seeks)
 }

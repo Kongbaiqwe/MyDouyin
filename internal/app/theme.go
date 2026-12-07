@@ -129,6 +129,7 @@ var (
 	hongguoAccent = ui.Hex("#ff4d3d")
 	biliAccent    = ui.Hex("#fb7299")
 	youtubeAccent = ui.Hex("#ff0033")
+	fanqieAccent  = ui.Hex("#fa541c")
 )
 
 // paletteFor returns the window palette for the given appearance and app mode
@@ -144,6 +145,8 @@ func paletteFor(dark bool, mode appMode) palette {
 		p.accent = biliAccent
 	case modeYouTube:
 		p.accent = youtubeAccent
+	case modeFanqie:
+		p.accent = fanqieAccent
 	default:
 		p.accent = douyinAccent
 	}
@@ -151,8 +154,8 @@ func paletteFor(dark bool, mode appMode) palette {
 }
 
 // The frame and its widgets share these themes by pointer. They are immutable.
-var windowThemes = func() [2][modeYouTube + 1]ui.Theme {
-	var themes [2][modeYouTube + 1]ui.Theme
+var windowThemes = func() [2][modeCount]ui.Theme {
+	var themes [2][modeCount]ui.Theme
 	for appearance := range themes {
 		dark := appearance == 1
 		base := *onOff(dark, ui.DarkTheme(), ui.LightTheme())
@@ -228,3 +231,5 @@ func (a *app) syncWindowButtonsTheme() {
 		a.win.SetWindowButtonsTheme(next)
 	}
 }
+
+var statusOKColor = ui.Hex("#34c759")

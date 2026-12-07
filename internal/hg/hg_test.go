@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1105,4 +1106,141 @@ func TestMapFilterRowsLeadsWithNoChoice(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
+}
+
+func TestMapSeriesDetailRelatedNovel(t *testing.T) {
+	t.Run("populated novel prefers Novel.BookID and trims fields", func(t *testing.T) {
+		got := mapSeriesDetail(&model.Series{
+			SeriesSummary:      model.SeriesSummary{ID: "s-1", Title: "短剧A", EpisodeCount: 60},
+			RelatedNovelBookID: "7100000000009999",
+			Novel: &model.Novel{
+				BookID:     " 7100000000002001 ",
+				Title:      " 原著小说 ",
+				ShortTitle: " 短名 ",
+				Status:     model.NovelFinished,
+				Tags:       []string{" 悬疑 ", "", "穿越", "悬疑"},
+				Reads:      959435,
+				CoverURL:   " https://media.invalid/novel.jpg ",
+			},
+		})
+		want := &RelatedNovel{
+			BookID:     "7100000000002001",
+			Title:      "原著小说",
+			ShortTitle: "短名",
+			Status:     int(model.NovelFinished),
+			Tags:       []string{"悬疑", "穿越"},
+			Reads:      959435,
+			CoverURL:   "https://media.invalid/novel.jpg",
+		}
+		if !reflect.DeepEqual(got.RelatedNovel, want) {
+			t.Fatalf("RelatedNovel = %+v, want %+v", got.RelatedNovel, want)
+		}
+	})
+
+	t.Run("novel without BookID falls back to RelatedNovelBookID", func(t *testing.T) {
+		got := mapSeriesDetail(&model.Series{
+			SeriesSummary:      model.SeriesSummary{ID: "s-2", Title: "短剧B", EpisodeCount: 20},
+			RelatedNovelBookID: " 7100000000002002 ",
+			Novel: &model.Novel{
+				BookID: "   ",
+				Title:  " 回退书名 ",
+				Status: model.NovelOngoing,
+			},
+		})
+		want := &RelatedNovel{
+			BookID: "7100000000002002",
+			Title:  "回退书名",
+			Status: int(model.NovelOngoing),
+		}
+		if !reflect.DeepEqual(got.RelatedNovel, want) {
+			t.Fatalf("RelatedNovel = %+v, want %+v", got.RelatedNovel, want)
+		}
+	})
+
+	t.Run("RelatedNovelBookID-only fallback marks status unknown", func(t *testing.T) {
+		got := mapSeriesDetail(&model.Series{
+			SeriesSummary:      model.SeriesSummary{ID: "s-3", Title: "短剧C", EpisodeCount: 10},
+			RelatedNovelBookID: " 7100000000002003 ",
+		})
+		want := &RelatedNovel{
+			BookID: "7100000000002003",
+			Status: -1,
+		}
+		if !reflect.DeepEqual(got.RelatedNovel, want) {
+			t.Fatalf("RelatedNovel = %+v, want %+v", got.RelatedNovel, want)
+		}
+		raw, err := json.Marshal(got.RelatedNovel)
+		if err != nil {
+			t.Fatalf("json.Marshal(RelatedNovel): %v", err)
+		}
+		if string(raw) != `{"book_id":"7100000000002003","status":-1}` {
+			t.Fatalf("json = %s, want omitempty fields excluded", raw)
+		}
+	})
+
+	t.Run("nil, empty, whitespace, and zero IDs produce nil RelatedNovel", func(t *testing.T) {
+		cases := []*model.Series{
+			nil,
+			{SeriesSummary: model.SeriesSummary{ID: "s-empty"}},
+			{SeriesSummary: model.SeriesSummary{ID: "s-ws"}, RelatedNovelBookID: " \t "},
+			{SeriesSummary: model.SeriesSummary{ID: "s-zero"}, RelatedNovelBookID: "0"},
+			{SeriesSummary: model.SeriesSummary{ID: "s-novel-empty"}, Novel: &model.Novel{BookID: "0", Title: "无ID"}},
+		}
+		for i, in := range cases {
+			got := mapSeriesDetail(in)
+			if got.RelatedNovel != nil {
+				t.Fatalf("case %d: RelatedNovel = %+v, want nil", i, got.RelatedNovel)
+			}
+		}
+		raw, err := json.Marshal(mapSeriesDetail(&model.Series{SeriesSummary: model.SeriesSummary{ID: "s-empty"}}))
+		if err != nil {
+			t.Fatalf("json.Marshal(Series): %v", err)
+		}
+		if strings.Contains(string(raw), "related_novel") {
+			t.Fatalf("json unexpectedly included related_novel: %s", raw)
+		}
+	})
+
+	t.Run("GetSeries decodes wire video_relate_book", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case strings.Contains(r.URL.Path, "device_register"):
+				fmt.Fprint(w, `{"device_id":7100000000000001,"install_id":7200000000000001,"device_id_str":"7100000000000001","install_id_str":"7200000000000001"}`)
+			case strings.Contains(r.URL.Path, "video_detail"):
+				fmt.Fprint(w, `{"code":0,"data":{"video_data":{"series_id_str":"7100000000000101","series_title":"短剧线测","episode_cnt":12,"series_status":1,"related_novel_book_id":"7100000000009999"},"video_relate_book":{"book_info":{"book_id":"7100000000002001","book_name":"原著线测","book_short_name":"短剧线测","creation_status":"1","tags":"悬疑,穿越","read_count":"959435","thumb_url":"https://media.invalid/novel.jpg"}}}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		sc, err := sdk.NewClient(sdk.Options{
+			Transport:      newSDKTransport(true),
+			ProfileStore:   filestore.New(filepath.Join(t.TempDir(), defaultProfileFile)),
+			APIOrigin:      srv.URL,
+			RegisterOrigin: srv.URL,
+			DeviceResets:   sdk.Int(0),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &Client{clientRuntime: clientRuntime{sdk: sc}}
+		got, err := c.GetSeries(t.Context(), "7100000000000101")
+		if err != nil {
+			t.Fatalf("GetSeries() error = %v", err)
+		}
+		want := &RelatedNovel{
+			BookID:     "7100000000002001",
+			Title:      "原著线测",
+			ShortTitle: "短剧线测",
+			Status:     int(model.NovelOngoing),
+			Tags:       []string{"悬疑", "穿越"},
+			Reads:      959435,
+			CoverURL:   "https://media.invalid/novel.jpg",
+		}
+		if !reflect.DeepEqual(got.RelatedNovel, want) {
+			t.Fatalf("GetSeries().RelatedNovel = %+v, want %+v", got.RelatedNovel, want)
+		}
+	})
 }

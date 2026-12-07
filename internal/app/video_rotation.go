@@ -50,12 +50,19 @@ func (a *app) rotationVideo() (rotationTarget, videoPlayer) {
 		return rotationTarget{p, p.epIdx}, p.pl.vp
 	case a.biliPlaying() && a.bili.player != nil:
 		p := a.bili.player
-		if p.pgc != nil {
-			return rotationTarget{p, p.pgcEpIdx}, p.pl.vp
+		vp := p.pl.vp
+		if a.pipOn { // 小窗 plays it: no button over 小窗播放中 (#297)
+			vp = nil
 		}
-		return rotationTarget{p, p.partIdx}, p.pl.vp
+		if p.pgc != nil {
+			return rotationTarget{p, p.pgcEpIdx}, vp
+		}
+		return rotationTarget{p, p.partIdx}, vp
 	case a.biliLivePlaying() && a.bili.live != nil:
 		p := a.bili.live
+		if a.pipOn {
+			return rotationTarget{p, 0}, nil
+		}
 		return rotationTarget{p, 0}, p.pl.vp
 	case a.ytPlaying() && a.yt.player != nil:
 		p := a.yt.player

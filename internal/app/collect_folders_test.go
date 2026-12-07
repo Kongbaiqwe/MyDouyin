@@ -163,8 +163,42 @@ func TestNewCollectFolder(t *testing.T) {
 	}
 }
 
+// #260: a folder put Douyin holds for identity verification brings the
+// verification up and stops there: the folders after it wait for it to pass.
+func TestCollectHeldForPassportOpensVerification(t *testing.T) {
+	t.Parallel()
+	p := stub("推荐", 1)
+	p.list[0].v.ID = "71"
+	client := &dy.Client{}
+	web := &collectFolderWeb{moveReply: `{"status_code":0}`, held: "move:71/2/1/"}
+	client.SetWeb(web)
+	a := withRoots(&app{pages: []*page{p}, c: client, signedIn: true, paused: true, posted: make(chan func(), 8)})
+	a.web.a = a
+	tt := newTester(a)
+	tt.Frame()
+	star, ok := tt.Find("收藏")
+	if !ok {
+		t.Fatal("播放页没有收藏按钮")
+	}
+	tt.Move(star.X+star.W/2, star.Y+star.H/2)
+	tt.Advance(1100 * time.Millisecond)
+	waitFor(t, a, tt, func() bool { return tt.HasText("稍后 & 再看") })
+	for _, label := range []string{"旅行", "稍后 & 再看", "保存"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No window in tests: the verification page cannot open, which shows it was asked for.
+	waitFor(t, a, tt, func() bool { return tt.HasText("验证页打不开：窗口还没打开") })
+	want := []string{"list:0", "list:20", "save:action=1&aweme_id=71&aweme_type=0", "move:71/2/1/旅行/true/1,9223372036854775900/"}
+	if !slices.Equal(web.requests, want) || !p.list[0].v.Saved {
+		t.Fatalf("requests = %q, want %q; saved=%v", web.requests, want, p.list[0].v.Saved)
+	}
+}
+
 type collectFolderWeb struct {
 	moveReply string
+	held      string // a request starting so is held for identity verification
 	requests  []string
 }
 
@@ -212,6 +246,9 @@ func (w *collectFolderWeb) Eval(_ context.Context, js string) ([]byte, error) {
 		}
 	default:
 		return nil, fmt.Errorf("unexpected request: %q", address)
+	}
+	if w.held != "" && strings.HasPrefix(w.requests[len(w.requests)-1], w.held) {
+		return []byte(`{"http":200,"code":null,"text":"","passport":"{\"account_flow\":\"verify\"}"}`), nil
 	}
 	var status struct {
 		Code int `json:"status_code"`

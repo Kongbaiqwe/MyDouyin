@@ -476,7 +476,7 @@ func TestSubtitlesChaptersAndInteractions(t *testing.T) {
 	if err != nil || dmid != 88888 {
 		t.Fatalf("SendDanmaku: id=%d err=%v", dmid, err)
 	}
-	if err := c.ReportProgress(ctx, 100, 1234, 65*time.Second); err != nil {
+	if err := c.ReportProgress(ctx, WatchProgress{AID: 100, CID: 1234, Progress: 65 * time.Second}); err != nil {
 		t.Fatalf("ReportProgress: %v", err)
 	}
 

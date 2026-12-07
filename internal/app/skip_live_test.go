@@ -240,10 +240,12 @@ func TestDouyinRecommendationPauseInPlayer(t *testing.T) {
 			t.Logf("pause notice text rect: %+v", r)
 			x, y := r.X+r.W/2, r.Y+r.H/2
 			tt.ClickAt(x, y)
+			tt.Advance(doubleClickWait + time.Millisecond)
 			if !a.paused {
 				t.Fatal("clicking the pause notice did not pause the video")
 			}
 			tt.ClickAt(x, y)
+			tt.Advance(doubleClickWait + time.Millisecond)
 			if a.paused {
 				t.Fatal("clicking the pause notice again did not resume the video")
 			}

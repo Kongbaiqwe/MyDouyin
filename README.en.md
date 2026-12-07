@@ -61,7 +61,7 @@ Watching multiple domestic and international video platforms on desktop usually 
 | **Memory footprint** | ~**65 MB** 1080p native decoder on macOS; on-demand Douyin/YouTube helper pages free automatically when idle | Climbs to hundreds of MB or multiple GB over long sessions | Typically 500 MB to 2 GB+ resident memory |
 | **Desktop updates** | Signed in-app delta updates via top-right pill | Web-only | Full installer downloads |
 
-## How to switch across all five modes
+## How to switch modes
 
 Click the top-left brand switcher pill, or press `Cmd+1` through `Cmd+5` on macOS (`Ctrl+1` through `Ctrl+5` on Windows), to switch directly among **MyDouyin**, **MyHongguo**, **MyTikTok**, **MyBili**, and **MyYouTube**.
 
@@ -157,6 +157,10 @@ MyYouTube is the fifth mode in the brand switcher (`Cmd+5` / `Ctrl+5`), bringing
 | **Bilingual subtitles and watch drawer** | Fetches multilingual captions with translation support, letting you toggle **Bilingual (Original + Chinese) / Translation Only / Off** directly in the player menu. The side drawer combines nested comments, video chapters with seek, and related videos. |
 | **One-click OAuth2 sign-in and actions** | Uses YouTube TV OAuth2 device authorization: click **One-click browser sign-in** (copies the code and opens the pre-filled activation page) or scan the QR code on your phone. Sessions save locally to `youtube-session.json`, syncing Home, Subscriptions, History, Watch Later, Liked videos, Likes, Channel Subscriptions, and Save to Watch Later. |
 | **Overseas proxy and live notes** | Shares the overseas proxy setting with MyTikTok (auto-detects OS proxy when blank, or manual `http://` / `socks5://`) without affecting the three domestic modes. YouTube Live plays natively on macOS; on Windows, live streams are not yet supported by the SABR bridge and prompt to open in a browser. |
+
+## MyFanqie mode
+
+Open MyFanqie from the mode switcher or press Cmd+8 on macOS or Ctrl+8 on Windows. It adds a native novel reader, bookshelf, search, reading history, and links to related Hongguo series.
 
 ## Measured performance and resource usage
 

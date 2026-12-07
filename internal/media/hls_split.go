@@ -6,8 +6,10 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -31,6 +33,9 @@ const (
 	splitPending splitState = iota // no media playlist seen yet
 	splitOn                        // segments are served without sound
 	splitOff                       // the stream is not one to split: as it is
+	// splitNative: the split sound failed, and segments go whole again for
+	// the player restoreNative opens to play the stream's own sound.
+	splitNative
 )
 
 // hlsSplit is a VOD HLS stream of MPEG-TS segments played as two: the
@@ -67,9 +72,12 @@ type splitSeg struct {
 }
 
 const (
-	splitAhead = 20 * time.Second
-	splitKeep  = 8 // segments cached
+	splitAhead     = 20 * time.Second
+	splitKeep      = 8 // segments cached
+	splitSlowFetch = 5 * time.Second
 )
+
+var errSplitOver = errors.New("media: the split ended")
 
 func (s *hlsSplit) current() splitState {
 	s.mu.Lock()
@@ -240,9 +248,15 @@ func (s *hlsSplit) segment(url string, fetchTS func(context.Context, string) ([]
 	}
 	s.mu.Unlock()
 	VideoDiagf("split fetch %s", url)
+	start := time.Now()
 	c.data, c.err = fetchTS(s.ctx, url)
 	if c.err != nil && s.ctx.Err() == nil {
 		c.data, c.err = fetchTS(s.ctx, url) // once more
+	}
+	if took := time.Since(start); took >= splitSlowFetch {
+		// what audio.ts and the picture both wait on: in app.log, where a
+		// report of the sound gone quiet brings it (#259)
+		log.Printf("split: a segment took %v to fetch (err %v)", took.Round(time.Millisecond), c.err)
 	}
 	close(c.done)
 	if c.err != nil {
@@ -264,12 +278,26 @@ func (s *hlsSplit) setPlayhead(t time.Duration) {
 	s.mu.Unlock()
 }
 
+// restore serves the segments whole again, for restoreNative, and ends
+// audio.ts.
+func (s *hlsSplit) restore() {
+	s.mu.Lock()
+	if s.state == splitOn {
+		s.state = splitNative
+	}
+	s.mu.Unlock()
+}
+
 // waitFor waits until segment i is due: within splitAhead of the playhead.
+// Once the split is over nothing moves the playhead: it gives up.
 func (s *hlsSplit) waitFor(ctx context.Context, i int) error {
 	for {
 		s.mu.Lock()
-		due := s.starts[i] <= s.playhead+splitAhead
+		due, on := s.starts[i] <= s.playhead+splitAhead, s.state == splitOn
 		s.mu.Unlock()
+		if !on {
+			return errSplitOver
+		}
 		if due {
 			return nil
 		}

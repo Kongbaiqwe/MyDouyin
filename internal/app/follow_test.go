@@ -93,8 +93,19 @@ func TestFollowFromVideoRailAndProfileHeaderSyncsState(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleStatus, "关注成功"); ok {
 		t.Fatal("follow confirmation stayed under the avatar")
 	}
+	// Followed, the avatar keeps no badge, hovered either, that a press
+	// meant for it could hit and unfollow (#282).
+	avatar, ok := tt.Find("TA的作品")
+	if !ok {
+		t.Fatal("missing the author's avatar")
+	}
+	tt.Move(avatar.X+avatar.W/2, avatar.Y+avatar.H/2)
+	tt.Frame()
 	if _, ok := tt.Find("取消关注作者"); ok {
-		t.Fatal("a badge stayed under the avatar after the pointer left")
+		t.Fatal("hovering over a followed author's avatar offered unfollow")
+	}
+	if _, ok := tt.Find("关注作者"); ok {
+		t.Fatal("a followed author's avatar kept its follow badge")
 	}
 
 	// Open the author's profile and verify it immediately reflects 互相关注.
@@ -180,34 +191,28 @@ func TestRecommendedLiveShowsHostFollowStatus(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleStatus, "关注成功"); ok {
 		t.Error("already-followed host shows a new follow confirmation")
 	}
+	// No unfollow under a followed host's avatar, hovered or reached by
+	// Tab either, which a press meant for the avatar could hit (#282).
 	avatar, ok := tt.Find("作者主页")
 	if !ok {
 		t.Fatal("missing live host's avatar")
 	}
 	tt.Move(avatar.X+avatar.W/2, avatar.Y+avatar.H/2)
-	if _, ok := tt.Find("取消关注作者"); !ok {
-		t.Error("hovering over the followed host's avatar did not offer unfollow")
-	}
-	tt.Move(500, 300)
 	if _, ok := tt.Find("取消关注作者"); ok {
-		t.Error("unfollow stayed visible after leaving the avatar")
+		t.Error("hovering over the followed host's avatar offered unfollow")
 	}
 	tt.Key(0, ui.KeyTab)
 	if !tt.Focused("作者主页") {
 		t.Fatal("Tab did not focus the host's avatar")
 	}
 	tt.Key(0, ui.KeyTab)
-	if !tt.Focused("取消关注作者") {
-		t.Error("Tab did not reach the unfollow control from the avatar")
+	if tt.Focused("取消关注作者") || tt.Focused("关注作者") {
+		t.Error("Tab reached a follow badge under the followed host's avatar")
 	}
 	var opened string
 	a.openAuthorFn = func(_ *page, _, id, _ string) { opened = id }
 	if err := tt.Click("作者主页"); err != nil || opened != vs[1].AuthorID {
 		t.Fatalf("clicking the avatar did not open the author's profile: id=%q, err=%v", opened, err)
-	}
-	tt.Move(500, 300)
-	if _, ok := tt.Find("取消关注作者"); ok {
-		t.Error("mouse focus kept the unfollow control visible after leaving the avatar")
 	}
 
 	p.list[0].v = vs[2]
@@ -246,7 +251,9 @@ func TestDouyinUnfollowAfterOpeningFollowingVideo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, entry := range []string{"视频作者徽标", "TA的作品", "作者主页"} {
+	// The avatar's badge no longer unfollows (#282): TA的作品 and the
+	// author's page do.
+	for _, entry := range []string{"TA的作品", "作者主页"} {
 		t.Run(entry, func(t *testing.T) {
 			p := stub("关注", 1)
 			p.grid, p.list[0].v = true, vs[0]
@@ -280,21 +287,11 @@ func TestDouyinUnfollowAfterOpeningFollowingVideo(t *testing.T) {
 				}
 			}
 			click("关注的视频")
-			label := "取消关注作者"
-			if entry == "视频作者徽标" {
-				avatar, ok := tt.Find("TA的作品")
-				if !ok {
-					t.Fatal("missing video author's avatar")
-				}
-				tt.Move(avatar.X+avatar.W/2, avatar.Y+avatar.H/2)
-			} else {
-				click("TA的作品")
-				label = "取消关注"
-				if entry == "作者主页" {
-					click("查看 博主甲 的主页")
-				}
+			click("TA的作品")
+			if entry == "作者主页" {
+				click("查看 博主甲 的主页")
 			}
-			click(label)
+			click("取消关注")
 			drain(t, a, func() bool { return a.toast == "已取消关注" })
 			tt.Frame()
 			if entry == "作者主页" {

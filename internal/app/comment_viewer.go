@@ -1,10 +1,23 @@
 package app
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"image"
+	"image/png"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
 
 	"douyin/internal/dy"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -237,6 +250,9 @@ func (a *app) picViewerDialog(c *ui.Context) {
 	})
 }
 
+// copyCommentPic puts the picture on the clipboard as its own file and as a
+// PNG of its picture: the file keeps an animated GIF or WebP whole, where
+// the PNG, the only form the clipboard took before, showed one frame.
 func (a *app) copyCommentPic(rawURL string) {
 	im := a.picViewer.img
 	if im == nil || rawURL == "" {
@@ -245,7 +261,12 @@ func (a *app) copyCommentPic(rawURL string) {
 	go func() {
 		data, err := im.fetch(rawURL)
 		if err == nil {
-			err = mygo.Clipboard.WriteImage(data)
+			moved := a.pictureData(rawURL, data)
+			if len(moved.Formats()) == 0 {
+				err = errors.New(tl("图片无法转换"))
+			} else {
+				err = mygo.Clipboard.Write(moved)
+			}
 		}
 		a.post(func() {
 			if err != nil {
@@ -255,4 +276,101 @@ func (a *app) copyCommentPic(rawURL string) {
 			}
 		})
 	}()
+}
+
+// pictureData is data as the clipboard carries it: one item that is its own
+// file, so an animated GIF or WebP keeps its frames, and its picture as PNG,
+// for the applications that take a picture and not a file. One item: on
+// macOS two pasteboard items are two things pasted, like two copied files.
+func (a *app) pictureData(rawURL string, data []byte) transfer.Data {
+	if len(data) == 0 {
+		return transfer.Data{}
+	}
+	var reps []transfer.Representation
+	if path := a.pictureFile(rawURL, data, guessImageExt(rawURL, data)); path != "" {
+		if files, err := transfer.FileData(path); err == nil {
+			uri, _ := files.Read(transfer.FileList)
+			reps = append(reps, transfer.Bytes(transfer.FileList, uri), transfer.Bytes(transfer.URIList, uri))
+		}
+	}
+	if pngData, err := picturePNG(data); err == nil {
+		reps = append(reps, transfer.Bytes(transfer.PNG, pngData))
+	}
+	if len(reps) == 0 {
+		return transfer.Data{}
+	}
+	return transfer.New(transfer.NewItem(reps...))
+}
+
+// pictureFile writes data once to a scratch file named after rawURL and
+// returns its path, or "" when it cannot be written. The clipboard offers it
+// as a file, which keeps an animation's frames. Its files are in the
+// temporary directory, where ones a day old are removed as new ones come.
+func (a *app) pictureFile(rawURL string, data []byte, ext string) string {
+	dir := filepath.Join(os.TempDir(), "MyDouyin-copy")
+	sum := sha256.Sum256([]byte(rawURL))
+	path := filepath.Join(dir, hex.EncodeToString(sum[:8])+ext)
+	if fi, err := os.Stat(path); err == nil && fi.Size() == int64(len(data)) {
+		now := time.Now()
+		os.Chtimes(path, now, now) // keep it out of the next prune while it is used
+		return path
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return ""
+	}
+	pruneOlder(dir, 24*time.Hour)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return ""
+	}
+	return path
+}
+
+// pruneOlder removes files in dir last changed before age.
+func pruneOlder(dir string, age time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cut := time.Now().Add(-age)
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cut) {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// picturePNG decodes picture data as the PNG the clipboard also holds, an
+// animated GIF's or WebP's first frame among it. Data already a PNG is kept
+// as it is.
+func picturePNG(data []byte) ([]byte, error) {
+	if len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n" {
+		return data, nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(webPPreview(data)))
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func guessImageExt(rawURL string, data []byte) string {
+	if u, err := url.Parse(rawURL); err == nil {
+		if ext := strings.ToLower(path.Ext(u.Path)); ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" || ext == ".gif" {
+			return ext
+		}
+	}
+	if len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n" {
+		return ".png"
+	}
+	if len(data) >= 4 && string(data[:4]) == "GIF8" {
+		return ".gif"
+	}
+	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		return ".webp"
+	}
+	return ".jpg"
 }

@@ -1008,6 +1008,7 @@ func mapSeriesDetail(m *model.Series) Series {
 		Finished:      finished,
 		ReleaseStatus: releaseStatus,
 		ContentType:   int(m.ContentType),
+		RelatedNovel:  mapRelatedNovel(m.Novel, m.RelatedNovelBookID),
 	}
 
 	var actors []string
@@ -1053,6 +1054,42 @@ func mapSeriesDetail(m *model.Series) Series {
 	s.Actors = compactStrings(actors)
 	s.Tags = compactStrings(tags)
 	return s
+}
+
+func mapRelatedNovel(novel *model.Novel, fallbackBookID string) *RelatedNovel {
+	var bookID string
+	if novel != nil {
+		bookID = cleanNovelBookID(novel.BookID)
+	}
+	if bookID == "" {
+		bookID = cleanNovelBookID(fallbackBookID)
+	}
+	if bookID == "" {
+		return nil
+	}
+	if novel == nil {
+		return &RelatedNovel{
+			BookID: bookID,
+			Status: -1,
+		}
+	}
+	return &RelatedNovel{
+		BookID:     bookID,
+		Title:      strings.TrimSpace(novel.Title),
+		ShortTitle: strings.TrimSpace(novel.ShortTitle),
+		Status:     int(novel.Status),
+		Tags:       compactStrings(novel.Tags),
+		Reads:      novel.Reads,
+		CoverURL:   strings.TrimSpace(novel.CoverURL),
+	}
+}
+
+func cleanNovelBookID(raw string) string {
+	id := strings.TrimSpace(raw)
+	if id == "" || id == "0" {
+		return ""
+	}
+	return id
 }
 
 func mapHotSearch(hot *model.HotSearch) HotSearch {

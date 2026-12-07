@@ -941,3 +941,6 @@ func TestProfileWithHandle(t *testing.T) {
 		t.Fatalf("toComment = %+v", cm)
 	}
 }
+
+// A cancelled download closes its connection and leaves no .part behind
+// (#272).

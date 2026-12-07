@@ -318,15 +318,16 @@ func (a *app) extPlayerButton(c *ui.Context, key string, handoff func()) {
 }
 
 // extPlayerSettings is 设置 → 播放's 外部播放器: which player, the options it
-// starts with, and mpv's 超分 and 插帧 to put there.
-func (a *app) extPlayerSettings(c *ui.Context, group func(string, func()), row func(string, string, func())) {
-	group("外部播放器（4K 超分 / 插帧）", func() {
-		ps := a.extPlayers()
-		note := "红果、B 站、YouTube 和人人播放栏的「外部播放」用它打开，从内置播放器停下的地方接着播"
-		if len(ps) == 0 {
-			note = "没找到 mpv、PotPlayer、IINA 或 VLC。装在别处的点「选择程序」指定"
-		}
-		row("播放器", note, func() {
+// extPlayerRow is the unified 外部播放器 row in 设置 → 通用, shared by 红果, B 站,
+// and YouTube.
+func (a *app) extPlayerRow(c *ui.Context, row func(string, string, func())) {
+	ps := a.extPlayers()
+	note := "红果、B 站与 YouTube 的「外部播放」共用"
+	if len(ps) == 0 {
+		note = "没找到 mpv、PotPlayer、IINA 或 VLC，点「选择程序」手动指定"
+	}
+	row("外部播放器", note, func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if ui.Button(c.Key("ext-pick"), tl("选择程序")).Disabled(a.ext.picking).Clicked() {
 				a.extPick()
 			}
@@ -343,7 +344,7 @@ func (a *app) extPlayerSettings(c *ui.Context, group func(string, func()), row f
 					label = p.Name
 				}
 			}
-			if trSelect(c.Key("ext-player"), &label, labels).Width(140).Label(tl("外部播放器")).Changed() {
+			if trSelect(c.Key("ext-player"), &label, labels).Width(132).Label(tl("外部播放器")).Changed() {
 				for _, p := range ps {
 					if p.Name == label {
 						a.ext.id = p.ID
@@ -351,21 +352,26 @@ func (a *app) extPlayerSettings(c *ui.Context, group func(string, func()), row f
 				}
 			}
 		})
-		row("启动参数", "交给播放器的选项，对 mpv、VLC、PotPlayer 和自选的程序有效", func() {
-			ui.Row(c.Key("ext-args-wrap")).Width(320).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
-				Background(pal.searchTint).Border(1, onOff(c.Focused(a.ext.argsBox), pal.focusBorder, pal.searchBorder)).Children(func() {
-				ui.TextInputBase(c.Key("ext-args"), &a.ext.args).Bind(&a.ext.argsBox).Grow(1).Placeholder(tl("例如 --fullscreen")).FontSize(12.5).Label(tl("外部播放器启动参数"))
-			})
-		})
-		for _, pr := range extPresets(runtime.GOOS) {
-			row(pr.name+"（mpv）", pr.note, func() {
-				on := strings.TrimSpace(a.ext.args) == pr.args
-				if ui.Button(c.Key("ext-preset:"+pr.name), tl(onOff(on, "已填入", "填入"))).Disabled(on).Clicked() {
-					a.ext.args = pr.args
-				}
-			})
-		}
 	})
+}
+
+// extPlayerAdvRows renders the collapsible 外部播放器高级选项 rows in 设置 → 通用:
+// launch arguments and mpv presets.
+func (a *app) extPlayerAdvRows(c *ui.Context, row func(string, string, func())) {
+	row("启动参数", "交给播放器的选项，对 mpv、VLC、PotPlayer 和自选的程序有效", func() {
+		ui.Row(c.Key("ext-args-wrap")).Width(240).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
+			Background(pal.searchTint).Border(1, onOff(c.Focused(a.ext.argsBox), pal.focusBorder, pal.searchBorder)).Children(func() {
+			ui.TextInputBase(c.Key("ext-args"), &a.ext.args).Bind(&a.ext.argsBox).Grow(1).Placeholder(tl("例如 --fullscreen")).FontSize(12.5).Label(tl("外部播放器启动参数"))
+		})
+	})
+	for _, pr := range extPresets(runtime.GOOS) {
+		row(pr.name+"（mpv）", pr.note, func() {
+			on := strings.TrimSpace(a.ext.args) == pr.args
+			if ui.Button(c.Key("ext-preset:"+pr.name), tl(onOff(on, "已填入", "填入"))).Disabled(on).Clicked() {
+				a.ext.args = pr.args
+			}
+		})
+	}
 }
 
 // extPick lets the user point at a player detection does not find, as a

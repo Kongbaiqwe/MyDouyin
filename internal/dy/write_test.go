@@ -437,3 +437,56 @@ func TestSetFollowedThroughWeb(t *testing.T) {
 		t.Fatalf("missing UID: err=%v, requests=%d", err, len(w.scripts))
 	}
 }
+
+// #260: a write Douyin's gateway holds for identity verification answers
+// HTTP 200 with nothing and x-tt-verify-passport-decision. It is
+// ErrVerifyPassport at once, not tried again, and Resend sends the very
+// write again, until Douyin takes it.
+func TestWriteHeldForPassportVerification(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("HOME", configDir)
+	t.Setenv("APPDATA", configDir)
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	held, _ := json.Marshal(map[string]any{"http": 200, "code": nil, "text": "",
+		"passport": `{"account_flow":"verify","event_params":{"verify_reason":"gateway_biz_verify","verify_scene":"/aweme/v1/web/commit/item/digg/"},"verify_way_name_list":"mobile_sms_verify,qr_code_verify"}`})
+	w := &fakeWeb{replies: []string{string(held)}, cookies: []Cookie{{Name: "sessionid", Value: "s"}}}
+	c := &Client{}
+	c.SetWeb(w)
+	err := c.SetLiked("7", true)
+	var pe *PassportError
+	if !errors.Is(err, ErrVerifyPassport) || !errors.As(err, &pe) || pe.Scene != "/aweme/v1/web/commit/item/digg/" {
+		t.Fatalf("held like: %v", err)
+	}
+	if len(w.scripts) != 1 || !strings.Contains(w.scripts[0], `r.headers.get("x-tt-verify-passport-decision")`) {
+		t.Fatalf("held like asked %d times", len(w.scripts))
+	}
+	// Still held: the same write goes, and is held again.
+	if _, err := pe.Resend(context.Background()); !errors.Is(err, ErrVerifyPassport) || w.scripts[1] != w.scripts[0] {
+		t.Fatalf("resend while held: %v", err)
+	}
+	w.replies = []string{reply(`{"status_code":0,"is_digg":0}`)}
+	b, err := pe.Resend(context.Background())
+	if err != nil || !strings.Contains(string(b), `"status_code":0`) || w.scripts[2] != w.scripts[0] {
+		t.Fatalf("resend once passed: %q %v", b, err)
+	}
+	if got := c.cookies().cookie; got != "sessionid=s" {
+		t.Fatalf("cookies after the resend: %q", got)
+	}
+
+	// Another account_flow, or none, is no verification: tried again as before.
+	other, _ := json.Marshal(map[string]any{"http": 200, "code": nil, "text": "", "passport": `{"account_flow":"login"}`})
+	w.replies, w.scripts = []string{string(other)}, nil
+	if err := c.SetSaved("7", 0, true); errors.Is(err, ErrVerifyPassport) || len(w.scripts) != 3 {
+		t.Fatalf("other flow: %v after %d tries", err, len(w.scripts))
+	}
+
+	// A follow held so lands with its follow_status once resent.
+	w.replies, w.scripts = []string{string(held), `{"http":200,"code":0,"text":"{\"status_code\":0,\"follow_status\":2}"}`}, nil
+	if _, err := c.SetFollowed("1", "", true); !errors.As(err, &pe) {
+		t.Fatalf("held follow: %v", err)
+	}
+	b, err = pe.Resend(context.Background())
+	if st, ferr := FollowStatus(b, true); err != nil || ferr != nil || st != 2 {
+		t.Fatalf("follow resent: st=%d %v %v", st, err, ferr)
+	}
+}

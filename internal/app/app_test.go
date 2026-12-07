@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,8 +42,23 @@ func withRoots(a *app) *app {
 	return a
 }
 
-// newTester shows a's window at its usual size.
-func newTester(a *app) *ui.Tester { return ui.NewTester(a.view, 1100, 760) }
+var testViewMu sync.Mutex
+
+func newPipTester(a *app, width, height int) *ui.Tester {
+	return ui.NewTester(func(c *ui.Context) {
+		testViewMu.Lock()
+		defer testViewMu.Unlock()
+		a.pipView(c)
+	}, width, height)
+}
+
+func newTester(a *app) *ui.Tester {
+	return ui.NewTester(func(c *ui.Context) {
+		testViewMu.Lock()
+		defer testViewMu.Unlock()
+		a.view(c)
+	}, 1100, 760)
+}
 
 // ready gives s a player, as once its video has loaded.
 func ready(t *testing.T, s *slot) {
@@ -103,7 +119,7 @@ func TestControls(t *testing.T) {
 		t.Fatalf("after typing: paused %v, query %q", a.paused, a.query)
 	}
 	tt.ClickAt(600, 400) // the video
-	tt.Frame()
+	tt.Advance(doubleClickWait)
 	if !a.paused {
 		t.Fatal("clicking the video did not pause")
 	}
@@ -157,7 +173,7 @@ func TestVideoPictureMouseSwipe(t *testing.T) {
 			const x, y = 610, 350
 			assert := func(idx int, paused bool) {
 				t.Helper()
-				tt.Frame()
+				tt.Advance(doubleClickWait) // a click's pause waits for a second
 				if p.idx != idx || a.paused != paused {
 					t.Fatalf("video=%d paused=%t, want video=%d paused=%t", p.idx, a.paused, idx, paused)
 				}
@@ -1126,21 +1142,62 @@ func TestRelatedTab(t *testing.T) {
 }
 
 // A video of a series shows it under its text, with its episode; a click
-// opens the series' grid. Live: the series loads in the background.
-func TestLiveMixChip(t *testing.T) {
-	c := live(t)
+// opens 合集 beside the video, the video still playing, and closes it when
+// 合集 shows, as the avatar does TA的作品 (#266). In a 合集's own page, played
+// from that tab, the chip still opens and closes it.
+func TestMixChipTogglesSidePanel(t *testing.T) {
+	t.Parallel()
+	ep := func(n int) dy.Video {
+		return dy.Video{ID: fmt.Sprint("e", n), Desc: fmt.Sprintf("第%d集正片", n), Author: "作者", AuthorID: "au",
+			Mix: dy.Mix{ID: "m", Name: "某合集", Episode: n, Updated: 9}}
+	}
 	p := stub("推荐", 1)
-	p.list[0].v.Mix = dy.Mix{ID: "1", Name: "某合集", Episode: 2, Updated: 9}
-	a := withRoots(&app{c: c, pages: []*page{p}})
+	p.list[0].v = ep(2)
+	ready(t, p.list[0])
+	a := withRoots(&app{pages: []*page{p}})
 	tt := newTester(a)
 	if !tt.HasText("合集 · 某合集 · 第2集，更新至第9集") {
 		t.Fatalf("no series: %q", tt.Texts())
 	}
-	if err := tt.Click("合集：某合集"); err != nil {
-		t.Fatal(err)
+	chip := func(what string) {
+		t.Helper()
+		n := a.cur().list[a.cur().idx].v.Mix.Episode // the page's title is 合集：某合集 too
+		if err := tt.Click(fmt.Sprintf("合集 · 某合集 · 第%d集，更新至第9集", n)); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		tt.Frame()
 	}
-	if len(a.pages) != 2 || a.cur().title != "合集：某合集" || !a.cur().grid {
-		t.Fatalf("after a click: %d pages %q", len(a.pages), a.cur().title)
+	chip("open")
+	if len(a.pages) != 1 || a.sheet == nil || a.sheet.tab != sheetTabMix || a.paused {
+		t.Fatalf("after a click: %d pages, sheet %+v, paused %v", len(a.pages), a.sheet, a.paused)
+	}
+	chip("close")
+	if a.sheet != nil {
+		t.Fatalf("a click on 合集 open left the panel on tab %d", a.sheet.tab)
+	}
+	a.comments(p.list[0])
+	chip("from 评论")
+	if a.sheet == nil || a.sheet.tab != sheetTabMix {
+		t.Fatalf("from 评论: sheet %+v", a.sheet)
+	}
+
+	f := a.sheet.feed(sheetTabMix)
+	f.items, f.done = []dy.Video{ep(1), ep(2), ep(3)}, true
+	tt.Advance(400 * time.Millisecond) // 评论 fades out, then 合集 in
+	if err := tt.Click("第3集正片"); err != nil {
+		t.Fatalf("%v: %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if len(a.pages) != 2 || a.cur().title != "合集：某合集" || a.sheet == nil {
+		t.Fatalf("played from 合集: %d pages %q, sheet %v", len(a.pages), a.cur().title, a.sheet != nil)
+	}
+	chip("close in the 合集's page")
+	if a.sheet != nil {
+		t.Fatal("the chip in a 合集's page did not close it")
+	}
+	chip("open in the 合集's page")
+	if len(a.pages) != 2 || a.sheet == nil || a.sheet.tab != sheetTabMix || a.sheet.v.ID != "e3" {
+		t.Fatalf("the chip in a 合集's page: %d pages, sheet %+v", len(a.pages), a.sheet)
 	}
 }
 
@@ -1343,46 +1400,154 @@ func TestLiveRoomUI(t *testing.T) {
 	}
 }
 
-// The heart and the star like and save at once on screen, without pausing,
-// and stay dimmed till Douyin answers; one Douyin refuses goes back as it
-// was, saying why.
+// The heart likes at once on screen, without pausing; pressed again, by
+// the heart or Z, while the like is on its way, it turns at once too, and
+// Douyin gets the last press once the first is back (#282). A like Douyin
+// refuses, or holds for its verification (#260), shows Douyin's state
+// again, saying why. The star saves at once too, and one refused goes back.
 func TestLikeSave(t *testing.T) {
 	p := stub("推荐", 1)
 	p.list[0].v = dy.Video{ID: "42", Author: "作者", Likes: 10, Collects: 5}
 	ready(t, p.list[0])
 	s := p.list[0]
-	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8)})
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8), signedIn: true})
+	a.web.a = a
 	answer := make(chan error)
-	var sent []string
-	a.setLiked = func(id string, on bool) error { sent = append(sent, fmt.Sprint("like ", id, " ", on)); return <-answer }
-	a.setSaved = func(v dy.Video, on bool) error {
-		sent = append(sent, fmt.Sprint("save ", v.ID, " ", on))
-		return <-answer
-	}
+	sent := make(chan string, 8)
+	a.setLiked = func(id string, on bool) error { sent <- fmt.Sprint("like ", id, " ", on); return <-answer }
+	a.setSaved = func(v dy.Video, on bool) error { sent <- fmt.Sprint("save ", v.ID, " ", on); return <-answer }
 	tt := newTester(a)
-	if err := tt.Click("点赞"); err != nil {
-		t.Fatal(err)
+	next := func(want string) {
+		t.Helper()
+		waitFor(t, a, tt, func() bool { return len(sent) > 0 })
+		if got := <-sent; got != want {
+			t.Fatalf("sent %q, want %q", got, want)
+		}
 	}
-	tt.Frame()
-	if !s.v.Liked || s.v.Likes != 11 || !s.liking || a.paused || !tt.HasText("11") {
-		t.Fatalf("after a click: %+v liking %v paused %v", s.v, s.liking, a.paused)
+	shows := func(how string, liked bool, likes int) {
+		t.Helper()
+		tt.Frame()
+		if s.v.Liked != liked || s.v.Likes != likes || !tt.HasText(fmt.Sprint(likes)) {
+			t.Fatalf("%s: liked %v with %d, want %v with %d", how, s.v.Liked, s.v.Likes, liked, likes)
+		}
 	}
-	tt.Click("取消点赞") // still on its way: nothing more
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	click("点赞")
+	shows("a click", true, 11)
+	if !s.liking || a.paused {
+		t.Fatalf("after a click: liking %v paused %v", s.liking, a.paused)
+	}
+	next("like 42 true")
+	click("取消点赞")
+	shows("pressed again on its way", false, 10)
+	tt.Key(0, ui.KeyZ)
+	tt.Key(0, ui.KeyZ)
+	shows("Z twice more", false, 10)
+	if len(sent) != 0 {
+		t.Fatal("a press on the way sent a second write at once")
+	}
+	answer <- nil
+	next("like 42 false") // the last press, once the first is back
 	answer <- nil
 	waitFor(t, a, tt, func() bool { return !s.liking })
-	if !s.v.Liked || s.v.Likes != 11 {
-		t.Fatalf("after Douyin took it: %+v", s.v)
+	shows("after Douyin took both", false, 10)
+
+	click("点赞")
+	next("like 42 true")
+	click("取消点赞")
+	click("点赞")
+	answer <- errors.New("网络错误")
+	waitFor(t, a, tt, func() bool { return !s.liking })
+	shows("refused, pressed meanwhile", false, 10)
+	if !tt.HasText("点赞没成功：网络错误") || len(sent) != 0 {
+		t.Fatalf("refused: %q, %d more sent", tt.Texts(), len(sent))
 	}
-	if err := tt.Click("收藏"); err != nil {
-		t.Fatal(err)
-	}
+
+	click("点赞")
+	next("like 42 true")
+	answer <- &dy.PassportError{}
+	// No window in tests: the verification page cannot open, which shows it was asked for.
+	waitFor(t, a, tt, func() bool { return tt.HasText("验证页打不开：窗口还没打开") })
+	shows("held for verification", false, 10)
+
+	click("收藏")
+	next("save 42 true")
 	answer <- errors.New("不行")
 	waitFor(t, a, tt, func() bool { return !s.saving })
 	if s.v.Saved || s.v.Collects != 5 || !tt.HasText("收藏没成功：不行") {
 		t.Fatalf("a refused save stayed: %+v, %q", s.v, tt.Texts())
 	}
-	if len(sent) != 2 || sent[0] != "like 42 true" || sent[1] != "save 42 true" {
-		t.Fatalf("sent %q", sent)
+}
+
+// A double click on the picture likes the video, as Douyin's, and leaves
+// it playing; on one liked already it keeps the like. A click alone
+// pauses once no second came; a second click later than that, which the
+// system still counts in a double click, plays again (#282). A room has
+// nothing to like: a click pauses it at once.
+func TestDoubleClickLikes(t *testing.T) {
+	t.Parallel()
+	p := stub("推荐", 2)
+	p.list[0].v = dy.Video{ID: "42", Author: "作者", Likes: 10}
+	p.list[1].v = dy.Video{ID: "live:1", Author: "主播", Live: &dy.Live{RoomID: "1"}}
+	ready(t, p.list[0])
+	s := p.list[0]
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8)})
+	sent := make(chan bool, 8)
+	a.setLiked = func(_ string, on bool) error { sent <- on; return nil }
+	tt := newTester(a)
+	tt.Frame()
+	const x, y = 600, 400
+	double := func() {
+		tt.ClickAt(x, y)
+		tt.ClickAt(x, y)
+		tt.Advance(time.Second)
+		waitFor(t, a, tt, func() bool { return !s.liking })
+	}
+
+	double()
+	if !s.v.Liked || s.v.Likes != 11 || a.paused || len(sent) != 1 || !<-sent {
+		t.Fatalf("a double click: liked %v with %d, paused %v", s.v.Liked, s.v.Likes, a.paused)
+	}
+	double()
+	if !s.v.Liked || s.v.Likes != 11 || a.paused || len(sent) != 0 {
+		t.Fatalf("a double click on a liked video: liked %v with %d, paused %v, %d sent", s.v.Liked, s.v.Likes, a.paused, len(sent))
+	}
+
+	tt.ClickAt(x, y)
+	tt.Advance(doubleClickWait - 10*time.Millisecond)
+	if a.paused {
+		t.Fatal("a click paused before a second could come")
+	}
+	tt.Advance(60 * time.Millisecond)
+	if !a.paused {
+		t.Fatal("a click alone did not pause")
+	}
+	tt.ClickAt(x, y) // 300 ms after the first
+	tt.Frame()
+	if a.paused || !s.v.Liked {
+		t.Fatalf("a late second click: paused %v, liked %v", a.paused, s.v.Liked)
+	}
+	tt.Advance(time.Second)
+	tt.ClickAt(x, y)
+	tt.Key(0, ui.KeySpace) // a pause meanwhile is the click's
+	tt.Advance(time.Second)
+	if !a.paused {
+		t.Fatal("a click's waiting pause undid Space's")
+	}
+	tt.Key(0, ui.KeySpace)
+
+	p.liveOnly = true // a dedicated live tab pauses, rather than opening a preview
+	a.play(p, 1)
+	tt.Frame()
+	tt.ClickAt(x, y)
+	if !a.paused {
+		t.Fatal("a click on a room did not pause it at once")
 	}
 }
 
@@ -1597,7 +1762,7 @@ func TestSharePanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("发送中…") {
+	if !tt.HasText("发送中…") || tt.HasText("已分享") {
 		t.Fatalf("sending shows %q", tt.Texts())
 	}
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
@@ -2533,131 +2698,28 @@ func TestRailHitArea(t *testing.T) {
 	}
 }
 
-func TestReplyVerificationManualRetry(t *testing.T) {
-	for _, outcome := range []string{"passed", "held again", "cancelled", "collapse", "leave sheet", "change tab", "replace thread"} {
-		t.Run(outcome, func(t *testing.T) {
-			a := &app{posted: make(chan func(), 8)}
-			sh := &sheet{v: dy.Video{ID: "v1"}, threads: make(map[string]*thread)}
-			a.setSheet(sh)
-			cm := dy.Comment{ID: "c1", Replies: 2}
-			calls, opens := 0, 0
-			th := &thread{video: sh.v.ID, open: true, items: []dy.Comment{{ID: "old"}}}
-			th.next = func() ([]dy.Comment, error) {
-				calls++
-				if calls == 1 || outcome == "held again" {
-					return nil, dy.ErrVerify
-				}
-				return []dy.Comment{{ID: "new"}}, nil
-			}
-			sh.threads[cm.ID] = th
-			settle := func() {
-				t.Helper()
-				select {
-				case fn := <-a.posted:
-					fn()
-				case <-time.After(2 * time.Second):
-					t.Fatal("reply load did not settle")
-				}
-			}
-			a.moreReplies(th)
-			settle()
-			if a.loginOpen || !th.needsVerify || len(th.items) != 1 {
-				t.Fatalf("blocked reply opened verification or lost content: %+v", th)
-			}
-
-			start := func(path string, retry func()) {
-				if !strings.HasPrefix(path, "/aweme/v1/web/comment/list/reply/?") ||
-					!strings.Contains(path, "item_id=v1") || !strings.Contains(path, "comment_id=c1") {
-					t.Fatalf("verification requested the wrong path: %s", path)
-				}
-				opens++
-				a.loginOpen = true
-				a.loginGen++
-				a.login = login{verify: true, stop: func() {}, retry: []func(){retry}}
-			}
-			a.verifyReply(sh, cm.ID, start)
-			a.verifyReply(sh, cm.ID, start)
-			sh.threads["another"] = &thread{open: true, needsVerify: true}
-			a.verifyReply(sh, "another", start)
-			if opens != 1 || len(a.login.retry) != 1 {
-				t.Fatalf("verification opened %d times, with %d callbacks", opens, len(a.login.retry))
-			}
-			gen := a.loginGen
-			switch outcome {
-			case "cancelled":
-				a.dismissLogin()
-			case "collapse":
-				a.toggleReplies(cm)
-				a.toggleReplies(cm)
-			case "leave sheet":
-				a.setSheet(nil)
-				a.setSheet(sh)
-			case "change tab":
-				sh.v.AuthorID = "author"
-				a.showSheetTab(sh, sheetTabAuthor)
-				a.showSheetTab(sh, sheetTabComments)
-			case "replace thread":
-				sh.threads[cm.ID] = &thread{open: true, needsVerify: true}
-			}
-			a.finishVerification(gen, true)
-			a.finishVerification(gen, true)
-			switch outcome {
-			case "passed", "held again":
-				settle()
-				if calls != 2 {
-					t.Fatalf("got %d requests, want initial load plus one retry", calls)
-				}
-				if outcome == "passed" && (len(th.items) != 2 || th.msg != "" || th.needsVerify) {
-					t.Fatalf("successful retry lost content or retained error: %+v", th)
-				}
-				if outcome == "held again" && (!th.done || len(th.items) != 1 || th.needsVerify ||
-					th.msg != "验证后抖音仍要求验证，暂时无法加载回复") {
-					t.Fatalf("retry held back again did not stop: %+v", th)
-				}
-				a.verifyReply(sh, cm.ID, start)
-				if opens != 1 {
-					t.Fatal("verification reopened after retry")
-				}
-			default:
-				if th.fetching || th.verifyRetried || !th.needsVerify || a.loginOpen {
-					t.Fatalf("stale verification affected a reply thread: %+v", th)
-				}
-			}
-		})
+func TestRepliesVerifyOnce(t *testing.T) {
+	t.Parallel()
+	a := &app{posted: make(chan func(), 8), loginOpen: true, login: login{verify: true, stop: func() {}}}
+	held := func() ([]dy.Comment, error) { return nil, dy.ErrVerify }
+	run := func(th *thread) {
+		a.moreReplies(th)
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatal("no answer")
+		}
 	}
-}
-
-func TestRepliesVerifyStopsLoading(t *testing.T) {
-	for _, verificationOpen := range []bool{false, true} {
-		t.Run(fmt.Sprintf("verificationOpen=%v", verificationOpen), func(t *testing.T) {
-			a := &app{posted: make(chan func(), 8), loginOpen: verificationOpen}
-			if verificationOpen {
-				a.login = login{verify: true, stop: func() {}}
-			}
-			calls := 0
-			th := &thread{video: "v1", next: func() ([]dy.Comment, error) {
-				calls++
-				return nil, fmt.Errorf("replies: %w", dy.ErrVerify)
-			}}
-			a.moreReplies(th)
-			select {
-			case fn := <-a.posted:
-				fn()
-			case <-time.After(2 * time.Second):
-				t.Fatal("reply load did not settle")
-			}
-			if !th.done || th.fetching || len(th.items) != 0 || th.msg != "抖音要求验证，暂时无法加载回复" {
-				t.Fatalf("unexpected reply state: %+v", th)
-			}
-			a.moreReplies(th)
-			if calls != 1 || th.fetching {
-				t.Fatal("a blocked reply thread started another request")
-			}
-			if a.loginOpen != verificationOpen || len(a.login.retry) != 0 || a.toast != "" {
-				t.Fatalf("reply load changed verification state: open=%v, retries=%d, toast=%q",
-					a.loginOpen, len(a.login.retry), a.toast)
-			}
-		})
+	waiting := &thread{next: held}
+	run(waiting)
+	if len(a.login.retry) != 1 {
+		t.Fatalf("a second held back did not wait for the verification open: %d", len(a.login.retry))
+	}
+	passed := &thread{next: held, verified: true}
+	run(passed)
+	if len(a.login.retry) != 1 || !strings.Contains(passed.msg, "验证过了") {
+		t.Fatalf("verified, held back still: %d waiting, %q", len(a.login.retry), passed.msg)
 	}
 }
 
@@ -2853,22 +2915,6 @@ func TestCommentsAndRepliesRetryAndPrefetchVerify(t *testing.T) {
 		t.Fatalf("after reply retry: %q", tt.Texts())
 	}
 
-	// A verification error on the next page leaves loaded replies visible.
-	sh.threads["c1"].next = func() ([]dy.Comment, error) { return nil, dy.ErrVerify }
-	if err := tt.Click("展开更多"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case fn := <-a.posted:
-		fn()
-	case <-time.After(2 * time.Second):
-		t.Fatal("blocked reply page did not settle")
-	}
-	tt.Frame()
-	if !tt.HasText("成功加载的回复") || !tt.HasText("抖音要求验证，暂时无法加载回复") ||
-		!tt.HasText("验证后重试") || tt.HasText("展开更多") || a.loginOpen {
-		t.Fatalf("blocked reply UI: %q, loginOpen=%v", tt.Texts(), a.loginOpen)
-	}
 }
 
 // Opening an empty author page (where only the loading footer renders first)
@@ -3128,7 +3174,7 @@ func TestTheaterTopEdgeMovesWindow(t *testing.T) {
 		t.Fatal("the stage's top edge toggled playback instead of moving the window")
 	}
 	tt.ClickAt(550, 300) // the picture, below the strip
-	tt.Frame()
+	tt.Advance(doubleClickWait)
 	if a.paused == paused {
 		t.Fatal("the picture below the strip no longer toggles playback")
 	}

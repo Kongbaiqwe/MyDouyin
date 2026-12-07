@@ -39,7 +39,7 @@ func BenchmarkHGPreferenceSettings(b *testing.B) {
 			h.detailCache[id] = &hgDetailCacheEntry{series: s, savedAt: time.Now()}
 		}
 	}
-	a.openSettings(settingsHongguo)
+	a.openSettings(settingsChannels)
 	tt := newTester(a)
 	tt.Frame()
 	tt.Scroll(650, 475, 0, 780)
@@ -59,7 +59,7 @@ func TestHGPreferenceSettingsSwitchAndChoices(t *testing.T) {
 	if err := hg.WriteFeedPreferences(a.hgDir(), prefs); err != nil {
 		t.Fatal(err)
 	}
-	a.openSettings(settingsHongguo)
+	a.openSettings(settingsChannels)
 	tt.Frame()
 	tt.Scroll(650, 475, 0, 210)
 
@@ -171,7 +171,7 @@ func TestHGPreferenceSettingsPicksGenresAndClearsLearning(t *testing.T) {
 	if _, err := h.hist.ToggleFavorite(hg.Series{ID: "fav"}); err != nil {
 		t.Fatal(err)
 	}
-	a.openSettings(settingsHongguo)
+	a.openSettings(settingsChannels)
 	tt.Frame()
 	tt.Scroll(650, 475, 0, 700)
 	if !tt.HasText("来自 2 部看过 / 收藏的剧") || !tt.HasText("奇幻 · 1 部剧 · 相对权重 100%") || !tt.HasText("武侠 · 1 部剧 · 相对权重 33%") {
@@ -203,25 +203,25 @@ func TestHGPreferenceSettingsPicksGenresAndClearsLearning(t *testing.T) {
 		t.Fatalf("rendered learning bar widths = %d and %d, want a 3:1 ratio", full, third)
 	}
 
-	clickHGPreference(t, tt, "选择喜欢的类型")
+	clickHGPreferenceSetting(t, tt, "选择喜欢的类型")
 	clickHGPreference(t, tt, "奇幻")
 	clickHGPreference(t, tt, "都市")
 	clickHGPreference(t, tt, "完成")
 	if got := readHGPreferenceTest(t, a).Liked; !slices.Equal(got, []string{"奇幻", "都市"}) {
 		t.Fatalf("liked genres after two selections: %v", got)
 	}
-	clickHGPreference(t, tt, "移除 都市")
-	clickHGPreference(t, tt, "输入喜欢的类型")
+	clickHGPreferenceSetting(t, tt, "移除 都市")
+	clickHGPreferenceSetting(t, tt, "输入喜欢的类型")
 	tt.Type("热血")
 	tt.Key(0, ui.KeyEnter)
 	if got := readHGPreferenceTest(t, a).Liked; !slices.Equal(got, []string{"奇幻", "热血"}) {
 		t.Fatalf("liked genres after chip removal and manual add: %v", got)
 	}
 
-	clickHGPreference(t, tt, "选择不想看的类型")
+	clickHGPreferenceSetting(t, tt, "选择不想看的类型")
 	clickHGPreference(t, tt, "奇幻")
 	tt.Key(0, ui.KeyEscape)
-	clickHGPreference(t, tt, "输入喜欢的类型")
+	clickHGPreferenceSetting(t, tt, "输入喜欢的类型")
 	tt.Type("奇幻")
 	tt.Key(0, ui.KeyEnter)
 	got := readHGPreferenceTest(t, a)
@@ -230,11 +230,11 @@ func TestHGPreferenceSettingsPicksGenresAndClearsLearning(t *testing.T) {
 	}
 
 	tt.Scroll(650, 475, 0, 700)
-	clickHGPreference(t, tt, "清空…")
+	clickHGPreferenceSetting(t, tt, "清空…")
 	if tt.HasText("暂无学习记录") {
 		t.Fatal("learning cleared before confirmation")
 	}
-	clickHGPreference(t, tt, "确认清空")
+	clickHGPreferenceSetting(t, tt, "确认清空")
 	if !tt.HasText("暂无学习记录") || tt.HasText("来自 2 部看过 / 收藏的剧") {
 		t.Fatalf("learning view did not reset: %q", tt.Texts())
 	}

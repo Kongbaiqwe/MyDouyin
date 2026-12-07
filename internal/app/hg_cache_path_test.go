@@ -261,7 +261,7 @@ func TestHGDefaultInstallDataDir(t *testing.T) {
 // between 签名服务 and 本地推荐.
 func TestHGCacheSettingsRow(t *testing.T) {
 	a, tt := newHGTestApp(t, &stubHGService{})
-	a.openSettings(settingsHongguo)
+	a.openSettings(settingsChannels)
 	tt.Frame()
 
 	if !tt.HasText("本地缓存") || !tt.HasText("位置") || !tt.HasText("更改…") {

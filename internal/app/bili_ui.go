@@ -12,18 +12,120 @@ import (
 
 const (
 	biliMaxContentW = 1500
+	biliFeedMaxW    = 2400
 	biliCardMinW    = 280 // a home grid card's least width
 	biliCardGap     = 24
 )
 
 // biliPageInset returns balanced left/right margins inside the right-of-dock
-// content canvas, capping feed width cleanly on ultra-wide monitors.
+// content canvas, capping the live room and YouTube width cleanly on ultra-wide monitors.
 func biliPageInset(winW float32) float32 {
 	avail := winW - contentLeft
 	if avail > biliMaxContentW+40 {
 		return (avail - biliMaxContentW) / 2
 	}
 	return 16
+}
+
+// biliFeedInset lets MyBili browse feeds and the classic watch page breathe
+// across wide desktop monitors (inspired by BewlyCat's full-width grid),
+// capping only on super-ultrawide screens.
+func biliFeedInset(winW float32) float32 {
+	avail := winW - contentLeft
+	if avail > biliFeedMaxW+48 {
+		return (avail - biliFeedMaxW) / 2
+	}
+	return 20
+}
+
+type biliGridSpec struct {
+	key         string
+	label       string
+	tooltip     string
+	icon        *ui.SVG
+	cardMinW    float32
+	gap         float32
+	rowGap      float32
+	maxCols     int
+	coverRadius float32
+	titleSize   float32
+	avatarSize  float32
+	wide        bool
+	framed      bool // 动态's cards (#280): each in a bordered box, its stats in pills
+}
+
+var (
+	iconGridLarge   = strokeIcon(`<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/>`)
+	iconGridMedium  = strokeIcon(`<rect x="2.5" y="4" width="5" height="6.5" rx="1"/><rect x="9.5" y="4" width="5" height="6.5" rx="1"/><rect x="16.5" y="4" width="5" height="6.5" rx="1"/><rect x="2.5" y="13.5" width="5" height="6.5" rx="1"/><rect x="9.5" y="13.5" width="5" height="6.5" rx="1"/><rect x="16.5" y="13.5" width="5" height="6.5" rx="1"/>`)
+	iconGridCompact = strokeIcon(`<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="0.8"/><rect x="9.75" y="2.5" width="4.5" height="4.5" rx="0.8"/><rect x="17" y="2.5" width="4.5" height="4.5" rx="0.8"/><rect x="2.5" y="9.75" width="4.5" height="4.5" rx="0.8"/><rect x="9.75" y="9.75" width="4.5" height="4.5" rx="0.8"/><rect x="17" y="9.75" width="4.5" height="4.5" rx="0.8"/><rect x="2.5" y="17" width="4.5" height="4.5" rx="0.8"/><rect x="9.75" y="17" width="4.5" height="4.5" rx="0.8"/><rect x="17" y="17" width="4.5" height="4.5" rx="0.8"/>`)
+)
+
+var biliGridSpecs = []biliGridSpec{
+	{
+		key: "", label: "大卡视图", tooltip: "宽屏大卡（默认 3 列）", icon: iconGridLarge,
+		cardMinW: 360, gap: 20, rowGap: 28, maxCols: 3,
+		coverRadius: 12, titleSize: 15.5, avatarSize: 34, wide: true,
+	},
+	{
+		key: "medium", label: "标准视图", tooltip: "标准网格（4 列）", icon: iconGridMedium,
+		cardMinW: 280, gap: 20, rowGap: 26, maxCols: 4,
+		coverRadius: 10, titleSize: 14.5, avatarSize: 30, wide: false,
+	},
+	{
+		key: "compact", label: "紧凑视图", tooltip: "紧凑网格（5 列）", icon: iconGridCompact,
+		cardMinW: 230, gap: 18, rowGap: 24, maxCols: 5,
+		coverRadius: 9, titleSize: 14, avatarSize: 26, wide: false,
+	},
+}
+
+func normalizeBiliGridDensity(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "medium":
+		return "medium"
+	case "compact":
+		return "compact"
+	default:
+		return ""
+	}
+}
+
+func biliGridLayout(winW float32, density string) (int, biliGridSpec) {
+	norm := normalizeBiliGridDensity(density)
+	spec := biliGridSpecs[0]
+	for _, s := range biliGridSpecs {
+		if s.key == norm {
+			spec = s
+			break
+		}
+	}
+	inset := biliFeedInset(winW)
+	inner := max(480, winW-contentLeft-inset*2-barGutter)
+	cols := max(2, min(spec.maxCols, int((inner+spec.gap)/(spec.cardMinW+spec.gap))))
+	return cols, spec
+}
+
+func (a *app) biliGridDensityBar(c *ui.Context, scope string) {
+	cur := normalizeBiliGridDensity(a.biliGridDensity)
+	ui.Row(c.Key("bili-density:"+scope)).Height(32).Padding(3, 4).Gap(2).Radius(16).AlignItems(ui.Center).
+		Background(pal.pillBg).Border(1, pal.pillBorder).Shrink(0).Children(func() {
+		for _, spec := range biliGridSpecs {
+			active := cur == spec.key
+			btn := ui.ButtonBase(c.Key("bdens:"+scope+":"+spec.label)).Size(30, 26).Radius(13).
+				Center().FocusRing(false).Label(tl(spec.label)).Tooltip(tl(spec.tooltip))
+			switch {
+			case active:
+				btn.Background(pal.accent.Alpha(0.18)).Border(1, pal.accent.Alpha(0.4))
+			case btn.Hovered():
+				btn.Background(pal.pillHoverBg)
+			}
+			btn.Children(func() {
+				ui.Icon(c, spec.icon).Size(14, 14).TextColor(onOff(active, pal.accent, onOff(btn.Hovered(), pal.text, pal.muted)))
+			})
+			if btn.Clicked() {
+				a.biliGridDensity = spec.key
+			}
+		}
+	})
 }
 
 // biliView renders MyBili with the app's floating glass left Dock + clean top
@@ -47,11 +149,18 @@ func (a *app) biliView(c *ui.Context) {
 			})
 			return
 		}
-		a.biliDock(c, b, winH)
+		hideDock := !a.theater && a.biliPlaying() && a.biliImmersiveWatch() && !a.commentsBelow
+		if !hideDock {
+			a.biliDock(c, b, winH)
+		}
 		a.topRight(c)
 		ui.Column(c.Key("bili-shell")).Fill().Children(func() {
 			a.biliTopBar(c, b)
-			ui.Column(c.Key("bili-main-body")).Grow(1).MinHeight(0).PaddingStart(contentLeft).Children(func() {
+			bodyPad := float32(contentLeft)
+			if hideDock {
+				bodyPad = 0
+			}
+			ui.Column(c.Key("bili-main-body")).Grow(1).MinHeight(0).PaddingStart(bodyPad).Children(func() {
 				if top := b.top(); top != nil {
 					switch top.kind {
 					case biliPageSearch:
@@ -129,7 +238,16 @@ func (a *app) biliTopBar(c *ui.Context, b *biliApp) {
 				if iconButton(c.Key("bili-back"), iconBack, 18, pal.muted, "返回").Clicked() {
 					a.biliPop()
 				}
-				if top.kind != biliPagePlayer { // the watch page heads itself with the title
+				if top.kind == biliPagePlayer {
+					if !a.commentsBelow {
+						a.biliWatchLayoutToggle(c)
+					}
+					// The title stays up here in 沉浸, the side panel open on any tab (#295).
+					if a.biliImmersiveWatch() && !a.commentsBelow && b.player != nil {
+						ui.Text(c, tl(biliFirstNonEmpty(b.player.video.Title, b.player.video.BVID))).FontSize(14).FontWeight(600).
+							TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(260)
+					}
+				} else { // non-player sub-pages show their title in the top bar
 					ui.Text(c, tl(top.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(240)
 				}
 			} else {
@@ -316,98 +434,113 @@ func (a *app) biliErrorBanner(c *ui.Context, key, msg string, onRetry func()) {
 	})
 }
 
-// biliHomeView renders the authentic bilibili.com Web homepage channel grid
-// (2-row compact partition tiles + stacked 换一换) above the 16:9 card feed,
-// paired with the floating left Dock for root navigation.
+// biliHomeView renders a clean single-row BewlyCat-inspired toolbar (primary
+// partition pills + expandable partition drawer on the left, grid density
+// switcher + compact 换一换 on the right) above the full-width 16:9 card feed.
 func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 	l := b.homeList(b.partitionID)
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
+	inner := max(480, winW-contentLeft-inset*2-barGutter)
 
-	// Authentic bilibili.com 2-row Channel Tile Grid + stacked 换一换
-	ui.Row(c.Key("bili-channel-bar")).Padding(8, inset+barGutter, 10, inset).Gap(14).AlignItems(ui.Center).Children(func() {
-		perRow := 12
-		if winW > 0 && winW < 1080 {
-			perRow = 8
-		} else if winW > 0 && winW < 1220 {
-			perRow = 10
-		}
-		parts := bili.HomePartitions
-		needToggle := len(parts) > perRow*2
-		var rows [][]bili.Partition
-		if !needToggle || b.channelsExpanded {
-			for i := 0; i < len(parts); i += perRow {
-				rows = append(rows, parts[i:min(i+perRow, len(parts))])
-			}
-		} else {
-			rows = append(rows, parts[:min(perRow, len(parts))])
-			if len(parts) > perRow {
-				// Reserve the last slot of row 2 for the "更多 ▾" expand tile.
-				rows = append(rows, parts[perRow:min(perRow*2-1, len(parts))])
+	parts := bili.HomePartitions
+	// Reserve room on the right for the density switcher, 换一换 button, and 更多 toggle.
+	availForPills := max(360, inner-310)
+	primaryCount := max(6, min(len(parts), int(availForPills/72)))
+	visible := make([]bili.Partition, 0, primaryCount+1)
+	visible = append(visible, parts[:primaryCount]...)
+	activeInOverflow := false
+	if b.partitionID != 0 {
+		found := false
+		for _, pt := range visible {
+			if pt.ID == b.partitionID {
+				found = true
+				break
 			}
 		}
-		renderTile := func(pt bili.Partition) {
-			active := b.partitionID == pt.ID
-			btn := ui.ButtonBase(c.Key(fmt.Sprintf("bpt:%d", pt.ID))).Height(28).Radius(6).
-				Grow(1).Basis(0).MinWidth(0).Center().FocusRing(false).Label(tl(pt.Name))
-			switch {
-			case active:
-				btn.Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.4))
-			case btn.Hovered():
-				btn.Background(pal.pillHoverBg)
-			default:
-				btn.Background(pal.pillBg)
+		if !found {
+			for _, pt := range parts[primaryCount:] {
+				if pt.ID == b.partitionID {
+					// Pin active overflow partition right after 推荐 so the user sees it when collapsed.
+					visible = append([]bili.Partition{visible[0], pt}, visible[1:primaryCount-1]...)
+					activeInOverflow = true
+					break
+				}
 			}
-			btn.Children(func() {
-				ui.Text(c, tl(pt.Name)).FontSize(12.5).FontWeight(onOff(active, 600, 400)).
-					TextColor(onOff(active, pal.accent, pal.text)).SingleLine()
+		}
+	}
+	hasMore := primaryCount < len(parts)
+
+	renderChip := func(key string, pt bili.Partition, collapseOnPick bool) {
+		active := b.partitionID == pt.ID
+		btn := ui.ButtonBase(c.Key(key)).Height(32).PaddingX(13).Radius(16).
+			Center().FocusRing(false).Label(tl(pt.Name)).Shrink(0)
+		switch {
+		case active:
+			btn.Background(pal.accent.Alpha(0.18)).Border(1, pal.accent.Alpha(0.45))
+		case btn.Hovered():
+			btn.Background(pal.pillHoverBg)
+		default:
+			btn.Background(pal.pillBg)
+		}
+		btn.Children(func() {
+			ui.Text(c, tl(pt.Name)).FontSize(13).FontWeight(onOff(active, 600, 500)).
+				TextColor(onOff(active, pal.accent, pal.text)).SingleLine()
+		})
+		if btn.Clicked() {
+			a.biliSelectPartition(pt.ID)
+			if collapseOnPick {
+				b.channelsExpanded = false
+			}
+		}
+	}
+
+	ui.Column(c.Key("bili-home-bar-wrap")).Padding(6, inset+barGutter, 10, inset).Gap(10).Children(func() {
+		ui.Row(c.Key("bili-channel-bar")).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key("bili-channel-pills")).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+				for _, pt := range visible {
+					renderChip(fmt.Sprintf("bpt:%d", pt.ID), pt, false)
+				}
+				if hasMore {
+					lbl := onOff(b.channelsExpanded, "收起 ▴", "更多 ▾")
+					more := ui.ButtonBase(c.Key("bpt:more")).Height(32).PaddingX(12).Radius(16).
+						Center().FocusRing(false).Label(tl(lbl)).Shrink(0)
+					if b.channelsExpanded || activeInOverflow {
+						more.Background(pal.accent.Alpha(0.12)).Border(1, pal.accent.Alpha(0.32))
+					} else {
+						more.Background(onOff(more.Hovered(), pal.pillHoverBg, pal.pillBg))
+					}
+					more.Children(func() {
+						ui.Text(c, tl(lbl)).FontSize(12.5).FontWeight(500).TextColor(onOff(b.channelsExpanded, pal.accent, pal.muted)).SingleLine()
+					})
+					if more.Clicked() {
+						b.channelsExpanded = !b.channelsExpanded
+					}
+				}
 			})
-			if btn.Clicked() {
-				a.biliSelectPartition(pt.ID)
-			}
-		}
-		renderMoreTile := func(expanded bool) {
-			lbl := onOff(expanded, "收起 ▴", "更多 ▾")
-			btn := ui.ButtonBase(c.Key("bpt:more")).Height(28).Radius(6).
-				Grow(1).Basis(0).MinWidth(0).Center().FocusRing(false).Label(tl(lbl))
-			btn.Background(onOff(btn.Hovered(), pal.pillHoverBg, pal.pillBg)).Children(func() {
-				ui.Text(c, tl(lbl)).FontSize(12).FontWeight(500).TextColor(pal.muted).SingleLine()
+
+			a.biliGridDensityBar(c, "home")
+
+			refreshLabel := onOff(l.loading && len(l.items) == 0, "刷新中", "换一换")
+			rb := ui.ButtonBase(c.Key("bili-home-refresh")).Row().Height(32).PaddingX(12).Gap(5).Radius(16).
+				AlignItems(ui.Center).FocusRing(false).Label(tl("换一换")).Shrink(0)
+			rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
+			rb.Children(func() {
+				spinningRefresh(c, rb, iconRefresh, 14).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
+				ui.Text(c, tl(refreshLabel)).FontSize(12.5).FontWeight(500).TextColor(onOff(rb.Hovered(), pal.accent, pal.text)).SingleLine()
 			})
-			if btn.Clicked() {
-				b.channelsExpanded = !b.channelsExpanded
-			}
-		}
-		ui.Column(c.Key("bili-channel-grid")).Grow(1).MinWidth(0).Gap(8).Children(func() {
-			for ri, r := range rows {
-				ui.Row(c.Key(fmt.Sprintf("bch-row:%d", ri))).FillWidth().Gap(8).Children(func() {
-					for _, pt := range r {
-						renderTile(pt)
-					}
-					used := len(r)
-					if needToggle && ri == len(rows)-1 {
-						renderMoreTile(b.channelsExpanded)
-						used++
-					}
-					for i := used; i < perRow; i++ {
-						ui.Box(c).Grow(1).Basis(0).MinWidth(0)
-					}
-				})
+			if rb.Clicked() {
+				a.biliRefreshHome(b.partitionID)
 			}
 		})
 
-		ui.Box(c).Width(1).Height(48).Background(pal.hairline)
-
-		// Right: Bilibili's signature stacked 换一换 button
-		refreshLabel := onOff(l.loading && len(l.items) == 0, "刷新中", "换一换")
-		rb := ui.ButtonBase(c.Key("bili-home-refresh")).Column().Width(56).Height(64).Gap(5).Radius(8).
-			Center().FocusRing(false).Label(tl("换一换")).Shrink(0)
-		rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
-		rb.Children(func() {
-			spinningRefresh(c, rb, iconRefresh, 16).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
-			ui.Text(c, tl(refreshLabel)).FontSize(11.5).FontWeight(500).TextColor(onOff(rb.Hovered(), pal.accent, pal.text)).SingleLine()
-		})
-		if rb.Clicked() {
-			a.biliRefreshHome(b.partitionID)
+		if hasMore && b.channelsExpanded {
+			ui.Row(c.Key("bili-channel-drawer")).Wrap().Padding(10, 12).Gap(8).Radius(12).
+				Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+				for _, pt := range parts {
+					renderChip(fmt.Sprintf("bpt-all:%d", pt.ID), pt, true)
+				}
+			})
 		}
 	})
 
@@ -420,11 +553,12 @@ func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 
 func (a *app) biliPopularView(c *ui.Context, b *biliApp) {
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
-	ui.Row(c.Key("bili-popular-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(12).AlignItems(ui.Center).Children(func() {
+	inset := biliFeedInset(winW)
+	ui.Row(c.Key("bili-popular-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl("综合热门")).FontSize(17).FontWeight(700).TextColor(pal.strong)
 		ui.Text(c, tl("当前全站热度飙升视频")).FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
-		rb := ui.ButtonBase(c.Key("bili-popular-refresh")).Height(30).PaddingX(12).Gap(5).Radius(6).
+		a.biliGridDensityBar(c, "popular")
+		rb := ui.ButtonBase(c.Key("bili-popular-refresh")).Height(32).PaddingX(12).Gap(5).Radius(16).
 			AlignItems(ui.Center).FocusRing(false).Label(tl("刷新热门"))
 		rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 		rb.Children(func() {
@@ -446,7 +580,7 @@ func (a *app) biliPopularView(c *ui.Context, b *biliApp) {
 
 func (a *app) biliRankView(c *ui.Context, b *biliApp) {
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	ui.ScrollHorizontal(c.Key("bili-rank-cats")).Height(42+barGutter).Padding(6, inset+barGutter, barGutter, inset).Gap(8).AlignItems(ui.Center).Children(func() {
 		for _, rc := range bili.RankCategories {
 			if a.biliPill(c, fmt.Sprintf("brk:%d", rc.ID), rc.Name, b.rankRID == rc.ID) {
@@ -642,7 +776,7 @@ func (a *app) biliRankCard(c *ui.Context, b *biliApp, idx int, v bili.Video) {
 
 func (a *app) biliSearchView(c *ui.Context, b *biliApp, p *biliPage) {
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	ui.Column(c.Key("bili-search-head-wrap")).FillWidth().Children(func() {
 		ui.Row(c.Key("bili-search-head")).Height(44).Padding(0, inset+barGutter, 0, inset).Gap(22).AlignItems(ui.Center).Children(func() {
 			tabs := []struct {
@@ -663,6 +797,9 @@ func (a *app) biliSearchView(c *ui.Context, b *biliApp, p *biliPage) {
 			}
 			ui.Spacer(c)
 			ui.Text(c, tl(fmt.Sprintf("「%s」的搜索结果", p.query))).FontSize(12.5).TextColor(pal.faint).SingleLine()
+			if p.searchTab == biliSearchTabVideo {
+				a.biliGridDensityBar(c, "search")
+			}
 		})
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 	})
@@ -697,7 +834,7 @@ func (a *app) biliSearchUsersList(c *ui.Context, b *biliApp, p *biliPage) {
 		return
 	}
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	nItems := len(l.items)
 	totalRows := nItems + 1
 	l.list.KeepOffset = true
@@ -765,18 +902,21 @@ func (a *app) biliSearchUsersList(c *ui.Context, b *biliApp, p *biliPage) {
 	}).Grow(1).Padding(8, 0, 0, 0)
 }
 
-// biliVideoGrid renders a responsive 3..5 column 16:9 video card grid matching
-// bilibili.com's desktop feed rhythm and proportions.
+// biliVideoGrid renders a full-width responsive 16:9 video card grid whose
+// density follows a.biliGridDensity (BewlyCat-style wide 3-column default,
+// switchable to medium 4-column or compact 5-column).
 func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoList, emptyText string, onMore, onRetry func()) {
 	if l == nil {
 		return
 	}
 	w, _ := a.roomSize(c)
-	inset := biliPageInset(w)
-	inner := max(480, w-contentLeft-inset*2-barGutter)
-	// Cards no narrower than biliCardMinW, as bilibili.com's: three across
-	// a 1280 window, four on a wide one.
-	cols := max(2, min(5, int((inner+biliCardGap)/(biliCardMinW+biliCardGap))))
+	w -= l.side
+	inset := biliFeedInset(w)
+	cols, spec := biliGridLayout(w, a.biliGridDensity)
+	spec.framed = l.framed
+	if spec.framed {
+		spec.coverRadius = 6
+	}
 	nCardRows := 0
 	if len(l.items) > 0 {
 		nCardRows = (len(l.items) + cols - 1) / cols
@@ -787,7 +927,7 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 		if row == nCardRows {
 			return "bili-foot"
 		}
-		return row
+		return fmt.Sprintf("%d:%d", cols, row)
 	}
 
 	ui.List(c.Key("bili-grid:"+key), &l.list, totalRows, func(row int) {
@@ -816,99 +956,191 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 			return
 		}
 		start := row * cols
-		ui.Row(c).Padding(0, inset+barGutter, 36, inset).Gap(biliCardGap).AlignItems(ui.Start).Children(func() {
+		// A row of framed cards is one height, so their borders line up.
+		ui.Row(c).Padding(0, inset+barGutter, spec.rowGap, inset).Gap(spec.gap).AlignItems(onOff(spec.framed, ui.Stretch, ui.Start)).Children(func() {
 			for j := range cols {
 				idx := start + j
 				if idx < len(l.items) {
-					a.biliVideoCard(c.Key(fmt.Sprintf("%d:%s", idx, l.items[idx].BVID)), b, l.items[idx]).Grow(1).Basis(0).MinWidth(0)
+					v := l.items[idx]
+					a.biliVideoCard(c.Key(fmt.Sprintf("%d:%s", idx, biliFirstNonEmpty(v.BVID, v.Link))), b, v, spec).Grow(1).Basis(0).MinWidth(0)
 				} else {
 					ui.Box(c).Grow(1).Basis(0).MinWidth(0)
 				}
 			}
 		})
-	}).Grow(1).Padding(6, 0, 0, 0)
+	}).Grow(1).Padding(4, 0, 0, 0)
 }
 
-// biliVideoCard renders an authentic bilibili.com 16:9 video card where clicking
-// the cover/title plays the video and clicking the UP主 line enters UP Space.
-func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video) ui.Element {
-	wrap := ui.Column(c).AlignItems(ui.Stretch).Gap(8)
+// biliVideoCard renders a BewlyCat-inspired 16:9 card: large rounded cover with
+// play/danmaku/like stats and hover quick 稍后再看, crisp title, and UP avatar
+// paired with a two-line author/date/tag footer.
+func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video, spec biliGridSpec) ui.Element {
+	wrap := ui.Column(c).AlignItems(ui.Stretch).Gap(onOff(spec.wide, float32(10), 8))
+	cardHov := wrap.Hovered()
+	if spec.framed {
+		wrap.Padding(10).Radius(8).Background(pal.raised).Border(1, onOff(cardHov, pal.cardHoverBd, pal.cardBorder))
+	}
+	open := func() {
+		if v.Link != "" {
+			c.OpenURL(v.Link)
+		} else {
+			a.biliOpenVideo(v)
+		}
+	}
 	wrap.Children(func() {
-		mainBtn := ui.ButtonBase(c.Key("open")).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(10).FocusRing(false).Label(tl(v.Title))
-		mainBtn.Children(func() {
-			cover := ui.Box(c).AspectRatio(16.0 / 9.0).Radius(8).Clip().Background(pal.well)
-			cover.Children(func() {
+		coverWrap := ui.Box(c.Key("cover")).AspectRatio(16.0 / 9.0).Radius(spec.coverRadius).Clip().Background(pal.well)
+		if cardHov && !spec.framed {
+			coverWrap.Border(1, pal.accent.Alpha(0.32))
+		}
+		coverWrap.Children(func() {
+			coverBtn := ui.ButtonBase(c.Key("open")).Absolute().Top(0).Left(0).Right(0).Bottom(0).FocusRing(false).Label(tl(v.Title))
+			coverBtn.Children(func() {
 				if bmp := b.img.getSized(bili.ResizeImageURL(v.Cover, 672, 378), coverEdge); bmp != nil {
 					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
 				}
-				if mainBtn.Hovered() {
-					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.06))
+				if cardHov {
+					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.05)).PassThrough()
 				}
-				// Authentic bilibili.com bottom stats bar
-				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(24, 8, 6, 8).Gap(10).AlignItems(ui.Center).
-					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.72), 180).Children(func() {
-					ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
+				statFont := onOff(spec.wide, float32(12), 11.5)
+				if spec.framed {
+					biliCoverPills(c, v, statFont)
+					return
+				}
+				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(28, 10, 8, 10).Gap(10).AlignItems(ui.Center).
+					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.78), 180).PassThrough().Children(func() {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).PassThrough().Children(func() {
 						ui.Icon(c, iconPlay).Size(10, 10).TextColor(white)
-						ui.Text(c, tl(biliCount(v.Stat.View))).FontSize(11.5).FontWeight(500).TextColor(white).SingleLine()
+						ui.Text(c, tl(biliCount(v.Stat.View))).FontSize(statFont).FontWeight(500).TextColor(white).SingleLine()
 					})
 					if v.Stat.Danmaku > 0 {
-						ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).Gap(3).AlignItems(ui.Center).PassThrough().Children(func() {
 							ui.Text(c, tl("弹")).FontSize(10).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
-							ui.Text(c, tl(biliCount(v.Stat.Danmaku))).FontSize(11.5).FontWeight(500).TextColor(white).SingleLine()
+							ui.Text(c, tl(biliCount(v.Stat.Danmaku))).FontSize(statFont).FontWeight(500).TextColor(white).SingleLine()
+						})
+					}
+					if v.Stat.Like > 0 {
+						ui.Row(c).Gap(3).AlignItems(ui.Center).PassThrough().Children(func() {
+							ui.Icon(c, iconHeart).Size(11, 11).TextColor(ui.RGBA(255, 255, 255, 0.9))
+							ui.Text(c, tl(biliCount(v.Stat.Like))).FontSize(statFont).FontWeight(500).TextColor(white).SingleLine()
 						})
 					}
 					ui.Spacer(c)
 					if v.Duration > 0 {
-						ui.Text(c, tl(biliClock(v.Duration))).FontSize(11.5).FontWeight(500).TextColor(white).SingleLine()
+						ui.Text(c, tl(biliClock(v.Duration))).FontSize(statFont).FontWeight(600).TextColor(white).SingleLine()
 					}
 				})
 			})
-
-			titleColor := pal.text
-			if mainBtn.Hovered() {
-				titleColor = pal.accent
+			if coverBtn.Clicked() {
+				open()
 			}
-			ui.Box(c).MinHeight(44).Children(func() {
-				ui.Text(c, tl(v.Title)).FontSize(15).FontWeight(500).LineHeight(1.45).TextColor(titleColor).MaxLines(2)
-			})
-		})
-		if mainBtn.Clicked() {
-			a.biliOpenVideo(v)
-		}
 
-		// Author + date row: clickable to jump straight to UP Space just like bilibili.com
-		upRow := ui.ButtonBase(c.Key("up")).Row().Gap(5).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(biliFirstNonEmpty(v.Owner.Name, "UP主")))
-		upColor := pal.faint
-		if upRow.Hovered() && v.Owner.MID > 0 {
-			upColor = pal.accent
-		}
-		upRow.Children(func() {
-			if v.RcmdReason != "" {
-				ui.Row(c).Height(18).PaddingX(5).Radius(4).AlignItems(ui.Center).Background(ui.Hex("#ff6600").Alpha(0.14)).Children(func() {
-					ui.Text(c, tl(v.RcmdReason)).FontSize(10.5).FontWeight(600).TextColor(ui.Hex("#ff7f24")).SingleLine()
+			// Hover quick action sits as an overlay sibling after coverBtn so clicking
+			// 稍后再看 does not also open the video.
+			if cardHov && v.BVID != "" {
+				laterBtn := ui.ButtonBase(c.Key("later")).Absolute().Top(8).Right(8).Height(28).PaddingX(8).Gap(4).Radius(8).
+					Row().AlignItems(ui.Center).FocusRing(false).Label(tl("稍后再看")).Tooltip(tl("添加到稍后再看"))
+				laterBtn.Background(onOff(laterBtn.Hovered(), pal.accent.Alpha(0.9), ui.RGBA(0, 0, 0, 0.68))).
+					Border(1, ui.RGBA(255, 255, 255, 0.16)).Children(func() {
+					ui.Icon(c, iconLater).Size(13, 13).TextColor(white)
+					if spec.wide || laterBtn.Hovered() {
+						ui.Text(c, tl("稍后再看")).FontSize(11.5).FontWeight(600).TextColor(white).SingleLine()
+					}
 				})
-			} else {
-				biliUPBadge(c)
-			}
-			meta := v.Owner.Name
-			when := ago(v.PubDate, time.Now())
-			if when == "" {
-				when = strings.TrimSpace(v.PubText)
-			}
-			if when != "" {
-				if meta != "" {
-					meta += " · " + when
-				} else {
-					meta = when
+				if laterBtn.Clicked() {
+					a.biliAddWatchLater(v.BVID)
 				}
 			}
-			ui.Text(c, tl(meta)).FontSize(13).TextColor(upColor).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		})
+
+		titleBtn := ui.ButtonBase(c.Key("title")).FillWidth().AlignItems(ui.Start).Justify(ui.Start).FocusRing(false)
+		titleColor := pal.strong
+		if titleBtn.Hovered() || cardHov {
+			titleColor = pal.accent
+		}
+		titleBtn.Children(func() {
+			ui.Box(c).MinHeight(onOff(spec.wide, float32(44), 40)).Children(func() {
+				ui.Text(c, tl(v.Title)).FontSize(spec.titleSize).FontWeight(600).LineHeight(1.42).TextColor(titleColor).MaxLines(2)
+			})
+		})
+		if titleBtn.Clicked() {
+			open()
+		}
+
+		// Two-line UP avatar + author/date/tag footer (clicking jumps to UP Space).
+		upRow := ui.ButtonBase(c.Key("up")).Row().Gap(10).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(biliFirstNonEmpty(v.Owner.Name, "UP主")))
+		upNameColor := pal.text
+		if upRow.Hovered() && v.Owner.MID > 0 {
+			upNameColor = pal.accent
+		}
+		when := ago(v.PubDate, time.Now())
+		if when == "" {
+			when = strings.TrimSpace(v.PubText)
+		}
+		upRow.Children(func() {
+			a.biliAvatar(c, b, v.Owner.Avatar, v.Owner.Name, spec.avatarSize)
+			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+				ui.Text(c, tl(biliFirstNonEmpty(v.Owner.Name, "UP主"))).FontSize(onOff(spec.wide, float32(13.5), 12.5)).FontWeight(500).
+					TextColor(upNameColor).SingleLine()
+				if when != "" || v.RcmdReason != "" || v.TName != "" {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						if when != "" {
+							ui.Text(c, tl(when)).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(0)
+						}
+						if v.RcmdReason != "" {
+							ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(ui.Hex("#ff6600").Alpha(0.14)).Children(func() {
+								ui.Text(c, tl(v.RcmdReason)).FontSize(10.5).FontWeight(600).TextColor(ui.Hex("#ff7f24")).SingleLine().MaxWidth(140)
+							})
+						} else if v.TName != "" {
+							tagCol := onOff(pal.dark, ui.Hex("#38bdf8"), pal.accent)
+							ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(tagCol.Alpha(0.14)).Children(func() {
+								ui.Text(c, tl(v.TName)).FontSize(10.5).FontWeight(500).TextColor(tagCol).SingleLine().MaxWidth(120)
+							})
+						}
+					})
+				}
+			})
 		})
 		if upRow.Clicked() && v.Owner.MID > 0 {
 			a.biliOpenSpace(v.Owner.MID, v.Owner.Name, v.Owner.Avatar)
 		}
 	})
 	return wrap
+}
+
+// biliCoverPills puts a framed card's stats on its cover, each on a dark
+// pill of its own so a bright cover cannot wash it out: plays, bullet
+// comments and likes at the left foot, the duration at the right.
+func biliCoverPills(c *ui.Context, v bili.Video, font float32) {
+	pill := func(children func()) {
+		ui.Row(c).Height(font + 8).PaddingX(6).Gap(3).Radius(4).AlignItems(ui.Center).
+			Background(ui.RGBA(0, 0, 0, 0.6)).PassThrough().Children(children)
+	}
+	ui.Row(c).Absolute().Left(6).Right(6).Bottom(6).Gap(4).AlignItems(ui.Center).PassThrough().Children(func() {
+		if v.Stat.View > 0 {
+			pill(func() {
+				ui.Icon(c, iconPlay).Size(9, 9).TextColor(white)
+				ui.Text(c, tl(biliCount(v.Stat.View))).FontSize(font).FontWeight(500).TextColor(white).SingleLine()
+			})
+		}
+		if v.Stat.Danmaku > 0 {
+			pill(func() {
+				ui.Text(c, tl("弹")).FontSize(font - 1.5).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
+				ui.Text(c, tl(biliCount(v.Stat.Danmaku))).FontSize(font).FontWeight(500).TextColor(white).SingleLine()
+			})
+		}
+		if v.Stat.Like > 0 {
+			pill(func() {
+				ui.Icon(c, iconHeart).Size(10, 10).TextColor(ui.RGBA(255, 255, 255, 0.9))
+				ui.Text(c, tl(biliCount(v.Stat.Like))).FontSize(font).FontWeight(500).TextColor(white).SingleLine()
+			})
+		}
+		ui.Spacer(c)
+		if v.Duration > 0 {
+			pill(func() {
+				ui.Text(c, tl(biliClock(v.Duration))).FontSize(font).FontWeight(600).TextColor(white).SingleLine()
+			})
+		}
+	})
 }
 
 func biliUPBadge(c *ui.Context) {
@@ -918,7 +1150,7 @@ func biliUPBadge(c *ui.Context) {
 }
 
 func (a *app) biliAvatar(c *ui.Context, b *biliApp, url, name string, size float32) {
-	ui.Box(c).Size(size, size).Radius(size / 2).Clip().Background(pal.press).Center().Children(func() {
+	ui.Box(c).Size(size, size).Shrink(0).Radius(size / 2).Clip().Background(pal.press).Center().Children(func() {
 		if b != nil && b.img != nil && url != "" {
 			if bmp := b.img.getSized(bili.ResizeImageURL(url, 160, 160), avatarEdge); bmp != nil {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)

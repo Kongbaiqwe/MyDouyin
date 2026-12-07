@@ -161,6 +161,17 @@ func (l *Log) Record(it Item) {
 	l.scheduleLocked()
 }
 
+// Get returns the current record for a source and ID.
+func (l *Log) Get(source Source, id string) (Item, bool) {
+	if l == nil {
+		return Item{}, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	it, ok := l.watched[Item{Source: source, ID: id}.Key()]
+	return it, ok
+}
+
 // Recent is the supported sources' timeline, newest first, up to limit (all when 0).
 func (l *Log) Recent(limit int) []Item {
 	if l == nil {

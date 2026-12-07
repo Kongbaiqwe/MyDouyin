@@ -392,15 +392,15 @@ func TestHGWebLoginFailureSurfacesAndRefreshRetries(t *testing.T) {
 func TestHGSettingsShowsHongguoAccount(t *testing.T) {
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1", Name: "追剧达人"}}
 	a, tt := newHGAuthTestApp(t, acct)
-	a.openSettings(settingsAccount)
+	a.openSettings(settingsChannels)
 	tt.Frame()
-	if !tt.HasText("红果账号") || !tt.HasText("追剧达人") || !tt.HasText("退出登录") || tt.HasText("抖音账号") {
-		t.Fatalf("account page: %q", tt.Texts())
+	if !tt.HasText("红果账号") || !tt.HasText("追剧达人") || !tt.HasText("退出登录") {
+		t.Fatalf("channels page: %q", tt.Texts())
 	}
-	a.openSettings(settingsHongguo)
+	clickSettingsScrolled(t, a, tt, "高级 · 红果签名")
 	tt.Frame()
-	if !tt.HasText("红果账号") || !tt.HasText("匿名设备") {
-		t.Fatalf("hongguo page: %q", tt.Texts())
+	if !tt.HasText("红果匿名设备") {
+		t.Fatalf("hongguo advanced section: %q", tt.Texts())
 	}
 }
 

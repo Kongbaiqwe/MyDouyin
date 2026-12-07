@@ -385,17 +385,44 @@ func (c *Client) SendDanmaku(ctx context.Context, aid, cid int64, at time.Durati
 	return payload.DMID, nil
 }
 
-// ReportProgress syncs watch progress to Bilibili cloud history.
-func (c *Client) ReportProgress(ctx context.Context, aid, cid int64, progress time.Duration) error {
-	if !c.LoggedIn() || aid <= 0 || cid <= 0 {
+// ReportProgress syncs watch progress to Bilibili cloud history. A Bangumi
+// episode also goes out as the web player's type=4 heartbeat, which is what
+// keeps the season's 上次看到 (user/status progress) for every device.
+func (c *Client) ReportProgress(ctx context.Context, w WatchProgress) error {
+	if !c.LoggedIn() || w.AID <= 0 || w.CID <= 0 {
 		return nil
 	}
-	sec := max(int64(0), int64(progress/time.Second))
+	sec := max(int64(0), int64(w.Progress/time.Second))
+	aid, cid := strconv.FormatInt(w.AID, 10), strconv.FormatInt(w.CID, 10)
+	var beatErr error
+	if w.SeasonID > 0 && w.EPID > 0 {
+		played := strconv.FormatInt(sec, 10)
+		if w.Duration > 0 && w.Progress >= w.Duration-time.Second {
+			played = "-1" // watched through, as the web player says it
+		}
+		form := url.Values{
+			"aid":              {aid},
+			"cid":              {cid},
+			"epid":             {strconv.FormatInt(w.EPID, 10)},
+			"sid":              {strconv.FormatInt(w.SeasonID, 10)},
+			"type":             {"4"},
+			"sub_type":         {itoa(max(1, w.Kind))},
+			"played_time":      {played},
+			"realtime":         {strconv.FormatInt(sec, 10)},
+			"real_played_time": {strconv.FormatInt(sec, 10)},
+			"video_duration":   {strconv.FormatInt(int64(w.Duration/time.Second), 10)},
+			"start_ts":         {strconv.FormatInt(c.now().Unix(), 10)},
+			"dt":               {"2"},
+			"play_type":        {"0"},
+		}
+		ref := "https://www.bilibili.com/bangumi/play/ep" + strconv.FormatInt(w.EPID, 10)
+		_, _, beatErr = c.postAPI(ctx, "/x/click-interface/web/heartbeat", form, ref)
+	}
 	form := url.Values{
-		"aid":      {strconv.FormatInt(aid, 10)},
-		"cid":      {strconv.FormatInt(cid, 10)},
+		"aid":      {aid},
+		"cid":      {cid},
 		"progress": {strconv.FormatInt(sec, 10)},
 	}
 	_, _, err := c.postAPI(ctx, "/x/v2/history/report", form, defaultReferer)
-	return err
+	return errors.Join(beatErr, err)
 }

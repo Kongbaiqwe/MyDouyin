@@ -2,12 +2,14 @@ package media
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"math/bits"
 	"net/http"
@@ -117,11 +119,15 @@ type dashPlan struct {
 	videoOnlyM3U8 string
 	playheadMu    sync.Mutex
 	playhead      time.Duration // where the picture is: audio.ts fetches no further than splitAhead past it
+	splitOver     bool          // restoreNative took the stream's own sound: audio.ts ends
 }
 
 const (
 	dashSplitVideo     = "video-only.m3u8"
 	dashSplitVideoInit = "video-only-init.mp4"
+	// Each track whole, as a file, which macOS plays at any rate (#284).
+	dashVideoFile = "video.mp4"
+	dashAudioFile = "audio.mp4"
 )
 
 func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, headers map[string]string) (*dashPlan, error) {
@@ -179,6 +185,8 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 	if vErr != nil {
 		return nil, fmt.Errorf("media: load DASH video index: %w", vErr)
 	}
+	// An unmarked (no colr) track plays as SDR, so it is logged as one.
+	log.Printf("dash: video %s %dx%d transfer=%s", vState.track.Codecs, vState.track.Width, vState.track.Height, cmp.Or(vState.videoRange, "SDR"))
 	if aErr != nil {
 		// Degrade gracefully if optional audio fails to probe? No: missing audio
 		// on a video is broken UX; surface error so caller can try fallback.
@@ -339,6 +347,7 @@ func (p *dashPlan) initTrack(ctx context.Context, ts *dashTrackState, parseInit 
 		acc += uint64(r.Duration)
 		ts.cumDur[i+1] = acc
 	}
+	ts.videoRange = extractInitVideoRange(initBytes)
 	if parseInit {
 		meta, err := ParseInitTrack(initBytes)
 		if err != nil {
@@ -346,7 +355,6 @@ func (p *dashPlan) initTrack(ctx context.Context, ts *dashTrackState, parseInit 
 		}
 		ts.meta = meta
 	} else {
-		ts.videoRange = extractInitVideoRange(initBytes)
 		ts.audioChannels = extractInitAudioChannels(initBytes)
 		ts.hlsCodec = hlsCodec(ts.track.Codecs, initBytes)
 	}
@@ -572,6 +580,10 @@ func (p *dashPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 			p.serveM4S(ctx, w, r, p.video, "video/iso.segment")
 		case leaf == "audio.m4s" && p.audio != nil:
 			p.serveM4S(ctx, w, r, p.audio, "audio/mp4")
+		case leaf == dashVideoFile:
+			p.serveTrackFile(ctx, w, r, p.video, "video/mp4")
+		case leaf == dashAudioFile && p.audio != nil:
+			p.serveTrackFile(ctx, w, r, p.audio, "audio/mp4")
 		default:
 			http.NotFound(w, r)
 		}
@@ -607,6 +619,25 @@ func (p *dashPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 		http.NotFound(w, r)
 	}
 }
+
+// serveTrackFile serves ts whole, as a file (dashVideoFile, dashAudioFile).
+// AVFoundation plays HEVC from a file only as hvc1, where HLS took hev1 too.
+func (p *dashPlan) serveTrackFile(ctx context.Context, w http.ResponseWriter, r *http.Request, ts *dashTrackState, contentType string) {
+	if rewriteHEV1 {
+		hw := &hev1ResponseWriter{ResponseWriter: w, pw: hev1PatchWriter{dst: w}}
+		defer hw.pw.Flush()
+		w = hw
+	}
+	p.serveM4S(ctx, w, r, ts, contentType)
+}
+
+// hev1ResponseWriter writes a response through hev1PatchWriter.
+type hev1ResponseWriter struct {
+	http.ResponseWriter
+	pw hev1PatchWriter
+}
+
+func (w *hev1ResponseWriter) Write(b []byte) (int, error) { return w.pw.Write(b) }
 
 func (p *dashPlan) parseSegIndex(name, suffix string) (int, bool) {
 	idx, err := strconv.Atoi(strings.TrimSuffix(name, suffix))
@@ -1008,6 +1039,14 @@ func (p *dashPlan) setPlayhead(t time.Duration) {
 	p.playheadMu.Unlock()
 }
 
+// restore ends audio.ts: the stream's own sound plays from the muxed
+// stream, which the plan serves apart.
+func (p *dashPlan) restore() {
+	p.playheadMu.Lock()
+	p.splitOver = true
+	p.playheadMu.Unlock()
+}
+
 // serveSplitAudio serves audio.ts?from=i: the audio subsegments from i on,
 // decrypted, as MPEG-TS without picture, one stream of unknown length, no
 // further ahead of the picture than splitAhead.
@@ -1059,8 +1098,11 @@ func (p *dashPlan) waitForAudio(ctx context.Context, i int) error {
 	start := p.audioTime(p.audio.cumDur[i])
 	for {
 		p.playheadMu.Lock()
-		due := start <= p.playhead+splitAhead
+		due, over := start <= p.playhead+splitAhead, p.splitOver
 		p.playheadMu.Unlock()
+		if over {
+			return errSplitOver
+		}
 		if due {
 			return nil
 		}

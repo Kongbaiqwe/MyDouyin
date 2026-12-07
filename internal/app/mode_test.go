@@ -345,19 +345,22 @@ func TestHGSettingsReconfigureAndReset(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 
-	// Open settings from Hongguo top-right controls.
+	// Open settings from Hongguo top-right controls (opens on 频道与账号).
 	if err := tt.Click("设置"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || !tt.HasText("绕过系统代理") || !tt.HasText("留空使用内置签名") {
-		t.Fatalf("settings did not open on the Hongguo page: %q", tt.Texts())
+	if !a.settingsOpen || a.settingsPage != settingsChannels {
+		t.Fatalf("settings did not open on 频道与账号: %q", tt.Texts())
+	}
+	clickSettingsScrolled(t, a, tt, "高级 · 红果签名")
+	tt.Frame()
+	if !tt.HasText("红果绕过系统代理") || !tt.HasText("留空使用内置签名") {
+		t.Fatalf("Hongguo advanced settings missing: %q", tt.Texts())
 	}
 
 	// Toggling direct switch immediately calls Reconfigure.
-	if err := tt.Click("红果直连开关"); err != nil {
-		t.Fatal(err)
-	}
+	clickSettingsScrolled(t, a, tt, "红果直连开关")
 	tt.Frame()
 	fake.mu.Lock()
 	if len(fake.reconfigs) != 1 || fake.reconfigs[0].Direct {
@@ -383,9 +386,7 @@ func TestHGSettingsReconfigureAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("重置"); err != nil {
-		t.Fatal(err)
-	}
+	clickSettingsScrolled(t, a, tt, "重置")
 	deadline := time.After(2 * time.Second)
 	for a.hgResetBusy {
 		select {
@@ -478,6 +479,7 @@ func TestBrandLogoPerMode(t *testing.T) {
 		{modeTikTok, tiktokLogo},
 		{modeBili, biliLogo},
 		{modeYouTube, youtubeLogo},
+		{modeFanqie, fanqieLogo},
 	}
 	seen := make(map[*ui.Bitmap]appMode, len(cases))
 	for _, tc := range cases {
@@ -503,6 +505,7 @@ func TestModeLogosTransparentCorners(t *testing.T) {
 		{"tiktok_logo.png", tiktokLogoPNG},
 		{"bili_logo.png", biliLogoPNG},
 		{"youtube_logo.png", youtubeLogoPNG},
+		{"fanqie_logo.png", fanqieLogoPNG},
 	}
 	for _, asset := range assets {
 		img, err := png.Decode(bytes.NewReader(asset.raw))

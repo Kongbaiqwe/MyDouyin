@@ -133,7 +133,9 @@ return await new Promise((resolve, reject) => {
     body: bodyStr,
   }).then(async (r) => {
     const text = await r.text();
-    finish({ http: r.status, text });
+    let code = null;
+    try { code = JSON.parse(text).status_code; } catch {}
+    finish({ http: r.status, code, text, passport: r.headers.get("x-tt-verify-passport-decision") || "" });
   }).catch((e) => {
     if (!done) {
       done = true;
@@ -151,8 +153,7 @@ return await new Promise((resolve, reject) => {
 		return Comment{}, err
 	}
 	var resp struct {
-		HTTP   int
-		Text   string
+		writeReply
 		Verify bool
 	}
 	if err := json.Unmarshal(b, &resp); err != nil {
@@ -161,18 +162,39 @@ return await new Promise((resolve, reject) => {
 	if resp.Verify {
 		return Comment{}, ErrVerify
 	}
+	if _, err := resp.outcome(); err != nil {
+		if pe, ok := err.(*PassportError); ok {
+			pe.c, pe.js = c, js
+			return Comment{}, pe
+		}
+	}
 	if resp.HTTP != 200 {
 		return Comment{}, fmt.Errorf("评论发送失败（HTTP %d）", resp.HTTP)
 	}
 	if strings.TrimSpace(resp.Text) == "" {
 		return Comment{}, errors.New("抖音返回空响应，请稍后刷新评论区确认")
 	}
+	cm, err := PublishedComment([]byte(resp.Text))
+	if err != nil {
+		return Comment{}, err
+	}
+	c.syncCookies()
+	if cm.Text == "" && cm.ID == "" {
+		cm.Text = text
+	}
+	return cm, nil
+}
+
+// PublishedComment is the comment Douyin's answer to comment/publish
+// holds, or why it did not take it. One Douyin took without saying what it
+// made is a Comment of now only.
+func PublishedComment(b []byte) (Comment, error) {
 	var parsed struct {
 		Code    *int     `json:"status_code"`
 		Msg     string   `json:"status_msg"`
 		Comment *comment `json:"comment"`
 	}
-	if err := json.Unmarshal([]byte(resp.Text), &parsed); err != nil {
+	if err := json.Unmarshal(b, &parsed); err != nil {
 		return Comment{}, fmt.Errorf("评论返回数据解析失败：%w", err)
 	}
 	if parsed.Code != nil && *parsed.Code == 8 {
@@ -188,7 +210,6 @@ return await new Promise((resolve, reject) => {
 		}
 		return Comment{}, fmt.Errorf("抖音未接受评论（code %d）", code)
 	}
-	c.syncCookies()
 	if parsed.Comment != nil {
 		cm := parsed.Comment.comment()
 		if cm.Time.Unix() <= 0 {
@@ -196,5 +217,5 @@ return await new Promise((resolve, reject) => {
 		}
 		return cm, nil
 	}
-	return Comment{Text: text, Time: time.Now()}, nil
+	return Comment{Time: time.Now()}, nil
 }

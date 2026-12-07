@@ -917,7 +917,6 @@ func (a *app) dismissLogin() {
 	if verifying {
 		a.login.stop()
 	}
-	a.replyVerification = nil
 	a.loginGen++
 	a.loginOpen, a.web.layout, a.login = false, false, login{}
 	if verifying { // a verification let go unpassed: its challenge goes with the page
@@ -992,7 +991,6 @@ func (a *app) finishVerification(gen int, passed bool) {
 		a.web.destroy()
 		a.toast = "验证没有完成"
 	}
-	a.replyVerification = nil
 }
 
 // passVerification waits while the page's captcha is up, then has the page

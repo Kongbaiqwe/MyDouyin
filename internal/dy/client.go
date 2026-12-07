@@ -1672,17 +1672,27 @@ func (p profile) user() User {
 }
 
 // Posts pages through a user's videos, with their pinned posts first.
-func (c *Client) Posts(secUID string) Pager[Video] {
-	return c.posts(secUID, "&publish_video_strategy_type=2")
+func (c *Client) Posts(secUID string) Pager[Video] { return c.PostsFrom(secUID, 0) }
+
+// PostsFrom is Posts begun at cursor rather than at the newest, 0 being the
+// newest. Douyin's cursor is a publish time in ms, the videos published
+// before it coming next, so one page reaches a video hundreds down, where
+// Posts pages to it 18 at a time.
+func (c *Client) PostsFrom(secUID string, cursor int64) Pager[Video] {
+	return c.posts(secUID, "&publish_video_strategy_type=2", cursor)
+}
+
+// MyPostsFrom is MyPosts begun at cursor, as PostsFrom.
+func (c *Client) MyPostsFrom(secUID string, cursor int64) Pager[Video] {
+	return c.posts(secUID, "", cursor)
 }
 
 // MyPosts pages through the logged-in user's own videos, whose secUID it
 // takes: with the strategy the web page asks others' with, they come back
 // none (8 against 0 on 2026-11-16).
-func (c *Client) MyPosts(secUID string) Pager[Video] { return c.posts(secUID, "") }
+func (c *Client) MyPosts(secUID string) Pager[Video] { return c.MyPostsFrom(secUID, 0) }
 
-func (c *Client) posts(secUID, strategy string) Pager[Video] {
-	var cursor int64
+func (c *Client) posts(secUID, strategy string, cursor int64) Pager[Video] {
 	return pager(func() ([]Video, bool, error) {
 		var r struct {
 			awemeList
@@ -1956,7 +1966,21 @@ func (c *Client) Replies(videoID, commentID string) Pager[Comment] {
 			h, err := c.guardHeaders(path, c.now())
 			if err == nil {
 				if b, err = c.call("GET", path, q, "", h); err != nil {
-					return nil, false, err
+					if !errors.Is(err, ErrVerify) || c.web == nil {
+						return nil, false, err
+					}
+					// Douyin holds back every reply the client asks once it wants
+					// its verification (2026-12-06: 6 of 6, verifyFp or not), and
+					// gives them to the page that passed it, in this run or one
+					// before: the page is asked, and only held back there too is
+					// it ErrVerify, the verification shown (#256). A captcha
+					// that comes up in the hidden page is no harm: pageGet tells
+					// it, and verify shows a page of its own.
+					c.KeepReplyPage()
+					if b, err = c.pageGet(path, q); err != nil {
+						return nil, false, err
+					}
+					break
 				}
 			} else if !errors.Is(err, errNoGuard) {
 				return nil, false, err

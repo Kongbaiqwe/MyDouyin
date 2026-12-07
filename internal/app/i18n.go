@@ -69,19 +69,30 @@ func english(s string) string {
 	return en
 }
 
-// langPicker is 界面语言 / Language atop the settings' side, on every page:
-// its name in both languages, each choice in its own, so one who reads
-// neither 设置 nor Settings still finds it.
-func langPicker(c *ui.Context) {
-	ui.Column(c.Key("lang")).Gap(6).Padding(0, 6, 14, 6).Children(func() {
-		ui.Text(c, "Language · 界面语言").FontSize(11.5).FontWeight(600).TextColor(pal.faint)
-		names := []string{"简体中文", "English"}
-		pick := names[0]
-		if uiEnglish.Load() {
-			pick = names[1]
-		}
-		if ui.Select(c.Key("uiLang"), &pick, names).Width(148).Label("Language / 界面语言").Changed() {
-			setUILang(onOff(pick == names[1], langEnglish, ""))
+// langSegmented is the bilingual Language segmented control in 设置 → 外观与窗口:
+// each language keeps its own native name so anyone can always switch back.
+func langSegmented(c *ui.Context) {
+	cur := onOff(uiEnglish.Load(), "English", "简体中文")
+	ui.Row(c.Key("uiLang")).Padding(3).Gap(2).Radius(9).AlignItems(ui.Center).
+		Background(onOff(pal.dark, ui.RGBA(0, 0, 0, 0.28), ui.RGBA(17, 20, 30, 0.06))).
+		Border(1, pal.hairline).Label("Language / 界面语言").Children(func() {
+		for _, opt := range []string{"简体中文", "English"} {
+			on := opt == cur
+			b := ui.ButtonBase(c.Key("uiLang:" + opt)).Height(26).PaddingX(10).Radius(6).Center().FocusRing(false).
+				AccessSelected(on).Label(opt)
+			switch {
+			case on:
+				b.Background(onOff(pal.dark, ui.Hex("#2c2e38"), ui.Hex("#ffffff")))
+			case b.Hovered() || b.FocusVisible():
+				b.Background(pal.hover)
+			}
+			b.Children(func() {
+				ui.Text(c, opt).FontSize(12).FontWeight(onOff(on, 600, 500)).
+					TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
+			})
+			if b.Clicked() && !on {
+				setUILang(onOff(opt == "English", langEnglish, ""))
+			}
 		}
 	})
 }

@@ -28,7 +28,13 @@ const (
 // Only touched blocks are fetched; the least recently read go past
 // mp4SplitKeep, and a reader that comes back to one fetches it again.
 type mp4Split struct {
-	route     *proxyRoute
+	route *proxyRoute
+	// head is the file's first bytes, through its moov, and total its
+	// size; openRange reads the bytes after head. A CENC route gives
+	// them decrypted, as its stream.mp4 does (#223).
+	head      []byte
+	total     int64
+	openRange func(ctx context.Context, from, end int64) (io.ReadCloser, error)
 	videoHead []byte
 	playCtx   context.Context
 	stopSplit context.CancelFunc
@@ -83,18 +89,18 @@ func (b *mp4Block) fill(body io.Reader, offset int) (int, error) {
 	return offset, nil
 }
 
-func newMP4Split(r *proxyRoute) *mp4Split {
-	if r.headTotal < int64(len(r.headData)) || !r.headRanges {
+func newMP4Split(r *proxyRoute, head []byte, total int64, openRange func(ctx context.Context, from, end int64) (io.ReadCloser, error)) *mp4Split {
+	if total < int64(len(head)) {
 		return nil
 	}
-	patch, ok := mp4AudioTrackPatch(r.headData, uint64(r.headTotal))
+	patch, ok := mp4AudioTrackPatch(head, uint64(total))
 	if !ok {
 		return nil
 	}
-	videoHead := bytes.Clone(r.headData)
+	videoHead := bytes.Clone(head)
 	copy(videoHead[patch.offset:], patch.data)
 	ctx, cancel := context.WithCancel(r.ctx)
-	return &mp4Split{route: r, videoHead: videoHead, playCtx: ctx, stopSplit: cancel, blocks: map[int64]*mp4Block{}}
+	return &mp4Split{route: r, head: head, total: total, openRange: openRange, videoHead: videoHead, playCtx: ctx, stopSplit: cancel, blocks: map[int64]*mp4Block{}}
 }
 
 // Only fast-start, non-fragmented files with one video and one AAC track
@@ -247,7 +253,7 @@ func (s *mp4Split) serve(w http.ResponseWriter, r *http.Request, leaf string) bo
 	if !s.active.Load() || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		return false
 	}
-	head := s.route.headData
+	head := s.head
 	switch leaf {
 	case mp4SplitVideo:
 		head = s.videoHead
@@ -271,7 +277,7 @@ func (s *mp4Split) serve(w http.ResponseWriter, r *http.Request, leaf string) bo
 		stop := context.AfterFunc(s.playCtx, cancel)
 		defer stop()
 	}
-	total := s.route.headTotal
+	total := s.total
 	start, end, partial, ok := parseSingleByteRange(r.Header.Get("Range"), total)
 	if !ok {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
@@ -347,7 +353,7 @@ func (s *mp4Split) fetchBlock(block *mp4Block, from, end int64) {
 		block.mu.Unlock()
 	}()
 	offset := 0
-	if from == int64(len(s.route.headData)) {
+	if from == int64(len(s.head)) {
 		if rest := s.route.takeHeadRest(); rest != nil {
 			timer := time.AfterFunc(15*time.Second, func() { rest.Close() })
 			offset, _ = block.fill(rest, 0)
@@ -360,7 +366,7 @@ func (s *mp4Split) fetchBlock(block *mp4Block, from, end int64) {
 	}
 	ctx, cancel := context.WithTimeout(s.route.ctx, 15*time.Second)
 	defer cancel()
-	body, err := s.route.openMP4Range(ctx, from+int64(offset), end)
+	body, err := s.openRange(ctx, from+int64(offset), end)
 	if err == nil {
 		_, err = block.fill(body, offset)
 		body.Close()

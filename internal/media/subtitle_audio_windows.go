@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"log"
 	"math"
 	"runtime"
 	"time"
 	"unsafe"
 )
+
+var errSubtitleUnreachable = errors.New("无法读取当前视频的音频，请检查网络和系统代理设置后重新打开 AI 字幕")
 
 func decodeSubtitlePCM(ctx context.Context, source string, at time.Duration, emit func(time.Duration, []int16) bool) error {
 	if err := ctx.Err(); err != nil {
@@ -27,7 +30,13 @@ func decodeSubtitlePCM(ctx context.Context, source string, at time.Duration, emi
 	}
 	reader, err := createSourceReaderOnThread(source, false)
 	if err != nil {
-		return errSubtitleCodec
+		// A source Windows read and cannot take is a codec it lacks; one it
+		// did not reach is not (#314).
+		if open, ok := errors.AsType[*mfOpenError](err); ok && open.unsupported() {
+			return errSubtitleCodec
+		}
+		log.Printf("AI subtitles: %v", err)
+		return errSubtitleUnreachable
 	}
 	defer mfRelease(&reader)
 	if err := configureAudioReader(reader); err != nil {

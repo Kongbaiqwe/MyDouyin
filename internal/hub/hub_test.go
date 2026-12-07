@@ -632,3 +632,53 @@ func TestForgetIgnoresUnchangedCheckpointUntilProgressChanges(t *testing.T) {
 		t.Fatalf("tombstone should clear after progress advances: %+v", vis)
 	}
 }
+
+func TestFanqieSourceAndMerge(t *testing.T) {
+	found := false
+	for _, s := range Sources() {
+		if s == Fanqie {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Sources() missing Fanqie: %v", Sources())
+	}
+	if got := Fanqie.Label(); got != "番茄" {
+		t.Fatalf("Fanqie.Label() = %q, want %q", got, "番茄")
+	}
+
+	older := Item{
+		Source:    Fanqie,
+		ID:        "7143038691944959011",
+		Episode:   3,
+		Ref:       7143038691944959003,
+		Title:     "十日终焉",
+		Author:    "杀虫队队员",
+		Cover:     "https://example.com/c.jpg",
+		WatchedAt: at(1),
+	}
+	newer := Item{
+		Source:    Fanqie,
+		ID:        "7143038691944959011",
+		Episode:   5,
+		Ref:       7143038691944959005,
+		WatchedAt: at(5),
+	}
+	merged := Merge([]Item{older}, []Item{newer})
+	if len(merged) != 1 {
+		t.Fatalf("want 1 merged Fanqie item, got %d: %+v", len(merged), merged)
+	}
+	got := merged[0]
+	if got.Episode != 5 || got.Ref != 7143038691944959005 {
+		t.Fatalf("chapter not advanced: %+v", got)
+	}
+	if got.Duration != 0 || got.Progress != 0 {
+		t.Fatalf("expected zero video clock fields, got dur=%v pos=%v", got.Duration, got.Progress)
+	}
+	if got.Title != "十日终焉" || got.Author != "杀虫队队员" || got.Cover != "https://example.com/c.jpg" {
+		t.Fatalf("metadata lost on merge: %+v", got)
+	}
+	if got.Finished() || got.Unfinished() {
+		t.Fatalf("Fanqie zero-clock item should be neither finished nor unfinished: %+v", got)
+	}
+}

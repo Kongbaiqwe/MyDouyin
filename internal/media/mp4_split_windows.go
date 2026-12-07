@@ -93,7 +93,9 @@ func openProxiedVideo(ctx context.Context, original string, release func(), vod 
 	l.diagRoute = route
 	l.subtitleInput.url = original
 	if route != nil && route.split != nil {
-		l.split = &splitAudio{split: route.split, base: base + "audio.ts"}
+		// native: the same playlist, its segments served whole once the
+		// split sound fails (restoreNative, #259)
+		l.split = &splitAudio{split: route.split, base: base + "audio.ts", native: original}
 	}
 	return l, nil
 }

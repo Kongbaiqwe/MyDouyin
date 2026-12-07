@@ -32,7 +32,24 @@ type biliDynamicState struct {
 	err     string
 	gen     int
 	vl      *biliVideoList // persistent list holder so ui.List keeps stable ListState pointer across frames
+
+	// What the feed holds: 综合 (all) or 视频, of every followed UP or of
+	// mid's only.
+	all bool
+	mid int64
+
+	// The side panel's followed UPs.
+	ups                   []bili.DynamicUp
+	upsLoaded, upsLoading bool
+	upsGen                int
 }
+
+// biliDynUpsW is the width of 动态's UP panel; the window must be
+// biliDynUpsMinWin wide for it to show beside a grid of cards.
+const (
+	biliDynUpsW      = 160
+	biliDynUpsMinWin = 960
+)
 
 func (d *biliDynamicState) videoList() *biliVideoList {
 	if d.vl == nil {
@@ -43,10 +60,30 @@ func (d *biliDynamicState) videoList() *biliVideoList {
 	d.vl.loaded = d.loaded
 	d.vl.loading = d.loading
 	d.vl.err = d.err
+	d.vl.framed = true
 	return d.vl
 }
 
+// reset drops the feed and the UP list, for a refresh or another account.
 func (d *biliDynamicState) reset() {
+	d.resetFeed()
+	d.upsGen++
+	d.ups = nil
+	d.upsLoaded = false
+	d.upsLoading = false
+}
+
+// filter shows all (综合) or videos of mid (0 for every UP), from the top.
+func (d *biliDynamicState) filter(all bool, mid int64) bool {
+	if d.all == all && d.mid == mid {
+		return false
+	}
+	d.all, d.mid = all, mid
+	d.resetFeed()
+	return true
+}
+
+func (d *biliDynamicState) resetFeed() {
 	d.gen++
 	d.items = nil
 	d.seen = map[string]bool{}
@@ -170,13 +207,17 @@ func (a *app) biliLoadDynamic(reset bool) {
 	if d.loading || (!reset && d.loaded && !d.hasMore) {
 		return
 	}
+	if !d.upsLoaded && !d.upsLoading {
+		a.biliLoadDynamicUps(d)
+	}
 	d.loading = true
 	d.err = ""
-	gen, offset, svc := d.gen, d.offset, b.svc
+	gen, svc := d.gen, b.svc
+	q := bili.DynamicQuery{Offset: d.offset, All: d.all, MID: d.mid}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
-		pg, err := svc.DynamicVideos(ctx, offset)
+		pg, err := svc.DynamicVideos(ctx, q)
 		cancel()
 		a.post(func() {
 			if a.bili != b || d.gen != gen {
@@ -193,16 +234,38 @@ func (a *app) biliLoadDynamic(reset bool) {
 				d.seen = map[string]bool{}
 			}
 			for _, v := range pg.Items {
-				if v.BVID != "" {
-					if d.seen[v.BVID] {
+				if id := biliFirstNonEmpty(v.BVID, v.Link); id != "" {
+					if d.seen[id] {
 						continue
 					}
-					d.seen[v.BVID] = true
+					d.seen[id] = true
 				}
 				d.items = append(d.items, v)
 			}
 			d.offset = pg.NextOffset
 			d.hasMore = pg.HasMore
+		})
+	}()
+}
+
+// biliLoadDynamicUps fills the UP panel. A failure leaves it with 全部动态
+// only, until the next refresh.
+func (a *app) biliLoadDynamicUps(d *biliDynamicState) {
+	b := a.bili
+	d.upsLoading = true
+	gen, svc := d.upsGen, b.svc
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
+		ups, err := svc.DynamicUps(ctx)
+		cancel()
+		a.post(func() {
+			if a.bili != b || d.upsGen != gen {
+				return
+			}
+			d.upsLoading, d.upsLoaded = false, true
+			if err == nil {
+				d.ups = ups
+			}
 		})
 	}()
 }
@@ -231,10 +294,18 @@ func (a *app) biliDynamicView(c *ui.Context, b *biliApp) {
 		b.dynamic = d
 	}
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
-	ui.Row(c.Key("bili-dyn-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(12).AlignItems(ui.Center).Children(func() {
+	inset := biliFeedInset(winW)
+	ui.Row(c.Key("bili-dyn-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(20).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl("关注动态")).FontSize(17).FontWeight(700).TextColor(pal.strong)
-		ui.Text(c, tl("你关注的 UP 主最新视频投稿")).FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
+		ui.Row(c).Gap(18).AlignItems(ui.Center).Children(func() {
+			if a.biliUnderlineTab(c, "bili-dyn-all", "综合", d.all) && d.filter(true, d.mid) {
+				a.biliLoadDynamic(false)
+			}
+			if a.biliUnderlineTab(c, "bili-dyn-video", "视频", !d.all) && d.filter(false, d.mid) {
+				a.biliLoadDynamic(false)
+			}
+		})
+		ui.Spacer(c)
 		rb := ui.ButtonBase(c.Key("bili-dyn-refresh")).Height(30).PaddingX(12).Gap(5).Radius(6).
 			AlignItems(ui.Center).FocusRing(false).Label(tl("刷新动态"))
 		rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
@@ -248,10 +319,64 @@ func (a *app) biliDynamicView(c *ui.Context, b *biliApp) {
 	})
 
 	vl := d.videoList()
-	a.biliVideoGrid(c, b, "dynamic", vl, "暂无关注 UP 主的新视频", func() {
-		a.biliLoadDynamic(false)
-	}, func() {
-		a.biliLoadDynamic(len(d.items) == 0)
+	vl.side = 0
+	ui.Row(c.Key("bili-dyn-body")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		if winW >= biliDynUpsMinWin {
+			vl.side = inset + biliDynUpsW
+			a.biliDynamicUps(c, b, d, inset)
+		}
+		ui.Column(c.Key("bili-dyn-feed")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Children(func() {
+			a.biliVideoGrid(c, b, "dynamic", vl, onOff(d.all, "暂无关注 UP 主的新动态", "暂无关注 UP 主的新视频"), func() {
+				a.biliLoadDynamic(false)
+			}, func() {
+				a.biliLoadDynamic(len(d.items) == 0)
+			})
+		})
+	})
+}
+
+// biliDynamicUps is 动态's left panel: 全部动态, then the followed UPs, a
+// click showing one UP's posts only (#280).
+func (a *app) biliDynamicUps(c *ui.Context, b *biliApp, d *biliDynamicState, inset float32) {
+	item := func(mid int64, name string, updated bool, avatar func()) {
+		active := d.mid == mid
+		btn := ui.ButtonBase(c.Key(fmt.Sprintf("bdyn-up:%d", mid))).Row().Height(40).PaddingX(10).Gap(10).Radius(6).AlignItems(ui.Center).
+			FocusRing(false).Label(tl(name)).Tooltip(tl(name))
+		switch {
+		case active:
+			btn.Background(pal.accent.Alpha(0.12))
+		case btn.Hovered():
+			btn.Background(pal.hover)
+		}
+		btn.Children(func() {
+			avatar()
+			ui.Text(c, tl(name)).FontSize(13).FontWeight(onOff(active, 600, 500)).
+				TextColor(onOff(active, pal.accent, pal.text)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			if updated {
+				ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(pal.accent)
+			}
+		})
+		if btn.Clicked() && d.filter(d.all, mid) {
+			a.biliLoadDynamic(false)
+		}
+	}
+	ui.Column(c.Key("bili-dyn-ups")).Width(biliDynUpsW).Shrink(0).Margin(0, 0, 16, inset).Radius(8).Clip().
+		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+		ui.Scroll(c.Key("bili-dyn-ups-scroll")).Grow(1).MinHeight(0).FillWidth().Padding(6).Gap(2).Children(func() {
+			item(0, "全部动态", false, func() {
+				ui.Box(c).Size(28, 28).Shrink(0).Radius(14).Center().Background(pal.accent.Alpha(0.14)).Children(func() {
+					ui.Icon(c, iconFollow).Size(15, 15).TextColor(pal.accent)
+				})
+			})
+			for _, u := range d.ups {
+				item(u.MID, u.Name, u.Updated, func() {
+					a.biliAvatar(c, b, u.Avatar, u.Name, 28)
+				})
+			}
+			if d.upsLoading && len(d.ups) == 0 {
+				ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.faint).Padding(8, 10)
+			}
+		})
 	})
 }
 
@@ -527,7 +652,7 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 	a.biliEnsureMineLoaded()
 
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	ui.Column(c.Key("bili-mine-header")).Padding(8, inset+barGutter, 0, inset).Children(func() {
 		ui.Row(c.Key("bili-mine-bar")).Height(42).Gap(24).AlignItems(ui.Center).Children(func() {
 			if a.biliUnderlineTab(c, "bmine-hist", "历史记录", m.tab == biliMineTabHistory) {
@@ -541,6 +666,9 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 			if a.biliUnderlineTab(c, "bmine-wl", "稍后再看", m.tab == biliMineTabWatchLater) {
 				m.tab = biliMineTabWatchLater
 				a.biliEnsureMineLoaded()
+			}
+			if a.biliUnderlineTab(c, "bmine-pgc", "我的追番", false) { // lives on 番剧, which it opens (#301)
+				a.biliOpenPGCFollows()
 			}
 			ui.Spacer(c)
 			rb := ui.ButtonBase(c.Key("bili-mine-refresh")).Height(30).PaddingX(12).Gap(5).Radius(6).
@@ -581,7 +709,7 @@ func (a *app) biliMineView(c *ui.Context, b *biliApp) {
 
 func (a *app) biliMineHistoryBody(c *ui.Context, b *biliApp, h *biliHistoryState) {
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	nItems := len(h.items)
 	cols := biliWideCols(winW, inset)
 	nRows := (nItems + cols - 1) / cols
@@ -674,7 +802,7 @@ func (a *app) biliHistoryCard(c *ui.Context, b *biliApp, i int, it bili.HistoryI
 
 func (a *app) biliMineFavoritesBody(c *ui.Context, b *biliApp, m *biliMineState) {
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	if m.foldersErr != "" && len(m.folders) == 0 {
 		ui.Column(c).Padding(16, inset).Children(func() {
 			a.biliErrorBanner(c, "mine-fav-folders", m.foldersErr, a.biliLoadMineFolders)
@@ -718,7 +846,7 @@ func (a *app) biliMineFavoritesBody(c *ui.Context, b *biliApp, m *biliMineState)
 
 func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState) {
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	if m.watchLaterErr != "" && len(m.watchLater) == 0 {
 		ui.Column(c).Padding(16, inset).Children(func() {
 			a.biliErrorBanner(c, "watchlater", m.watchLaterErr, a.biliLoadWatchLater)
@@ -923,7 +1051,7 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 	prof := sp.profile
 
 	winW, _ := a.roomSize(c)
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 
 	// Authentic space.bilibili.com UP profile header card + underline sort tabs
 	ui.Column(c.Key(fmt.Sprintf("bili-space-head:%d", sp.mid))).Padding(12, inset+barGutter, 0, inset).Gap(10).Children(func() {

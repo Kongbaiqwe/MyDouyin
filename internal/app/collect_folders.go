@@ -223,6 +223,9 @@ func (a *app) collectFolderCreateForm(c *ui.Context, m *collectFolderMenu) {
 						if errors.Is(err, dy.ErrNeedLogin) {
 							a.recheckLogin("新建收藏夹")
 						}
+						// The menu closes for the verification and reads the
+						// folders afresh when opened again.
+						a.verifyPassport(err, func([]byte) { a.toast = "收藏夹已更新" })
 						return
 					}
 					m.choices = append([]collectFolderChoice{{folder: folder, checked: true}}, m.choices...)
@@ -233,7 +236,28 @@ func (a *app) collectFolderCreateForm(c *ui.Context, m *collectFolderMenu) {
 	})
 }
 
+// collectJob is a save of a post into folders: the full selection ids sent
+// with each, the first folder not tried yet, and what came of those tried.
+type collectJob struct {
+	folders []dy.CollectFolder
+	ids     []string
+	next    int
+	added   int
+	failed  []string
+}
+
 func (a *app) collectInto(m *collectFolderMenu, folders []dy.CollectFolder) {
+	ids := make([]string, len(folders))
+	for i, folder := range folders {
+		ids[i] = folder.ID
+	}
+	a.collectRun(m, collectJob{folders: folders, ids: ids})
+}
+
+// collectRun saves m's post, when not saved yet, and puts it in job's folders
+// from job.next on. A write Douyin holds for identity verification stops
+// it; once verified, that write lands and collectRun goes on from the next.
+func (a *app) collectRun(m *collectFolderMenu, job collectJob) {
 	s := m.slot
 	if s.saving {
 		return
@@ -247,23 +271,26 @@ func (a *app) collectInto(m *collectFolderMenu, folders []dy.CollectFolder) {
 			saveErr = client.SetSaved(v.ID, v.AwemeType, true)
 			saved = saveErr == nil
 		}
-		var added int
-		var failed []string
 		if saved {
-			ids := make([]string, len(folders))
-			for i, folder := range folders {
-				ids[i] = folder.ID
-			}
-			for _, folder := range folders {
+			for ; job.next < len(job.folders); job.next++ {
+				folder := job.folders[job.next]
 				if !errors.Is(folderErr, dy.ErrNeedLogin) {
-					folderErr = client.PutInCollectFolder(v.ID, folder, ids)
+					folderErr = client.PutInCollectFolder(v.ID, folder, job.ids)
+				}
+				if errors.Is(folderErr, dy.ErrVerifyPassport) {
+					break
 				}
 				if folderErr != nil {
-					failed = append(failed, folder.Name)
+					job.failed = append(job.failed, folder.Name)
 				} else {
-					added++
+					job.added++
 				}
 			}
+		}
+		folders, added, failed := job.folders, job.added, job.failed
+		held := saveErr
+		if held == nil {
+			held = folderErr
 		}
 		a.post(func() {
 			s.saving, m.saving = false, false
@@ -274,6 +301,16 @@ func (a *app) collectInto(m *collectFolderMenu, folders []dy.CollectFolder) {
 			switch {
 			case errors.Is(saveErr, dy.ErrNeedLogin) || errors.Is(folderErr, dy.ErrNeedLogin):
 				a.recheckLogin("保存收藏夹")
+			case a.verifyPassport(held, func([]byte) {
+				if saveErr != nil { // the save landed
+					s.v.Saved = true
+					s.v.Collects++
+				} else { // folders[job.next] landed
+					job.next, job.added = job.next+1, job.added+1
+				}
+				a.collectRun(m, job)
+			}):
+				m.saveError = held.Error()
 			case saveErr != nil:
 				m.saveError = "收藏没成功，可以重试"
 			case len(failed) > 0:

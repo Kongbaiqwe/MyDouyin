@@ -316,7 +316,7 @@ type ytPlayer struct {
 
 	drawerOpen  bool
 	drawerInit  bool
-	drawerFor   bool // a.theater when drawerOpen was last set to its default
+	drawerFull  theaterDrawer
 	drawerTab   int
 	descOpen    bool
 	belowScroll ui.ScrollState
@@ -673,7 +673,7 @@ func (a *app) ytOpenVideoAt(v yt.Video, resume time.Duration) {
 	}
 	a.ytStopPlayer()
 
-	if a.ytTheater && !a.theater && !a.fullScreen() {
+	if a.ytTheater && a.mode == modeYouTube && !a.theater && !a.fullScreen() { // 网页全屏 is the main pane's, not 分屏's side
 		a.theater = true
 	}
 	yp := &ytPlayer{
@@ -1409,11 +1409,12 @@ func (a *app) ytPlayerView(c *ui.Context, y *ytApp, p *ytPage) {
 		return
 	}
 	winW, winH := a.roomSize(c)
-	if !yp.drawerInit || yp.drawerFor != a.theater {
-		// 剧场 gives the video the whole width: the side panel waits for 展开栏 (#130).
-		yp.drawerOpen = !a.theater && winW >= biliDrawerDefaultMinW
-		yp.drawerInit, yp.drawerFor = true, a.theater
+	// 剧场 gives the video the whole width: the side panel waits for 展开栏 (#130).
+	if !yp.drawerInit {
+		yp.drawerOpen = yp.drawerFull.start(a.theater, winW >= biliDrawerDefaultMinW)
+		yp.drawerInit = true
 	}
+	yp.drawerFull.follow(a.theater, &yp.drawerOpen)
 
 	if a.theater {
 		ui.Row(c.Key("yt-player-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {

@@ -97,36 +97,46 @@ func (a *app) sendVideoFeedback(s *slot, action videoFeedbackAction) {
 	}
 	notice := &videoFeedbackNotice{page: p, text: pending}
 	a.feedbackNotice = notice
+	var done func(err error)
+	done = func(err error) {
+		state.pending = false
+		if err == nil && action == feedbackRecommend {
+			state.recommended = &want
+		}
+		if state.recommended == nil {
+			delete(a.videoFeedback, id)
+		}
+		result := "已标记不感兴趣"
+		switch {
+		case err != nil:
+			result = label + "没成功：" + err.Error()
+			log.Print(result)
+		case action == feedbackRecommend:
+			result = onOff(want, "已推荐给朋友", "已取消推荐")
+		}
+		notice.text, notice.until = result, a.clockNow().Add(videoFeedbackNoticeTime)
+		if a.mode != modeDouyin {
+			return
+		}
+		if errors.Is(err, dy.ErrNeedLogin) {
+			a.recheckLogin(label)
+		}
+		a.verifyPassport(err, func([]byte) {
+			if a.videoFeedback == nil {
+				a.videoFeedback = make(map[string]*videoFeedbackState)
+			}
+			a.videoFeedback[id], a.feedbackNotice = state, notice
+			done(nil)
+		})
+		if err == nil && action == feedbackNotInterested && a.shownVideo() == s && a.cur() == p && a.lastNav == nav {
+			a.moveVideo(p, p.idx+1, 1, time.Now())
+		}
+	}
 	go func() {
 		err := send()
 		a.post(func() {
-			if a.videoFeedback[id] != state {
-				return
-			}
-			state.pending = false
-			if err == nil && action == feedbackRecommend {
-				state.recommended = &want
-			}
-			if state.recommended == nil {
-				delete(a.videoFeedback, id)
-			}
-			result := "已标记不感兴趣"
-			switch {
-			case err != nil:
-				result = label + "没成功：" + err.Error()
-				log.Print(result)
-			case action == feedbackRecommend:
-				result = onOff(want, "已推荐给朋友", "已取消推荐")
-			}
-			notice.text, notice.until = result, a.clockNow().Add(videoFeedbackNoticeTime)
-			if a.mode != modeDouyin {
-				return
-			}
-			if errors.Is(err, dy.ErrNeedLogin) {
-				a.recheckLogin(label)
-			}
-			if err == nil && action == feedbackNotInterested && a.shownVideo() == s && a.cur() == p && a.lastNav == nav {
-				a.moveVideo(p, p.idx+1, 1, time.Now())
+			if a.videoFeedback[id] == state {
+				done(err)
 			}
 		})
 	}()

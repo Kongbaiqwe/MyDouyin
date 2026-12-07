@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,6 +24,9 @@ type splitSource interface {
 	length() time.Duration
 	leadOf(i int) time.Duration
 	setPlayhead(t time.Duration)
+	// restore ends audio.ts and has the route serve the stream's own sound
+	// again, as restoreNative opens it.
+	restore()
 }
 
 // splitAudio is the sound of a split stream (StreamOptions.SplitAudio):
@@ -46,6 +50,10 @@ type splitAudio struct {
 	lastVAt, lastAAt time.Time
 	speed            float64   // what p plays at
 	seekAt           time.Time // when p was last sent where the picture is
+	// playAt is when p last began to play, from a pause or a seek; stalled,
+	// that its sound then stood splitMute while the picture played (#259).
+	playAt  time.Time
+	stalled bool
 }
 
 const (
@@ -53,6 +61,12 @@ const (
 	splitResync   = 400 * time.Millisecond // the sound is this far off: it seeks
 	splitSettle   = 2 * time.Second        // after a seek, the sound gets this to start
 	splitMaxNudge = 0.08                   // the most the sound plays off speed to catch up
+	// splitMute is how long the sound may stand while the picture plays
+	// before the stream's own sound takes over (restoreNative). A segment
+	// audio.ts waits on can take 20–45 s, through the upstream's timeouts,
+	// and by then the picture is past what the sound can catch up with: it
+	// opens again, and waits again (#259).
+	splitMute = 8 * time.Second
 )
 
 func (s *splitAudio) state() splitState {
@@ -83,7 +97,11 @@ func (s *splitAudio) syncLocked(l *Live, v time.Duration) {
 		if s.p.Playing() {
 			s.p.Pause()
 		}
+		s.playAt = time.Time{}
 		return
+	}
+	if s.playAt.IsZero() {
+		s.playAt = now
 	}
 	d := v - s.p.Position()
 	if !s.p.Playing() {
@@ -100,6 +118,12 @@ func (s *splitAudio) syncLocked(l *Live, v time.Duration) {
 	}
 	if a := s.p.Position(); a != s.lastA {
 		s.lastA, s.lastAAt = a, now
+	}
+	stood := min(now.Sub(s.lastAAt), now.Sub(s.playAt), now.Sub(s.seekAt))
+	if end := s.p.Duration(); stood > splitMute && (end == 0 || s.lastA < end-time.Second) && !s.stalled {
+		s.stalled = true // failed: the next Sync restores the stream's own sound
+		log.Printf("split: the sound stood %v while the picture played, at %v: Media Foundation plays the stream's own", splitMute, v.Round(time.Second))
+		return
 	}
 	// Behind, once it sounds, it skips ahead in what is open, which is
 	// quick; ahead, it opens again, and gets time to start.
@@ -132,8 +156,29 @@ func (s *splitAudio) close() {
 	}
 }
 
-// failed tells the split sound stopped short of its end.
+// playsAs says for app.log how l plays: the sound with the picture, or
+// apart from it, and where the sound is. Call it with l.mu held.
+func (l *Live) playsAs() string {
+	s := l.split
+	if s == nil {
+		return "the sound with the picture"
+	}
+	kind := "segment split"
+	if s.mp4 != nil {
+		kind = "MP4 split"
+	}
+	if s.p == nil {
+		return kind + ", its sound not started"
+	}
+	return fmt.Sprintf("%s, the sound at %v", kind, s.p.Position().Round(time.Millisecond))
+}
+
+// failed tells the split sound stopped short of its end, or stood while
+// the picture played.
 func (s *splitAudio) failed() bool {
+	if s.stalled {
+		return true
+	}
 	if s.mp4 != nil {
 		return s.mp4.failed.Load() || s.mp4.proxy != nil && s.mp4.proxy.failed.Load()
 	}
@@ -182,6 +227,9 @@ func (l *Live) restoreNative(old *ui.VideoPlayer, oldErr error) bool {
 	l.mu.Unlock()
 	VideoDiagf("split sound failed, restoring native playback")
 	oldPos := old.Position()
+	if s.split != nil {
+		s.split.restore() // before the player opens: its segments must have their sound
+	}
 	vp, err := openVideoURL(s.native)
 	if err != nil {
 		VideoDiagf("native playback: %v", err)

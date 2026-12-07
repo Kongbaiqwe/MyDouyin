@@ -62,6 +62,19 @@ type Config struct {
 	PlaybackConfigPublicKey string
 }
 
+// RelatedNovel describes the original Fanqie novel linked to a Hongguo series.
+// Status matches openhongguo's model.NovelStatus: 0 finished, 1 ongoing,
+// 3 updated today, and -1 when unknown or omitted.
+type RelatedNovel struct {
+	BookID     string   `json:"book_id,omitempty"`
+	Title      string   `json:"title,omitempty"`
+	ShortTitle string   `json:"short_title,omitempty"`
+	Status     int      `json:"status,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
+	Reads      int64    `json:"reads,omitempty"`
+	CoverURL   string   `json:"cover_url,omitempty"`
+}
+
 type Series struct {
 	ID            string
 	Title         string
@@ -80,6 +93,9 @@ type Series struct {
 	// PublishAt is when an upcoming series is announced to come out, as the
 	// 上新 calendar gives it; zero elsewhere.
 	PublishAt time.Time
+	// RelatedNovel is the original Fanqie novel adapted into this series,
+	// populated on series detail responses when Hongguo provides one.
+	RelatedNovel *RelatedNovel `json:"related_novel,omitempty"`
 }
 
 func (s Series) IsUpcoming() bool {

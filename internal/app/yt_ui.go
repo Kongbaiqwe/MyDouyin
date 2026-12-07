@@ -232,7 +232,7 @@ func (a *app) ytErrorBanner(c *ui.Context, key, msg string, onRetry func()) {
 		Background(pal.raised).Border(1, pal.accent.Alpha(0.32)).Children(func() {
 		ui.Text(c, tl(msg)).FontSize(13).TextColor(pal.text).MaxLines(3).Grow(1).Shrink(1).MinWidth(0)
 		if ui.Button(c.Key("yt-proxy-cfg:"+key), tl("代理设置")).Clicked() {
-			a.openSettings(settingsAccount)
+			a.openSettings(settingsGeneral)
 		}
 		if ui.Button(c.Key("yt-retry:"+key), tl("重试")).Clicked() && onRetry != nil {
 			onRetry()

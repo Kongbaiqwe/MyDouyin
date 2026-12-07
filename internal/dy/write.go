@@ -155,7 +155,91 @@ var (
 	errNoWeb = errors.New("要先扫码登录抖音")
 	// ErrNeedLogin is a write Douyin refused for want of a login.
 	ErrNeedLogin = errors.New("抖音说没登录，请重新扫码登录")
+	// ErrVerifyPassport is a write Douyin's gateway held for the account's
+	// identity verification (短信 or 扫码): HTTP 200, an empty body, and
+	// x-tt-verify-passport-decision with account_flow "verify" (#260).
+	// Retrying from the hidden page only meets it again: the user has to
+	// pass it in a page they see.
+	ErrVerifyPassport = errors.New("抖音要求先完成身份验证（短信或扫码）")
 )
+
+// PassportError is ErrVerifyPassport with the write it held, which Resend
+// sends again once the verification is up in a page the user sees.
+type PassportError struct {
+	Scene string // the endpoint Douyin verifies for, as its decision names it
+	c     *Client
+	js    string
+}
+
+func (e *PassportError) Error() string        { return ErrVerifyPassport.Error() }
+func (e *PassportError) Is(target error) bool { return target == ErrVerifyPassport }
+
+// Resend sends the held write once more from the page, as it is now, and
+// returns Douyin's answer when it took it. It does not wait for writeGate:
+// it runs while the verification panel holds the page, and Douyin's SDK
+// may keep the fetch pending until the user is through, as long as ctx.
+func (e *PassportError) Resend(ctx context.Context) ([]byte, error) {
+	if e.c.web == nil {
+		return nil, errNoWeb
+	}
+	b, err := e.c.web.Eval(ctx, e.js)
+	if err != nil {
+		return nil, err
+	}
+	r, err := parseWriteReply(b)
+	if err != nil {
+		return nil, err
+	}
+	text, err := r.outcome()
+	switch pe, _ := err.(*PassportError); {
+	case err == nil:
+		e.c.syncCookies()
+	case pe != nil:
+		pe.c, pe.js = e.c, e.js
+	case err == errRetry:
+		err = fmt.Errorf("抖音没接受（HTTP %d）：%.200s", r.HTTP, r.Text)
+	}
+	return text, err
+}
+
+// writeReply is what the page reports of a write's answer: only the
+// reply's own status_code counts, it may nest others, as
+// user_collect_count's.
+type writeReply struct {
+	HTTP     int
+	Code     *int
+	Text     string
+	Passport string // x-tt-verify-passport-decision, when Douyin sent one
+}
+
+func parseWriteReply(b []byte) (writeReply, error) {
+	var r writeReply
+	err := json.Unmarshal(b, &r)
+	return r, err
+}
+
+// outcome is the reply's text when Douyin took the write, or why not;
+// errRetry for an answer worth trying again.
+func (r writeReply) outcome() ([]byte, error) {
+	switch {
+	case r.HTTP == 200 && r.Code != nil && *r.Code == 0:
+		return []byte(r.Text), nil
+	case r.Code != nil && *r.Code == 8:
+		return nil, ErrNeedLogin
+	}
+	var d struct {
+		Flow  string `json:"account_flow"`
+		Event struct {
+			Scene string `json:"verify_scene"`
+		} `json:"event_params"`
+	}
+	if r.Passport != "" && json.Unmarshal([]byte(r.Passport), &d) == nil && d.Flow == "verify" {
+		return nil, &PassportError{Scene: d.Event.Scene}
+	}
+	return nil, errRetry
+}
+
+var errRetry = errors.New("retry")
 
 const (
 	form      = "application/x-www-form-urlencoded; charset=UTF-8"
@@ -202,18 +286,15 @@ func (c *Client) sendResult(endpoint, query, body, typ string, tries int, intera
 		u += "&" + query
 	}
 	args, _ := json.Marshal([]string{u, typ, body})
+	// Douyin exposes x-tt-verify-passport-decision to the page across
+	// origins (#260's log read it so).
 	js := "const [u, type, body] = " + string(args) + `;
 const r = await fetch(u, { method: "POST", credentials: "include", headers: { "content-type": type }, body });
 const t = await r.text();
 let code = null;
 try { code = JSON.parse(t).status_code; } catch {}
-return { http: r.status, code, text: code === 0 ? t : t.slice(0, 300) };`
-	// Only the reply's own status_code counts: it may nest others, as user_collect_count's.
-	var r struct {
-		HTTP int
-		Code *int
-		Text string
-	}
+return { http: r.status, code, text: code === 0 ? t : t.slice(0, 300), passport: r.headers.get("x-tt-verify-passport-decision") || "" };`
+	var r writeReply
 	for try := range tries {
 		if try > 0 {
 			time.Sleep(time.Second) // a page just loaded may sign only once its scripts settle
@@ -223,17 +304,23 @@ return { http: r.status, code, text: code === 0 ? t : t.slice(0, 300) };`
 		b, err = c.web.Eval(ctx, js)
 		cancel()
 		if err == nil {
-			err = json.Unmarshal(b, &r)
+			r, err = parseWriteReply(b)
 		}
-		switch {
-		case err != nil:
-		case r.HTTP == 200 && r.Code != nil && *r.Code == 0:
+		if err != nil {
+			continue
+		}
+		text, out := r.outcome()
+		switch pe, _ := out.(*PassportError); {
+		case out == nil:
 			if syncCookie {
 				c.syncCookies()
 			}
-			return []byte(r.Text), nil
-		case r.Code != nil && *r.Code == 8:
-			return nil, ErrNeedLogin
+			return text, nil
+		case pe != nil:
+			pe.c, pe.js = c, js
+			return nil, pe
+		case out != errRetry:
+			return nil, out
 		}
 	}
 	if err != nil {
@@ -414,6 +501,12 @@ func (c *Client) SetFollowed(uid, _ string, on bool) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return FollowStatus(b, on)
+}
+
+// FollowStatus is the follow_status Douyin's answer to commit/follow/user
+// gives, checked against on, what was asked.
+func FollowStatus(b []byte, on bool) (int, error) {
 	var r struct {
 		Follow *int `json:"follow_status"`
 	}

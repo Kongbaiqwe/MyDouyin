@@ -1,6 +1,7 @@
 package dy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -175,5 +176,27 @@ func TestUploadToImageXEndToEnd(t *testing.T) {
 	want := CommentImage{URI: "tos-cn-i-abc/0123", Width: 640, Height: 480, Format: "jpeg"}
 	if got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+// #260: a comment held for identity verification is ErrVerifyPassport, sent
+// once; resent once passed, it is the comment Douyin made.
+func TestPublishCommentHeldForPassportVerification(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	w := &fakeWeb{replies: []string{`{"http":200,"code":null,"text":"","passport":"{\"account_flow\":\"verify\"}"}`,
+		`{"http":200,"code":0,"text":"{\"status_code\":0,\"comment\":{\"cid\":\"c9\",\"text\":\"hi\"}}"}`}}
+	c := &Client{}
+	c.SetWeb(w)
+	_, err := c.PublishComment(PublishCommentReq{VideoID: "v1", Text: "hi"})
+	var pe *PassportError
+	if !errors.As(err, &pe) || len(w.scripts) != 1 {
+		t.Fatalf("held comment: %v after %d sends", err, len(w.scripts))
+	}
+	b, err := pe.Resend(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cm, err := PublishedComment(b); err != nil || cm.ID != "c9" || cm.Text != "hi" || w.scripts[1] != w.scripts[0] {
+		t.Fatalf("resent comment: %+v %v", cm, err)
 	}
 }

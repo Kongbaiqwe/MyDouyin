@@ -125,10 +125,11 @@ func (a *app) installUpdate() {
 	}
 	u.busy, u.progress, u.err, u.dismissed = true, 0, "", false
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-		defer cancel()
+		// No deadline over the whole install: on a slow network a download
+		// that keeps arriving may take longer than any fixed one (#286).
+		// mygo gives up on headers that do not come and on a body that stops.
 		shown := -1
-		err := r.install(ctx, func(done, total int64) {
+		err := r.install(context.Background(), func(done, total int64) {
 			if total <= 0 {
 				return
 			}

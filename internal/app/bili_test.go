@@ -57,10 +57,11 @@ type stubBiliService struct {
 	postCommentFn   func(ctx context.Context, aid, rootRPID, parentRPID int64, message string) (bili.Comment, error)
 	likeCommentFn   func(ctx context.Context, aid, rpid int64, like bool) error
 	sendDanmakuFn   func(ctx context.Context, aid, cid int64, at time.Duration, text string, color uint32, mode int) (int64, error)
-	reportProgFn    func(ctx context.Context, aid, cid int64, progress time.Duration) error
+	reportProgFn    func(ctx context.Context, w bili.WatchProgress) error
 
 	// Phase 3 hooks
-	dynamicFn       func(ctx context.Context, offset string) (bili.DynamicPage, error)
+	dynamicFn       func(ctx context.Context, q bili.DynamicQuery) (bili.DynamicPage, error)
+	dynamicUpsFn    func(ctx context.Context) ([]bili.DynamicUp, error)
 	historyFn       func(ctx context.Context, cursor bili.HistoryCursor) (bili.HistoryPage, error)
 	favResourcesFn  func(ctx context.Context, folderID int64, page int) ([]bili.Video, bool, error)
 	watchLaterFn    func(ctx context.Context) ([]bili.Video, error)
@@ -79,6 +80,9 @@ type stubBiliService struct {
 	sendLiveDMFn    func(ctx context.Context, roomID int64, msg string) error
 	pgcIndexFn      func(ctx context.Context, seasonType int, page int) ([]bili.PGCSeason, bool, error)
 	pgcDetailFn     func(ctx context.Context, seasonID, epID int64) (bili.PGCSeason, error)
+	pgcStatusFn     func(ctx context.Context, seasonID int64) (bili.PGCUserStatus, error)
+	pgcFollowsFn    func(ctx context.Context, list, page int) ([]bili.PGCSeason, bool, error)
+	followPGCFn     func(ctx context.Context, seasonID int64, follow bool) error
 	pgcPlayURLFn    func(ctx context.Context, epID, cid int64, qn int) (bili.Playback, error)
 
 	recommendFresh []int
@@ -433,24 +437,34 @@ func (s *stubBiliService) SendDanmaku(ctx context.Context, aid, cid int64, at ti
 	return 1, nil
 }
 
-func (s *stubBiliService) ReportProgress(ctx context.Context, aid, cid int64, progress time.Duration) error {
+func (s *stubBiliService) ReportProgress(ctx context.Context, w bili.WatchProgress) error {
 	s.mu.Lock()
 	fn := s.reportProgFn
 	s.mu.Unlock()
 	if fn != nil {
-		return fn(ctx, aid, cid, progress)
+		return fn(ctx, w)
 	}
 	return nil
 }
 
-func (s *stubBiliService) DynamicVideos(ctx context.Context, offset string) (bili.DynamicPage, error) {
+func (s *stubBiliService) DynamicVideos(ctx context.Context, q bili.DynamicQuery) (bili.DynamicPage, error) {
 	s.mu.Lock()
 	fn := s.dynamicFn
 	s.mu.Unlock()
 	if fn != nil {
-		return fn(ctx, offset)
+		return fn(ctx, q)
 	}
 	return bili.DynamicPage{}, nil
+}
+
+func (s *stubBiliService) DynamicUps(ctx context.Context) ([]bili.DynamicUp, error) {
+	s.mu.Lock()
+	fn := s.dynamicUpsFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return nil, nil
 }
 
 func (s *stubBiliService) History(ctx context.Context, cursor bili.HistoryCursor) (bili.HistoryPage, error) {
@@ -638,6 +652,36 @@ func (s *stubBiliService) PGCSeasonDetail(ctx context.Context, seasonID, epID in
 		return fn(ctx, seasonID, epID)
 	}
 	return bili.PGCSeason{SeasonID: seasonID}, nil
+}
+
+func (s *stubBiliService) PGCUserStatus(ctx context.Context, seasonID int64) (bili.PGCUserStatus, error) {
+	s.mu.Lock()
+	fn := s.pgcStatusFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, seasonID)
+	}
+	return bili.PGCUserStatus{}, nil
+}
+
+func (s *stubBiliService) PGCFollows(ctx context.Context, list, page int) ([]bili.PGCSeason, bool, error) {
+	s.mu.Lock()
+	fn := s.pgcFollowsFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, list, page)
+	}
+	return nil, false, nil
+}
+
+func (s *stubBiliService) FollowPGC(ctx context.Context, seasonID int64, follow bool) error {
+	s.mu.Lock()
+	fn := s.followPGCFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, seasonID, follow)
+	}
+	return nil
 }
 
 func (s *stubBiliService) PGCPlayURL(ctx context.Context, epID, cid int64, qn int) (bili.Playback, error) {
@@ -1260,7 +1304,7 @@ func TestBiliPhase3DynamicMineSpacePGCAndLive(t *testing.T) {
 		loggedIn: true,
 		account:  bili.Account{MID: 77, Name: "小明", Level: 6, VIPType: 2},
 	}
-	svc.dynamicFn = func(context.Context, string) (bili.DynamicPage, error) {
+	svc.dynamicFn = func(context.Context, bili.DynamicQuery) (bili.DynamicPage, error) {
 		return bili.DynamicPage{Items: []bili.Video{{BVID: "BV1dyn000001", CID: 11, Title: "动态新片", Owner: bili.Author{MID: 99, Name: "影视飓风"}}}}, nil
 	}
 	svc.historyFn = func(context.Context, bili.HistoryCursor) (bili.HistoryPage, error) {

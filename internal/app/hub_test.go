@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ func newHubApp(t *testing.T) *app {
 	a.newHGService = func(hg.Config) (hg.Service, error) { return &fakeHGService{}, nil }
 	a.newBiliService = func(bili.Config) bili.Service { return &stubBiliService{} }
 	a.newYTService = func(yt.Config) yt.Service { return &stubYTService{} }
+	a.newFQService = newOfflineFQService
 	tt, err := tiktok.New()
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +255,7 @@ func TestHubSearchReachesModesNeverEntered(t *testing.T) {
 	for _, p := range a.hubProviders() {
 		sources = append(sources, p.Source())
 	}
-	want := []hub.Source{hub.Douyin, hub.Hongguo, hub.TikTok, hub.Bili, hub.YouTube}
+	want := []hub.Source{hub.Douyin, hub.Hongguo, hub.TikTok, hub.Bili, hub.YouTube, hub.Fanqie}
 	if !slices.Equal(sources, want) || !slices.Equal(hub.Sources(), want) {
 		t.Fatalf("provider sources = %v, Hub sources = %v; want %v", sources, hub.Sources(), want)
 	}
@@ -540,5 +542,66 @@ func TestHubForgetPausedYouTubeDoesNotResurrectOnReopen(t *testing.T) {
 	got := a.hub.Recent(0)
 	if len(got) != 1 || got[0].ID != "yt1" || got[0].Progress != 35*time.Second {
 		t.Fatalf("resumed local log = %+v", got)
+	}
+}
+
+func TestHubFanqieFormattingAndNoClock(t *testing.T) {
+	if !hubPortrait(hub.Fanqie) {
+		t.Fatal("hubPortrait(hub.Fanqie) = false, want true")
+	}
+	if got := hubSourceColor(hub.Fanqie); got != fanqieAccent {
+		t.Fatalf("hubSourceColor(hub.Fanqie) = %v, want fanqieAccent", got)
+	}
+	if got := modeHubSource(modeFanqie); got != hub.Fanqie {
+		t.Fatalf("modeHubSource(modeFanqie) = %v, want hub.Fanqie", got)
+	}
+
+	it := hub.Item{
+		Source:   hub.Fanqie,
+		ID:       "7143038691944959011",
+		Title:    "十日终焉",
+		Author:   "杀虫队队员",
+		Episode:  5,
+		Ref:      7143038691944959005,
+		Duration: 90 * time.Second, // even if malformed data carried clocks, Fanqie must never render them
+		Progress: 90 * time.Second,
+	}
+	if got := hubItemSub(it); got != "杀虫队队员 · 第 5 章" {
+		t.Fatalf("hubItemSub = %q, want %q", got, "杀虫队队员 · 第 5 章")
+	}
+	if got := hubItemSub(hub.Item{Source: hub.Fanqie, ID: "1", Episode: 5}); got != "第 5 章" {
+		t.Fatalf("hubItemSub without author = %q, want %q", got, "第 5 章")
+	}
+	if got := hubProgressText(it); got != "" {
+		t.Fatalf("hubProgressText(Fanqie) = %q, want empty", got)
+	}
+
+	a := newHubApp(t)
+	a.hub.Record(it)
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("历史"); err != nil {
+		t.Fatal(err)
+	}
+	drainPost(t, a)
+	tt.Frame()
+	texts := tt.Texts()
+	panelIdx := slices.Index(texts, "观看历史")
+	if panelIdx < 0 {
+		t.Fatalf("hub panel header missing: %q", texts)
+	}
+	panelTexts := texts[panelIdx:]
+	if !slices.Contains(panelTexts, "十日终焉") || !slices.Contains(panelTexts, "番茄 · 杀虫队队员 · 第 5 章") {
+		t.Fatalf("missing Fanqie chapter text: %q", panelTexts)
+	}
+	for _, s := range panelTexts {
+		for _, bad := range []string{"第 5 集", "00:00", "01:30", "已看完"} {
+			if strings.Contains(s, bad) {
+				t.Fatalf("unexpected video-clock/episode text %q in panel texts %q", bad, panelTexts)
+			}
+		}
+	}
+	if a.hubImages(hub.Fanqie) == nil || a.hubImages(hub.Fanqie) != a.fq.img {
+		t.Fatalf("hubImages(hub.Fanqie) did not return a.fq.img after hubEnsureWatched")
 	}
 }

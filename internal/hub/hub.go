@@ -20,9 +20,10 @@ const (
 	TikTok  Source = "tiktok"
 	Bili    Source = "bili"
 	YouTube Source = "youtube"
+	Fanqie  Source = "fanqie"
 )
 
-var allSources = []Source{Douyin, Hongguo, TikTok, Bili, YouTube}
+var allSources = []Source{Douyin, Hongguo, TikTok, Bili, YouTube, Fanqie}
 
 // Sources is every mode the hub can list, in the order the UI shows them.
 func Sources() []Source { return slices.Clone(allSources) }
@@ -43,6 +44,8 @@ func (s Source) Label() string {
 		return "YouTube"
 	case Douyin:
 		return "抖音"
+	case Fanqie:
+		return "番茄"
 	}
 	return ""
 }

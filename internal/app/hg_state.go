@@ -262,6 +262,7 @@ type hgApp struct {
 	hot          hg.HotSearch
 	hotLoaded    bool
 	hotLoading   bool
+	hotFailed    bool // waits for hgRetryIfErrored, not the next frame
 	sugs         []string
 	sugFor       string
 	sugSeq       int
@@ -563,6 +564,10 @@ func (a *app) hgRetryIfErrored() {
 		return
 	}
 	h := a.hg
+	if h.hotFailed {
+		h.hotFailed, h.hotAttempted = false, false
+		a.hgLoadHotSearch()
+	}
 	if p := h.top(); p != nil {
 		switch p.kind {
 		case hgPageSearch:
@@ -681,7 +686,7 @@ func (a *app) hgLoadDiscover(channel string, reset bool) {
 
 func (a *app) hgLoadHotSearch() {
 	h := a.hg
-	if !a.hgSearchAvailable() || h.svc == nil || h.hotLoaded || h.hotLoading || h.hotAttempted {
+	if !a.hgSearchAvailable() || h.svc == nil || h.hotLoaded || h.hotLoading || h.hotAttempted || h.hotFailed {
 		return
 	}
 	h.hotAttempted, h.hotLoading = true, true
@@ -695,6 +700,7 @@ func (a *app) hgLoadHotSearch() {
 				return
 			}
 			h.hotLoading = false
+			h.hotFailed = err != nil
 			if err == nil {
 				h.hot = hot
 				h.hotLoaded = true
@@ -753,6 +759,16 @@ func (a *app) hgSearchAvailable() bool {
 }
 
 func (a *app) hgSearch(query string) {
+	a.hgSearchWithFilter(query, hg.SearchAll, false)
+}
+
+// hgSearchFiltered opens hgPageSearch directly on filter without dispatching an
+// intermediate hg.SearchAll request first.
+func (a *app) hgSearchFiltered(query string, filter hg.SearchFilter) {
+	a.hgSearchWithFilter(query, filter, true)
+}
+
+func (a *app) hgSearchWithFilter(query string, filter hg.SearchFilter, forceFilter bool) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		a.hgClearSearch()
@@ -773,6 +789,9 @@ func (a *app) hgSearch(query string) {
 		h.findSearch = p
 	}
 	p.query = q
+	if forceFilter {
+		p.searchFilter = filter
+	}
 	a.hgLoadSearch(p, true)
 }
 
@@ -1555,6 +1574,13 @@ func mergeHGSeries(base, detail hg.Series) hg.Series {
 	}
 	if len(detail.Tags) > 0 {
 		out.Tags = detail.Tags
+	}
+	if detail.RelatedNovel != nil {
+		rn := *detail.RelatedNovel
+		if len(detail.RelatedNovel.Tags) > 0 {
+			rn.Tags = append([]string(nil), detail.RelatedNovel.Tags...)
+		}
+		out.RelatedNovel = &rn
 	}
 	return out
 }

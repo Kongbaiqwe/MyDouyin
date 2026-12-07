@@ -96,7 +96,7 @@ func TestHGRecommendationKeysWheelAndEpisodeButtons(t *testing.T) {
 	tt.Wheel(420, 380, 0, 40)
 	ready("103", 0)
 
-	if err := tt.Click("第三部"); err != nil {
+	if err := tt.Click("看完整"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

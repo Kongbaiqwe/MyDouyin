@@ -872,10 +872,10 @@ func TestLivePhotoPausesWithSlideshow(t *testing.T) {
 	tt.Frame()
 	together("Space again", true)
 	tt.ClickAt(400, 300)
-	tt.Frame()
+	tt.Advance(time.Second) // past a double click
 	together("a press on the picture", false)
 	tt.ClickAt(400, 300)
-	tt.Frame()
+	tt.Advance(time.Second)
 	together("another press", true)
 	tt.Move(500, 300)
 	tt.Frame()

@@ -103,3 +103,80 @@ func TestUpdatePillAndDialog(t *testing.T) {
 		t.Fatal("dismissed update pill should hide until next check")
 	}
 }
+
+// A download on a slow network is never cut off by a deadline over the whole
+// install, which ended a 12 MB update as context deadline exceeded (#286).
+func TestUpdateInstallHasNoTotalDeadline(t *testing.T) {
+	t.Parallel()
+	a := &app{posted: make(chan func(), 8)}
+	deadline := make(chan bool, 1)
+	a.upd.found = &release{Version: "9.9.9", install: func(ctx context.Context, _ func(done, total int64)) error {
+		_, ok := ctx.Deadline()
+		deadline <- ok
+		return nil
+	}}
+	a.installUpdate()
+	select {
+	case ok := <-deadline:
+		if ok {
+			t.Fatal("installing has a deadline: a slow download that keeps arriving gets cut off")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("install never ran")
+	}
+}
+
+// 后台下载 puts the dialog away while the download goes on in the pill; once
+// installed the app waits to be relaunched instead of cutting the video off
+// (#131).
+func TestUpdateDownloadsBehindTheVideo(t *testing.T) {
+	t.Parallel()
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	tt := newTester(a)
+	pump := func(what string) {
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: nothing came back", what)
+		}
+		tt.Frame()
+	}
+	halfway := make(chan bool)
+	a.upd.check = func(context.Context) (*release, error) {
+		return &release{Version: "9.9.9", install: func(_ context.Context, progress func(done, total int64)) error {
+			progress(50, 100)
+			<-halfway
+			return nil
+		}}, nil
+	}
+	a.checkUpdate(false)
+	pump("the check")
+	a.upd.dialogOpen = true
+	tt.Frame()
+	if err := tt.Click("更新并重启"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	pump("the progress")
+	if err := tt.Click("后台下载"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.upd.dialogOpen || !tt.HasText("下载 50%") {
+		t.Fatalf("后台下载 should close the dialog and keep the progress in the pill: open %v, texts %q", a.upd.dialogOpen, tt.Texts())
+	}
+
+	close(halfway)
+	pump("the install")
+	if !a.upd.ready || a.upd.dialogOpen || !tt.HasText("重启更新") {
+		t.Fatalf("installed behind the video, it should wait for a relaunch: ready %v, texts %q", a.upd.ready, tt.Texts())
+	}
+	if err := tt.Click("有新版本 v9.9.9"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("v9.9.9 已下载好") || !tt.HasText("立即重启") || !tt.HasText("稍后重启") {
+		t.Fatalf("the dialog should offer the relaunch: %q", tt.Texts())
+	}
+}

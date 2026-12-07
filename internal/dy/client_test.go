@@ -553,10 +553,10 @@ func (v verifyRT) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 // An answer held back for Douyin's verification is ErrVerify. Replies held
-// back before the page passed are ErrVerify without asking the page: its
-// hidden, 0x0 view would mount the captcha there, born with no size, and
-// fail it (#34). Once the page passed, the page is asked from then on, the
-// client not.
+// back from the client are asked of the page, which may have passed the
+// verification in a run before (#256): its answer comes without the
+// verification shown, and the page is asked from then on, the client not.
+// Held back in the page too, they are ErrVerify, for the app to show it.
 func TestVerifyHeldBack(t *testing.T) {
 	usePersistentTestConfig(t)
 	n := 0
@@ -566,16 +566,25 @@ func TestVerifyHeldBack(t *testing.T) {
 	if _, err := c.call("GET", "/aweme/v1/web/comment/list/", "", ""); !errors.Is(err, ErrVerify) {
 		t.Fatalf("call: %v", err)
 	}
+	if _, err := c.Replies("1", "2")(); !errors.Is(err, ErrVerify) {
+		t.Fatalf("held back, no page: %v", err)
+	}
 	w := &fakeWeb{replies: []string{reply(`{"status_code":0,"comments":[{"cid":"r1","text":"回复一"}],"cursor":1,"has_more":0}`)}}
 	c.SetWeb(w)
-	if _, err := c.Replies("1", "2")(); !errors.Is(err, ErrVerify) || len(w.scripts) != 0 {
-		t.Fatalf("held back, not passed yet: %v, the page asked %d times", err, len(w.scripts))
-	}
-	c.KeepReplyPage() // what the app does once the page passed
 	sent := n
 	rs, err := c.Replies("1", "2")()
-	if err != nil || len(rs) != 1 || rs[0].Text != "回复一" || n != sent || !strings.Contains(w.scripts[0], "/comment/list/reply/") {
-		t.Fatalf("passed in the page: %v %v, the client asked %d times more", rs, err, n-sent)
+	if err != nil || len(rs) != 1 || rs[0].Text != "回复一" || n != sent+1 || !strings.Contains(w.scripts[0], "/comment/list/reply/") {
+		t.Fatalf("passed in the page before: %v %v, the client asked %d times", rs, err, n-sent)
+	}
+	sent = n
+	if _, err := c.Replies("1", "3")(); err != nil || n != sent || len(w.scripts) != 2 {
+		t.Fatalf("next replies: %v, the client asked %d times, the page %d", err, n-sent, len(w.scripts))
+	}
+
+	c.ResetReplyPage()
+	w.replies, w.scripts = []string{`{"http":200,"text":"","verify":true}`}, nil
+	if _, err := c.Replies("1", "2")(); !errors.Is(err, ErrVerify) || len(w.scripts) != 1 {
+		t.Fatalf("held back in the page too: %v, the page asked %d times", err, len(w.scripts))
 	}
 }
 
@@ -865,10 +874,10 @@ func TestRepliesRecoverAfterCooldownAndReset(t *testing.T) {
 		t.Fatalf("after cooldown: rs=%+v err=%v direct=%d scripts=%d", rs, err, directCalls, len(w.scripts))
 	}
 
-	// Held back again past the cooldown: the page has to pass again first.
+	// Held back again past the cooldown: the page, which passed, answers (#256).
 	holdBack = true
-	if _, err := c.Replies("1", "2")(); !errors.Is(err, ErrVerify) || len(w.scripts) != 2 {
-		t.Fatalf("held back past the cooldown: %v, scripts=%d", err, len(w.scripts))
+	if rs, err := c.Replies("1", "2")(); err != nil || len(rs) != 1 || rs[0].Text != "网页回复" || len(w.scripts) != 3 {
+		t.Fatalf("held back past the cooldown: %+v %v, scripts=%d", rs, err, len(w.scripts))
 	}
 	holdBack = false
 	c.KeepReplyPage()

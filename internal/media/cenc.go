@@ -2030,6 +2030,51 @@ func parseSingleByteRange(hdr string, total int64) (start, end int64, partial, o
 	return s, e, true, true
 }
 
+// openRange reads the bytes from..end as serve gives them, decrypted, for
+// the MP4 split's readers (#223).
+func (p *cencPlan) openRange(ctx context.Context, from, end int64) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, end))
+	pr, pw := io.Pipe()
+	w := &pipeResponse{header: http.Header{}, body: pw, status: make(chan int, 1)}
+	go func() {
+		p.serve(ctx, w, req)
+		w.WriteHeader(http.StatusInternalServerError) // serve wrote nothing
+		pw.Close()
+	}()
+	if status := <-w.status; status != http.StatusPartialContent {
+		msg, _ := io.ReadAll(io.LimitReader(pr, 512))
+		pr.Close()
+		return nil, fmt.Errorf("media: decrypted range %d-%d: HTTP %d %s", from, end, status, bytes.TrimSpace(msg))
+	}
+	return pr, nil
+}
+
+// pipeResponse is the http.ResponseWriter openRange runs serve with.
+type pipeResponse struct {
+	header http.Header
+	body   *io.PipeWriter
+	status chan int // the first status written
+	sent   bool
+}
+
+func (w *pipeResponse) Header() http.Header { return w.header }
+
+func (w *pipeResponse) WriteHeader(status int) {
+	if !w.sent {
+		w.sent = true
+		w.status <- status
+	}
+}
+
+func (w *pipeResponse) Write(b []byte) (int, error) {
+	w.WriteHeader(http.StatusOK)
+	return w.body.Write(b)
+}
+
 func (p *cencPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

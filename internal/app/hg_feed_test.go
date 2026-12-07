@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/egoist/mygo/ui"
 	"io"
 	"os"
 	"path/filepath"
@@ -811,4 +812,54 @@ func TestHGFeedKeepsCachedPlaybackWhenLiveRefreshFails(t *testing.T) {
 	hgFeedWait(t, a, func() bool {
 		return a.hg.player.series.ID == "cached-2" && a.hg.player.pl.vp != nil
 	})
+}
+
+// 看完整 (#251) leaves 刷剧 for the drama's 详情, where any episode plays and
+// ↓ no longer moves to another drama; Back comes back to 刷剧 on that drama.
+func TestHGFeedWatchWholeOpensDetailAndComesBack(t *testing.T) {
+	t.Parallel()
+	svc := &stubHGService{
+		discoverFn: func(_ context.Context, channel, _ string) (hg.Page[hg.Series], error) {
+			if channel != "推荐" {
+				return hg.Page[hg.Series]{}, nil
+			}
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "s1", Title: "逆袭龙王"}, {ID: "s2", Title: "太奶奶驾到"}, {ID: "s3", Title: "闪婚总裁"}}}, nil
+		},
+		episodesFn: func(_ context.Context, id string) ([]hg.Episode, error) {
+			return []hg.Episode{{ID: id + "-1", Index: 1}, {ID: id + "-2", Index: 2}}, nil
+		},
+	}
+	a, tt := newHGTestApp(t, svc)
+	a.switchMode(modeHongguo)
+	a.hgSelectRoot(hgRootDiscover)
+	tt.Frame()
+	if err := tt.Click("刷剧"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	playing := func() string {
+		if hp := a.hg.player; hp != nil && hp.feed != nil && a.hgPlaying() && len(hp.episodes) > 0 {
+			return hp.series.ID
+		}
+		return ""
+	}
+	waitUntil(t, a, tt, "a drama playing in 刷剧", func() bool { return playing() != "" })
+	drama := playing()
+
+	tt.Move(400, 200) // the top bar shows
+	tt.Frame()
+	if err := tt.Click("看完整"); err != nil {
+		t.Fatalf("%v: %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if top := a.hg.top(); top == nil || top.kind != hgPageDetail || top.seriesID != drama || a.hg.player != nil {
+		t.Fatalf("看完整 on %s: page %+v, player %v", drama, top, a.hg.player != nil)
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	waitUntil(t, a, tt, "刷剧 on the same drama after Back", func() bool { return playing() == drama })
+	if a.hg.root != hgRootFeed {
+		t.Fatalf("Back from 看完整 left 刷剧 for root %v", a.hg.root)
+	}
 }

@@ -3,9 +3,11 @@ package bili
 import (
 	"context"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"douyin/internal/media"
 )
@@ -52,5 +54,49 @@ func TestPlayURLLoudness(t *testing.T) {
 		if pb.Loudness != want {
 			t.Errorf("%s: got %+v, want %+v", bvid, pb.Loudness, want)
 		}
+	}
+}
+
+// The player gives each stream 12 s and tries a track's CDN addresses one
+// after another in it. A CDN host that takes the connection and then says
+// nothing, in the TLS handshake or before the response, has to be given up
+// in under half of that, so that the next address still gets its turn when
+// two of them are dead (#271).
+func TestMediaClientGivesUpOnSilentCDNHost(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		var conns []net.Conn
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				for _, c := range conns {
+					c.Close()
+				}
+				return
+			}
+			conns = append(conns, conn)
+		}
+	}()
+	mc := New(Config{Direct: true}).MediaClient()
+	for _, scheme := range []string{"http", "https"} {
+		t.Run(scheme, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+ln.Addr().String()+"/v.m4s", nil)
+			start := time.Now()
+			resp, err := mc.Do(req)
+			if err == nil {
+				resp.Body.Close()
+				t.Fatal("a host that never answers gave a response")
+			}
+			if took := time.Since(start); took >= 6*time.Second {
+				t.Fatalf("gave up after %v, want under 6s: %v", took.Round(time.Millisecond), err)
+			}
+		})
 	}
 }

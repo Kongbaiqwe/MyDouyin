@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,6 +58,7 @@ func (c *Client) PGCIndex(ctx context.Context, seasonType int, page int) ([]PGCS
 			Badge:     strings.TrimSpace(it.Badge),
 			IndexShow: strings.TrimSpace(it.IndexShow),
 			Score:     strings.TrimSpace(string(it.Score)),
+			Kind:      seasonType,
 		})
 	}
 	return out, payload.HasNext == 1 && len(out) > 0, nil
@@ -92,6 +94,7 @@ func (c *Client) SearchPGC(ctx context.Context, keyword string, page int) ([]PGC
 				Cover          string    `json:"cover"`
 				IndexShow      string    `json:"index_show"`
 				SeasonTypeName string    `json:"season_type_name"`
+				SeasonType     flexInt64 `json:"season_type"`
 				Areas          string    `json:"areas"`
 				Desc           string    `json:"desc"`
 				MediaScore     *struct {
@@ -118,6 +121,7 @@ func (c *Client) SearchPGC(ctx context.Context, keyword string, page int) ([]PGC
 				Cover:      NormalizeImageURL(r.Cover),
 				IndexShow:  strings.TrimSpace(r.IndexShow),
 				SeasonType: strings.TrimSpace(r.SeasonTypeName),
+				Kind:       int(r.SeasonType),
 				Areas:      strings.TrimSpace(r.Areas),
 				Evaluate:   strings.TrimSpace(r.Desc),
 				Score:      score,
@@ -127,7 +131,7 @@ func (c *Client) SearchPGC(ctx context.Context, keyword string, page int) ([]PGC
 	}
 
 	var (
-		wg            sync.WaitGroup
+		wg               sync.WaitGroup
 		bgItems, ftItems []PGCSeason
 		bgMore, ftMore   bool
 		bgErr, ftErr     error
@@ -181,6 +185,11 @@ func (c *Client) PGCSeasonDetail(ctx context.Context, seasonID, epID int64) (PGC
 	if err := c.doRawJSON(ctx, c.baseURL+"/pgc/view/web/season", params, defaultReferer, cookie, &env); err != nil {
 		return PGCSeason{}, err
 	}
+	if env.Code == -404 && seasonID > 0 && epID > 0 {
+		// A stale season (older history saved the episode's aid there): the
+		// episode still names its season.
+		return c.PGCSeasonDetail(ctx, 0, epID)
+	}
 	if env.Code != 0 {
 		return PGCSeason{}, &apiError{Code: env.Code, Message: env.Message}
 	}
@@ -199,6 +208,7 @@ func (c *Client) PGCSeasonDetail(ctx context.Context, seasonID, epID int64) (PGC
 	var res struct {
 		SeasonID flexInt64 `json:"season_id"`
 		MediaID  flexInt64 `json:"media_id"`
+		Type     flexInt64 `json:"type"`
 		Title    string    `json:"title"`
 		Cover    string    `json:"cover"`
 		Evaluate string    `json:"evaluate"`
@@ -239,6 +249,7 @@ func (c *Client) PGCSeasonDetail(ctx context.Context, seasonID, epID int64) (PGC
 		Evaluate:  strings.TrimSpace(res.Evaluate),
 		Score:     score,
 		Areas:     strings.Join(areaNames, " / "),
+		Kind:      int(res.Type),
 	}
 	rawEps := res.Episodes
 	if len(rawEps) == 0 {
@@ -267,6 +278,174 @@ func (c *Client) PGCSeasonDetail(ctx context.Context, seasonID, epID int64) (PGC
 		})
 	}
 	return season, nil
+}
+
+// PGCUserStatus reads what Bilibili keeps of the signed-in viewer and a
+// season (/pgc/view/web/season/user/status): whether they follow it, and the
+// episode and second they last stopped at.
+func (c *Client) PGCUserStatus(ctx context.Context, seasonID int64) (PGCUserStatus, error) {
+	if seasonID <= 0 {
+		return PGCUserStatus{}, errors.New("bili: missing season_id")
+	}
+	if err := c.requireLogin(); err != nil {
+		return PGCUserStatus{}, err
+	}
+	var env struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Result  struct {
+			Follow   flexInt64       `json:"follow"`
+			Progress json.RawMessage `json:"progress"` // absent for a season never played
+		} `json:"result"`
+	}
+	params := map[string]string{"season_id": strconv.FormatInt(seasonID, 10)}
+	ref := "https://www.bilibili.com/bangumi/play/ss" + strconv.FormatInt(seasonID, 10)
+	if err := c.doRawJSON(ctx, c.baseURL+"/pgc/view/web/season/user/status", params, ref, c.cookieHeader(ctx), &env); err != nil {
+		return PGCUserStatus{}, err
+	}
+	if env.Code != 0 {
+		return PGCUserStatus{}, &apiError{Code: env.Code, Message: env.Message}
+	}
+	st := PGCUserStatus{Follow: env.Result.Follow == 1}
+	var p struct {
+		LastEPID flexInt64 `json:"last_ep_id"`
+		LastTime flexInt64 `json:"last_time"` // seconds; -1 watched through
+	}
+	if json.Unmarshal(env.Result.Progress, &p) == nil && p.LastEPID > 0 {
+		st.LastEPID = int64(p.LastEPID)
+		st.LastTime = time.Duration(int64(p.LastTime)) * time.Second
+	}
+	return st, nil
+}
+
+// PGCFollowAnime and PGCFollowShows are the two lists /x/space/bangumi/follow/list
+// keeps a viewer's follows in: 追番 (番剧, 国创) and 追剧 (电影, 电视剧, 纪录片, 综艺).
+const (
+	PGCFollowAnime = 1
+	PGCFollowShows = 2
+)
+
+// PGCFollowListOf is the follow list a season of kind (season_type) goes in.
+func PGCFollowListOf(kind int) int {
+	if kind == 0 || kind == 1 || kind == 4 {
+		return PGCFollowAnime
+	}
+	return PGCFollowShows
+}
+
+const pgcFollowPageSize = 30
+
+// PGCFollows is a page of the signed-in viewer's 追番 or 追剧 (list, one of
+// PGCFollowAnime and PGCFollowShows), newest followed first, and whether more
+// pages follow.
+func (c *Client) PGCFollows(ctx context.Context, list, page int) ([]PGCSeason, bool, error) {
+	if err := c.requireLogin(); err != nil {
+		return nil, false, err
+	}
+	mid := c.viewerMID()
+	if mid <= 0 {
+		return nil, false, errors.New("bili: 没有读到当前账号的 UID，请重新登录")
+	}
+	page = max(1, page)
+	params := map[string]string{
+		"vmid": strconv.FormatInt(mid, 10),
+		"type": itoa(list),
+		"pn":   itoa(page),
+		"ps":   itoa(pgcFollowPageSize),
+	}
+	ref := "https://space.bilibili.com/" + strconv.FormatInt(mid, 10) + "/bangumi"
+	data, _, err := c.getAPI(ctx, "/x/space/bangumi/follow/list", params, false, ref)
+	if err != nil {
+		return nil, false, err
+	}
+	var payload struct {
+		Total flexInt64 `json:"total"`
+		List  []struct {
+			SeasonID       flexInt64 `json:"season_id"`
+			MediaID        flexInt64 `json:"media_id"`
+			SeasonType     flexInt64 `json:"season_type"`
+			SeasonTypeName string    `json:"season_type_name"`
+			Title          string    `json:"title"`
+			Cover          string    `json:"cover"`
+			Badge          string    `json:"badge"`
+			Progress       string    `json:"progress"`
+			Evaluate       string    `json:"evaluate"`
+			NewEp          struct {
+				IndexShow string `json:"index_show"`
+			} `json:"new_ep"`
+			Rating *struct {
+				Score float64 `json:"score"`
+			} `json:"rating"`
+			Areas []struct {
+				Name string `json:"name"`
+			} `json:"areas"`
+		} `json:"list"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, false, err
+	}
+	out := make([]PGCSeason, 0, len(payload.List))
+	for _, it := range payload.List {
+		if it.SeasonID <= 0 {
+			continue
+		}
+		score := ""
+		if it.Rating != nil && it.Rating.Score > 0 {
+			score = strconv.FormatFloat(it.Rating.Score, 'f', 1, 64)
+		}
+		var areas []string
+		for _, a := range it.Areas {
+			if s := strings.TrimSpace(a.Name); s != "" {
+				areas = append(areas, s)
+			}
+		}
+		out = append(out, PGCSeason{
+			SeasonID:   int64(it.SeasonID),
+			MediaID:    int64(it.MediaID),
+			Title:      cleanHTMLText(it.Title),
+			Cover:      NormalizeImageURL(it.Cover),
+			Badge:      strings.TrimSpace(it.Badge),
+			IndexShow:  strings.TrimSpace(it.NewEp.IndexShow),
+			Score:      score,
+			Evaluate:   strings.TrimSpace(it.Evaluate),
+			Areas:      strings.Join(areas, " / "),
+			SeasonType: strings.TrimSpace(it.SeasonTypeName),
+			Kind:       int(it.SeasonType),
+			Progress:   strings.TrimSpace(it.Progress),
+		})
+	}
+	return out, int64(page*pgcFollowPageSize) < int64(payload.Total), nil
+}
+
+// FollowPGC follows (追番 / 追剧) or unfollows a season for the signed-in
+// viewer (/pgc/web/follow/add, /pgc/web/follow/del).
+func (c *Client) FollowPGC(ctx context.Context, seasonID int64, follow bool) error {
+	if err := c.requireLogin(); err != nil {
+		return err
+	}
+	if seasonID <= 0 {
+		return errors.New("bili: missing season_id")
+	}
+	path := "/pgc/web/follow/del"
+	if follow {
+		path = "/pgc/web/follow/add"
+	}
+	form := url.Values{"season_id": {strconv.FormatInt(seasonID, 10)}}
+	ref := "https://www.bilibili.com/bangumi/play/ss" + strconv.FormatInt(seasonID, 10)
+	_, _, err := c.postAPI(ctx, path, form, ref)
+	return err
+}
+
+// viewerMID is the signed-in viewer's mid: the account's, or the session
+// cookie's before the account was read.
+func (c *Client) viewerMID() int64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.session.Account.MID > 0 {
+		return c.session.Account.MID
+	}
+	n, _ := strconv.ParseInt(c.session.DedeUserID, 10, 64)
+	return n
 }
 
 // PGCPlayURL resolves playable DASH or durl media streams for a Bangumi / PGC
