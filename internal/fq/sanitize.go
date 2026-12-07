@@ -4,6 +4,7 @@
 package fq
 
 import (
+	"bytes"
 	stdhtml "html"
 	"strings"
 	"unicode"
@@ -101,7 +102,7 @@ func SanitizeChapterHTML(raw string) []string {
 	z := html.NewTokenizer(strings.NewReader(raw))
 	var (
 		out       []string
-		cur       strings.Builder
+		cur       bytes.Buffer
 		skipStack []string
 		inPara    int
 	)
