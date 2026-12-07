@@ -40,7 +40,7 @@ func (s *CueStore) Append(in ...Cue) int {
 		if c.End <= c.Start {
 			c.End = c.Start + 2*time.Second
 		}
-		if s.hasNearDuplicateLocked(c) {
+		if s.hasNearDuplicateLocked(c, !needsSort) {
 			continue
 		}
 		if n := len(s.cues); n > 0 && cueBefore(c, s.cues[n-1]) {
@@ -67,14 +67,21 @@ func cueBefore(a, b Cue) bool {
 	return a.End < b.End
 }
 
-func (s *CueStore) hasNearDuplicateLocked(c Cue) bool {
+func (s *CueStore) hasNearDuplicateLocked(c Cue, sorted bool) bool {
+	const window = 350 * time.Millisecond
+	// A batch can temporarily append out of order before Append sorts it.
+	// Restrict the cutoff to nonnegative offsets so the distance cannot wrap.
+	canStop := sorted && len(s.cues) > 0 && s.cues[0].Start >= 0 && c.Start >= 0
 	for i := len(s.cues) - 1; i >= 0; i-- {
 		cur := s.cues[i]
 		diff := cur.Start - c.Start
+		if canStop && diff < -window {
+			break
+		}
 		if diff < 0 {
 			diff = -diff
 		}
-		if diff <= 350*time.Millisecond && cur.Text == c.Text {
+		if diff <= window && cur.Text == c.Text {
 			if cur.Translated == "" && c.Translated != "" {
 				s.cues[i].Translated = c.Translated
 			}
