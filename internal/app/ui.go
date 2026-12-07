@@ -165,8 +165,10 @@ func (a *app) view(c *ui.Context) {
 		onArrow(c, ui.KeyUp, true, func() { a.biliStepPart(-1) })
 	}
 	c.OnShortcut(0, ui.KeyEscape, a.escape)
-	c.OnShortcut(0, ui.KeyBack, a.escape) // a mouse's back button
 	a.playerKeys(c, modalOpen || textFocused)
+	// A mouse's back button goes back, after the player's keys: bound to an
+	// action there (#331), the first shortcut registered takes it.
+	c.OnShortcut(0, ui.KeyBack, a.escape)
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
 		if !c.ShortcutRepeated() {
 			a.toggleAlwaysOnTop()
@@ -289,9 +291,7 @@ func (a *app) view(c *ui.Context) {
 			// before it may close a.sheet this frame (#299).
 			if sh := a.sheet; sh != nil && a.commentsBelow {
 				w, _ := a.roomSize(c)
-				a.belowSplit(c, "theater-comments", theaterMinH, func() { a.stage(c, p) }, func() {
-					ui.Row(c).Fill().Padding(0, 16, 16, 16).AlignItems(ui.Stretch).Children(func() { a.commentPanel(c, sh, w-32) })
-				})
+				a.theaterBelow(c, "theater-comments", func() { a.stage(c, p) }, func() { a.commentPanel(c, sh, w-32) })
 				return
 			}
 			ui.Row(c.Key("theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
@@ -315,7 +315,7 @@ func (a *app) view(c *ui.Context) {
 		ui.Row(c.Key("main-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c.Key("main")).Grow(1).Children(func() {
 				a.topBar(c, p)
-				ui.Column(c.Key("main-body")).Grow(1).PaddingStart(contentLeft).Children(func() {
+				ui.Column(c.Key("main-body")).Grow(1).PaddingStart(a.pageLeft()).Children(func() {
 					if !p.plays() {
 						switch {
 						case p == a.picks:
@@ -333,10 +333,17 @@ func (a *app) view(c *ui.Context) {
 						}
 					}
 					ui.Row(c).Grow(1).Padding(0, 16, 16, 0).Gap(16).AlignItems(ui.Stretch).Children(func() {
-						if sh := a.sheet; p.plays() && sh != nil && a.commentsBelow && a.notes == nil && a.dms == nil {
-							w, _ := a.roomSize(c)
-							a.belowSplit(c, "comments-below", 240, func() { a.stage(c, p) }, func() { a.commentPanel(c, sh, w-contentLeft-16) })
-							return
+						if p.plays() && a.commentsBelow && a.notes == nil && a.dms == nil {
+							stage := func() { a.stage(c, p) }
+							if sh := a.sheet; sh != nil {
+								w, _ := a.roomSize(c)
+								a.belowSplit(c, "comments-below", 240, stage, func() { a.commentPanel(c, sh, w-a.pageLeft()-16) })
+								return
+							}
+							if chat := a.liveChat; chat != nil && !chat.hidden && !a.clear {
+								a.belowSplit(c, "live-below", 240, stage, func() { a.liveMessagePanel(c, chat) })
+								return
+							}
 						}
 						switch {
 						case p.plays():
@@ -353,7 +360,7 @@ func (a *app) view(c *ui.Context) {
 							a.dmPanel(c, a.dms)
 						case a.sheet != nil && p.plays():
 							winW, _ := a.roomSize(c)
-							a.commentPanel(c, a.sheet, a.commentsSideW(winW, winW-contentLeft-16))
+							a.commentPanel(c, a.sheet, a.commentsSideW(winW, winW-a.pageLeft()-16))
 						case a.liveChat != nil && !a.liveChat.hidden && !a.clear:
 							a.liveMessagePanel(c, a.liveChat)
 						}
@@ -397,7 +404,9 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.brandMenu(c, a.brandMenuLeft())
 	px, _, over := root.PointerPosition()
-	a.edgeDock(c, px, over, a.showsPlayer() && !modalOpen && !a.brandMenuOpen)
+	// The left edge brings back the page's dock while it is away (#331),
+	// which 网页全屏 does not draw: the mode dock waits.
+	a.edgeDock(c, px, over, a.showsPlayer() && !modalOpen && !a.brandMenuOpen && (a.theater || !a.dockAway()))
 	a.modeDropZone(c)
 	if a.dragTrack.settle() {
 		c.Invalidate()
@@ -2407,12 +2416,13 @@ func panelBeside(winW, w float32) bool { return winW >= theaterVideoW+w+32 }
 // tabs and a comment or two (#207).
 const commentsMinH = 160
 
-// belowSplit lays stage over panel, the comments under the video while
-// 评论区位置 is 下方 (#207): the divider between them sizes the panel, its
-// height kept in a.commentsH, and a double click on it puts back the
-// default. stageMin is the least the video side keeps. The panel fills its
-// pane's width (commentPanel, biliDrawer): a width of its own, as the last
-// frame's, would hold the page that wide as the window narrows.
+// belowSplit lays stage over panel, the comments or live chat under the
+// video while 互动面板位置 is 下方 (#207, #325): the divider between them
+// sizes the panel, its height kept in a.commentsH for every mode, and a
+// double click on it puts back the default. stageMin is the least the video
+// side keeps. The panel fills its pane's width (panelWidth): a width of its
+// own, as the last frame's, would hold the page that wide as the window
+// narrows.
 func (a *app) belowSplit(c *ui.Context, key string, stageMin float32, stage func(), panel func()) {
 	_, roomH := a.roomSize(c)
 	def := max(commentsMinH, float32(math.Round(float64(roomH*0.42))))
@@ -2427,7 +2437,24 @@ func (a *app) belowSplit(c *ui.Context, key string, stageMin float32, stage func
 	}, func() {
 		ui.Row(c.Key(key + "-pane")).Fill().MinWidth(0).AlignItems(ui.Stretch).Children(panel)
 	}).SplitSecond().SplitReset(def).SplitLimits(ui.SplitLimits{FirstMin: stageMin, SecondMin: commentsMinH}).
-		SplitGap(12).Label(tl("评论区分隔条")).Grow(1).AlignSelf(ui.Stretch).MinWidth(0).MinHeight(0)
+		SplitGap(12).Label(tl("互动面板分隔条")).Grow(1).AlignSelf(ui.Stretch).MinWidth(0).MinHeight(0)
+}
+
+// theaterBelow is belowSplit in 网页全屏: the video over the panel, which
+// keeps 16 from the window's edges.
+func (a *app) theaterBelow(c *ui.Context, key string, stage, panel func()) {
+	a.belowSplit(c, key, theaterMinH, stage, func() {
+		ui.Row(c).Fill().Padding(0, 16, 16, 16).AlignItems(ui.Stretch).Children(panel)
+	})
+}
+
+// panelWidth sizes a comments or chat panel: w wide beside the video, or its
+// pane's whole width under it (belowSplit).
+func (a *app) panelWidth(panel ui.Element, w float32) ui.Element {
+	if a.commentsBelow {
+		return panel.Grow(1).MinWidth(0)
+	}
+	return panel.Width(w)
 }
 
 // theaterDragH is how far down a player's stage moves the window in 网页全屏,
@@ -2574,6 +2601,15 @@ type theaterPanel struct {
 // sidePanel is the theaterPanel w wide that open shows.
 func sidePanel(open *bool, w float32) theaterPanel {
 	return theaterPanel{w: onOff(*open, w, 0), close: func() { *open = false }}
+}
+
+// drawerPanel is sidePanel for a panel 互动面板位置 can put under the video,
+// where 去黑边 plans for the video alone (#325).
+func (a *app) drawerPanel(open *bool, w float32) theaterPanel {
+	if a.commentsBelow {
+		return theaterPanel{}
+	}
+	return sidePanel(open, w)
 }
 
 // fitPlan is what 去黑边 does: the window's content size it takes, in the
@@ -3492,12 +3528,7 @@ var commentsBelowMotion = ui.ElementTransition{
 // lists lay out in. Beside the video, its left edge sizes it
 // (commentsResizer): it reports whether that edge is being dragged.
 func (a *app) commentPanel(c *ui.Context, sh *sheet, panelW float32) (resizing bool) {
-	panel := ui.Column(c.Key("comments")).Radius(12).Clip().Background(pal.raised)
-	if a.commentsBelow { // under the video, filling its pane (belowSplit)
-		panel.Grow(1).MinWidth(0)
-	} else {
-		panel.Width(panelW)
-	}
+	panel := a.panelWidth(ui.Column(c.Key("comments")).Radius(12).Clip().Background(pal.raised), panelW)
 	panel.Children(func() {
 		a.sheetTabsRow(c, sh)
 		dissolve := ui.Animation{Duration: 150 * time.Millisecond, Ease: smoothstep, NonMotion: true}

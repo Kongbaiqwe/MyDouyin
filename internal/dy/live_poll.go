@@ -38,7 +38,7 @@ func (c *Client) LivePoll(room Live) func(context.Context) ([]LiveMessage, time.
 		}
 		req.Header.Set("User-Agent", ua)
 		req.Header.Set("Referer", origin+"/"+room.WebRID)
-		req.Header.Set("Cookie", c.cookies().cookie)
+		req.Header.Set("Cookie", c.requestCookies().cookie)
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, 0, err

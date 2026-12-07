@@ -388,7 +388,19 @@ const (
 	// contentLeft is where a page's content starts, right of the dock at rest;
 	// the dock, opened, goes over it.
 	contentLeft = dockLeft + dockCollapsedW + 14
+	// dockAwayLeft is where it starts while the dock is away (pageLeft), and
+	// dockEdgeW the strip along the window's left edge that brings it back.
+	dockAwayLeft = float32(16)
+	dockEdgeW    = float32(10)
 )
+
+// dockAway reports whether 播放时隐藏侧栏 has the dock out of the way: a
+// video plays, and the page takes the room the dock had (#331).
+func (a *app) dockAway() bool { return a.dockAwayWhilePlaying && a.showsPlayer() }
+
+// pageLeft is where a page's content starts: right of the dock at rest, or
+// near the window's edge while the dock is away.
+func (a *app) pageLeft() float32 { return onOff(a.dockAway(), dockAwayLeft, contentLeft) }
 
 // orbitFrame is the area 引力场's covers are drawn for: the window's at its
 // usual size, less the dock at rest on the left and as much on the right. A
@@ -1081,6 +1093,15 @@ func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int)
 		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
 		Background(pal.dockTint).Border(1, pal.dockBorder).
 		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
+	if a.dockAway() {
+		// Away, it waits past the window's left edge: the pointer at that edge
+		// brings it out over the page, until it leaves the dock.
+		edge := ui.Box(c.Key(key + "-edge")).Absolute().Left(0).Top(topBarHeight).Bottom(0).ZIndex(34)
+		out := edge.Hovered() || dock.Hovered()
+		edge.Width(onOff(out, dockLeft+dockExpandedW, dockEdgeW))
+		shown := dock.AnimateTo("away", onOff(out, float32(1), 0), ui.Snappy)
+		dock.Translate(-(dockLeft+dockExpandedW+40)*(1-shown), 0)
+	}
 	if look.stacked {
 		return dock.Width(dockCollapsedW), look
 	}

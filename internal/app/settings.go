@@ -75,16 +75,17 @@ type settings struct {
 	BlurAction           string             `json:"blurAction,omitempty"`     // 切走窗口时: "", "pause" or "pip" (#220)
 	KeepOverlays         bool               `json:"keepOverlays,omitempty"`   // 沉浸播放 off: Douyin's overlays stay while it plays (#143)
 	ClearScreen          bool               `json:"clearScreen,omitempty"`    // 清屏模式: video alone, no title/rail/danmaku or bar flash on switch (#247)
-	CommentsBelow        bool               `json:"commentsBelow,omitempty"`  // 评论区位置 下方: 抖音's and B 站's comments open under the video (#207)
+	CommentsBelow        bool               `json:"commentsBelow,omitempty"`  // 互动面板位置 下方: comments and live chat open under the video (#207, #325)
 	CommentsHeight       float32            `json:"commentsHeight,omitempty"` // their height there, as the divider left it; 0 for the default
 	CommentsWidth        float32            `json:"commentsWidth,omitempty"`  // 抖音's comments' width beside the video, as its divider left it; 0 for the default (#226)
 	DockLabels           bool               `json:"dockLabels,omitempty"`     // 侧栏显示文字: each dock entry's name under its icon (#151)
-	UIScale              float32            `json:"uiScale,omitempty"`        // 界面大小, one of uiScales; 0 for 100%
-	YTQuality            int                `json:"ytQuality,omitempty"`      // MyYouTube's 固定画质, a height of ytQualities; 0 for 自动 (#128)
-	YTTheater            bool               `json:"ytTheater,omitempty"`      // MyYouTube opens videos in 剧场 (#130)
-	AISub                *aisub.Config      `json:"aiSub,omitempty"`          // AI 实时字幕用户自填接口配置
-	AISubAuto            bool               `json:"aiSubAuto,omitempty"`      // 无自带字幕时自动启用 AI 字幕
-	Lang                 string             `json:"lang,omitempty"`           // 界面语言: "" for Chinese, "en" for English (#228)
+	DockAway             bool               `json:"dockAway,omitempty"`
+	UIScale              float32            `json:"uiScale,omitempty"`   // 界面大小, one of uiScales; 0 for 100%
+	YTQuality            int                `json:"ytQuality,omitempty"` // MyYouTube's 固定画质, a height of ytQualities; 0 for 自动 (#128)
+	YTTheater            bool               `json:"ytTheater,omitempty"` // MyYouTube opens videos in 剧场 (#130)
+	AISub                *aisub.Config      `json:"aiSub,omitempty"`     // AI 实时字幕用户自填接口配置
+	AISubAuto            bool               `json:"aiSubAuto,omitempty"` // 无自带字幕时自动启用 AI 字幕
+	Lang                 string             `json:"lang,omitempty"`      // 界面语言: "" for Chinese, "en" for English (#228)
 
 	BiliGridDensity string `json:"biliGridDensity,omitempty"` // MyBili feed card density: "", "medium", or "compact"
 	BiliWatchLayout string `json:"biliWatchLayout,omitempty"` // MyBili watch page layout: "" (classic wide) or "immersive"
@@ -213,6 +214,7 @@ func (s settings) equal(other settings) bool {
 		s.SubtitleSize == other.SubtitleSize &&
 		s.SeeThrough == other.SeeThrough &&
 		s.CloseToTray == other.CloseToTray &&
+		s.DockAway == other.DockAway &&
 		s.UIScale == other.UIScale &&
 		s.YTQuality == other.YTQuality &&
 		s.YTTheater == other.YTTheater &&
@@ -334,7 +336,7 @@ func (a *app) loadSettings(file string) {
 	a.keepOverlay = s.KeepOverlays
 	a.setClear(s.ClearScreen)
 	a.commentsBelow, a.commentsH, a.commentsW = s.CommentsBelow, max(0, s.CommentsHeight), max(0, s.CommentsWidth)
-	a.dockLabels = s.DockLabels
+	a.dockLabels, a.dockAwayWhilePlaying = s.DockLabels, s.DockAway
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
 	}
@@ -477,6 +479,7 @@ func (a *app) currentWithFlags(flags *settingsFlags) settings {
 		CommentsHeight: a.commentsH,
 		CommentsWidth:  a.commentsW,
 		DockLabels:     a.dockLabels,
+		DockAway:       a.dockAwayWhilePlaying,
 		YTQuality:      a.ytQuality,
 		YTTheater:      a.ytTheater,
 		AISub:          aiSubCfg,
@@ -860,9 +863,9 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.keepOverlay = !on
 				}
 			})
-			row("评论区位置", "抖音与 B 站评论展开位置，下方支持拖动调高", func() {
+			row("互动面板位置", "评论区和直播互动展开的位置，下方支持拖动调高", func() {
 				cur := onOff(a.commentsBelow, "下方", "右侧")
-				seg("commentsBelow", "评论区位置选择", cur, []string{"右侧", "下方"}, func(v string) {
+				seg("commentsBelow", "互动面板位置选择", cur, []string{"右侧", "下方"}, func(v string) {
 					a.commentsBelow = v == "下方"
 				})
 			})
@@ -970,6 +973,9 @@ func (a *app) settingsBody(c *ui.Context) {
 			})
 			row("侧栏显示文字", "左侧栏图标下方常驻名称，宽度不变", func() {
 				ui.Switch(c.Key("dockLabels"), &a.dockLabels).Label(tl("侧栏显示文字开关"))
+			})
+			row("播放时隐藏侧栏", "播放视频时左侧栏收起，画面用满宽度；鼠标移到窗口左边缘时滑出", func() {
+				ui.Switch(c.Key("dockAway"), &a.dockAwayWhilePlaying).Label(tl("播放时隐藏侧栏开关"))
 			})
 		})
 
@@ -1159,7 +1165,7 @@ func (a *app) settingsBody(c *ui.Context) {
 							a.keyRec = nil
 						}
 						if r.other == actNone {
-							pill(rec, "按下新的快捷键，Esc 取消，⌫ 清除", pal.accent)
+							pill(rec, "按下新的快捷键或鼠标侧键，Esc 取消，⌫ 清除", pal.accent)
 							return
 						}
 						rec.Children(func() {

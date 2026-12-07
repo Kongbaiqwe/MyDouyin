@@ -156,7 +156,7 @@ func (a *app) biliView(c *ui.Context) {
 		a.topRight(c)
 		ui.Column(c.Key("bili-shell")).Fill().Children(func() {
 			a.biliTopBar(c, b)
-			bodyPad := float32(contentLeft)
+			bodyPad := a.pageLeft()
 			if hideDock {
 				bodyPad = 0
 			}
@@ -764,6 +764,9 @@ func (a *app) biliRankCard(c *ui.Context, b *biliApp, idx int, v bili.Video) {
 				Background(biliRankMedal(idx)).Children(func() {
 				ui.Text(c, tl(fmt.Sprint(idx+1))).FontSize(15).FontWeight(800).TextColor(white).SingleLine()
 			})
+			if v.PayBadge != "" {
+				ui.Box(c).Absolute().Bottom(6).Left(6).PassThrough().Children(func() { biliPayBadge(c, v.PayBadge) })
+			}
 		},
 		foot: func() {
 			biliUPLine(c, v.Owner.Name, v.TName)
@@ -1001,6 +1004,9 @@ func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video, spec biliGr
 				if cardHov {
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.05)).PassThrough()
 				}
+				if v.PayBadge != "" {
+					ui.Box(c).Absolute().Top(6).Left(6).PassThrough().Children(func() { biliPayBadge(c, v.PayBadge) })
+				}
 				statFont := onOff(spec.wide, float32(12), 11.5)
 				if spec.framed {
 					biliCoverPills(c, v, statFont)
@@ -1105,6 +1111,19 @@ func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video, spec biliGr
 		}
 	})
 	return wrap
+}
+
+// biliPayBadge is bilibili.com's pink 充电专属 / 付费 label, on a card's
+// cover or by a related video's name, so a video that stops after its
+// preview is known before it is opened (#317); nothing for a free video.
+func biliPayBadge(c *ui.Context, badge string) {
+	if badge == "" {
+		return
+	}
+	ui.Row(c).Height(20).PaddingX(6).Radius(4).AlignItems(ui.Center).
+		Background(ui.Hex("#fb7299")).PassThrough().Children(func() {
+		ui.Text(c, tl(badge)).FontSize(11).FontWeight(700).TextColor(white).SingleLine()
+	})
 }
 
 // biliCoverPills puts a framed card's stats on its cover, each on a dark

@@ -179,19 +179,24 @@ func (w *WarmVideo) OpenContext(ctx context.Context, _ bool) (*Live, error) {
 // call, and a frame drawn there calls back into the same Live on the same
 // thread (#177), which would wait on mu forever.
 type Live struct {
-	mu            sync.Mutex
-	vp            *ui.VideoPlayer
-	release       func()
-	vod           bool
-	paused        bool
-	closed        bool
-	speed         float64
-	muted         bool
-	pendingSeek   time.Duration
-	hasPending    bool
-	seeking       bool
-	seekTarget    time.Duration
-	seekSince     time.Time
+	mu          sync.Mutex
+	vp          *ui.VideoPlayer
+	release     func()
+	vod         bool
+	paused      bool
+	closed      bool
+	speed       float64
+	muted       bool
+	pendingSeek time.Duration
+	hasPending  bool
+	seeking     bool
+	seekTarget  time.Duration
+	seekSince   time.Time
+	// heldCheck looks, 1.5 s after a seek, for one Media Foundation never
+	// confirmed: the position held at its target while new pictures came
+	// (#310). seekPictures is the player's picture count at the seek.
+	heldCheck     bool
+	seekPictures  uint64
 	subtitleInput subtitleLocation
 	diagRoute     *proxyRoute // cleared after logging an asynchronous Media Engine failure
 
@@ -350,7 +355,7 @@ func (l *Live) Sync() {
 	if !l.lockOpen() {
 		return
 	}
-	pending, needPos := l.hasPending, l.seeking || l.split != nil
+	pending, needPos := l.hasPending, l.seeking || l.split != nil || l.heldCheck
 	vp := l.unlockPinned()
 	defer l.unpin()
 	err := vp.Err()
@@ -358,9 +363,12 @@ func (l *Live) Sync() {
 		return // the next frame syncs the player it opened
 	}
 	ready := pending && (vp.Ready() || vp.Duration() > 0)
-	var pos time.Duration
+	var (
+		pos      time.Duration
+		pictures uint64
+	)
 	if needPos {
-		pos = vp.Position()
+		pos, pictures = vp.Position(), vp.PictureCount()
 	}
 	now := time.Now()
 
@@ -382,6 +390,7 @@ func (l *Live) Sync() {
 		seekTo = l.pendingSeek
 		l.hasPending = false
 		l.seeking, l.seekTarget, l.seekSince = true, seekTo, now
+		l.heldCheck, l.seekPictures = true, pictures
 	} else if needPos && l.seeking && !l.hasPending {
 		diff := pos - l.seekTarget
 		if diff < 0 {
@@ -394,6 +403,15 @@ func (l *Live) Sync() {
 				log.Printf("player: a seek to %v had not landed after 1.5 s: the picture at %v, %s", l.seekTarget.Round(time.Millisecond), pos.Round(time.Millisecond), l.playsAs())
 			}
 			l.seeking = false
+		}
+	}
+	if l.heldCheck && !l.hasPending && now.Sub(l.seekSince) > 1500*time.Millisecond {
+		l.heldCheck = false
+		// Media Foundation reports a seek's target as the position until it
+		// confirms the seek, so the check above takes one it never confirms
+		// for one that landed, while the picture plays on elsewhere.
+		if n := pictures - l.seekPictures; pos == l.seekTarget && n >= 10 {
+			log.Printf("player: a seek to %v had not landed after 1.5 s: Media Foundation never confirmed it, %d new pictures showed meanwhile, %s", l.seekTarget.Round(time.Millisecond), n, l.playsAs())
 		}
 	}
 	var splitDone *splitAudio
@@ -538,7 +556,7 @@ func (l *Live) Seek(at time.Duration) {
 	}
 	vp := l.unlockPinned()
 	defer l.unpin()
-	ready, dur := vp.Ready(), vp.Duration()
+	ready, dur, pictures := vp.Ready(), vp.Duration(), vp.PictureCount()
 	at = max(0, at)
 	if dur > 0 {
 		at = min(at, max(0, dur-time.Millisecond))
@@ -561,6 +579,7 @@ func (l *Live) Seek(at time.Duration) {
 	}
 	l.hasPending = pending
 	l.seeking, l.seekTarget, l.seekSince = true, at, now
+	l.heldCheck, l.seekPictures = !pending, pictures
 	l.mu.Unlock()
 	if !pending {
 		vp.Seek(at)

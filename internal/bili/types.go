@@ -64,6 +64,21 @@ func (f *flexInt64) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// flexBool unmarshals a Bilibili flag sent as true/false, 1/0 or "1"/"0";
+// any other shape reads false instead of failing the response.
+type flexBool bool
+
+func (f *flexBool) UnmarshalJSON(data []byte) error {
+	switch s := strings.Trim(string(bytes.TrimSpace(data)), `"`); s {
+	case "true":
+		*f = true
+	default:
+		n, err := strconv.ParseFloat(s, 64)
+		*f = flexBool(err == nil && n != 0)
+	}
+	return nil
+}
+
 // flexString unmarshals Bilibili JSON fields that may arrive as either a JSON
 // string or a JSON number (e.g. PGC ratings like 9.7 vs "9.7").
 type flexString string
@@ -241,6 +256,10 @@ type Video struct {
 	// Link is the page of a 关注动态 post that is no video (图文), opened in
 	// the browser; "" for a video, which plays.
 	Link string
+	// PayBadge marks a video that plays in full only to some viewers, as
+	// bilibili.com labels it: "充电专属" (UP 主充电), "付费" (UGC 付费) or
+	// "付费合集"; "" for a free video or a list that does not say.
+	PayBadge string
 }
 
 // Page is one part (分P) of a multi-part Bilibili video.
@@ -273,9 +292,14 @@ type Season struct {
 // VideoDetail is the full metadata returned by /x/web-interface/wbi/view.
 type VideoDetail struct {
 	Video
-	Pages  []Page
-	Season *Season
-	Tags   []string // names of the video's tags, each a search away
+	// UpowerPreview: a 充电专属 video lets everyone watch its first part
+	// (is_upower_preview); UpowerPlay: this account may watch all of it
+	// (is_upower_play, it has charged the UP).
+	UpowerPreview bool
+	UpowerPlay    bool
+	Pages         []Page
+	Season        *Season
+	Tags          []string // names of the video's tags, each a search away
 }
 
 // QualityOption is one selectable stream definition advertised by playurl.

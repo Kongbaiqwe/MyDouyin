@@ -260,7 +260,7 @@ func (a *app) liveLotteryBadge(c *ui.Context, lottery dy.LiveLottery) {
 }
 
 func (a *app) liveMessagePanel(c *ui.Context, chat *liveRoomView) {
-	ui.Column(c.Key("live-messages:" + chat.room.WebRID)).Width(316).Radius(12).Clip().Background(pal.raised).Children(func() {
+	a.panelWidth(ui.Column(c.Key("live-messages:"+chat.room.WebRID)), 316).Radius(12).Clip().Background(pal.raised).Children(func() {
 		ui.Row(c).Padding(12, 14).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("直播互动")).FontSize(14).FontWeight(700).Grow(1)
 			if !chat.signedIn {

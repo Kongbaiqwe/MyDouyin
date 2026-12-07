@@ -283,6 +283,8 @@ var keyNames = func() []keyName {
 		{ui.KeySlash, "Slash", "/"}, {ui.KeySemicolon, "Semicolon", ";"}, {ui.KeyQuote, "Quote", "'"},
 		{ui.KeyBracketLeft, "BracketLeft", "["}, {ui.KeyBracketRight, "BracketRight", "]"},
 		{ui.KeyBackslash, "Backslash", "\\"}, {ui.KeyBackquote, "Backquote", "`"},
+		// A mouse's side buttons, which mygo sends as Back and Forward (#331).
+		{ui.KeyBack, "MouseBack", "鼠标侧键（后退）"}, {ui.KeyForward, "MouseForward", "鼠标侧键（前进）"},
 	}
 	for k := ui.KeyA; k <= ui.KeyZ; k++ {
 		s := string(rune('A' + k - ui.KeyA))

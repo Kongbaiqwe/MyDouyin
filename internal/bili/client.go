@@ -740,7 +740,11 @@ func (c *Client) VideoDetail(ctx context.Context, bvid string) (VideoDetail, err
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return VideoDetail{}, err
 	}
-	detail := VideoDetail{Video: payload.rawVideo.toVideo()}
+	detail := VideoDetail{
+		Video:         payload.rawVideo.toVideo(),
+		UpowerPreview: bool(payload.UpowerPreview),
+		UpowerPlay:    bool(payload.UpowerPlay),
+	}
 	for i, pg := range payload.Pages {
 		idx := pg.Page
 		if idx <= 0 {
@@ -1733,7 +1737,17 @@ type rawVideo struct {
 	Owner      rawAuthor     `json:"owner"`
 	Author     rawAuthor     `json:"author"` // region/feed/rcmd uses "author" instead of "owner"
 	RcmdReason rawRcmdReason `json:"rcmd_reason"`
-	Stat       struct {
+	// Paid or 充电专属 markers: view has all of them, the archive lists
+	// (popular, ranking, related, region) only rights.
+	UpowerExclusive  flexBool `json:"is_upower_exclusive"`
+	UpowerPreview    flexBool `json:"is_upower_preview"`
+	UpowerPlay       flexBool `json:"is_upower_play"`
+	ChargeableSeason flexBool `json:"is_chargeable_season"`
+	Rights           struct {
+		UGCPay flexInt64 `json:"ugc_pay"`
+		ArcPay flexInt64 `json:"arc_pay"`
+	} `json:"rights"`
+	Stat struct {
 		View     flexInt64 `json:"view"`
 		Danmaku  flexInt64 `json:"danmaku"`
 		Reply    flexInt64 `json:"reply"`
@@ -1787,7 +1801,22 @@ func (r rawVideo) toVideo() Video {
 		Desc:       strings.TrimSpace(r.Desc),
 		TName:      strings.TrimSpace(r.TName),
 		RcmdReason: reason,
+		PayBadge:   r.payBadge(),
 	}
+}
+
+// payBadge is bilibili.com's label for a video not everyone may watch in
+// full, "" for a free one.
+func (r rawVideo) payBadge() string {
+	switch {
+	case bool(r.UpowerExclusive):
+		return "充电专属"
+	case bool(r.ChargeableSeason):
+		return "付费合集"
+	case r.Rights.UGCPay > 0 || r.Rights.ArcPay > 0:
+		return "付费"
+	}
+	return ""
 }
 
 type rawReply struct {

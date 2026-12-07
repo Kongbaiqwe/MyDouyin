@@ -41,7 +41,7 @@ func (a *app) hgView(c *ui.Context) {
 		ui.Row(c.Key("hg-main-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c.Key("hg-main")).Grow(1).Children(func() {
 				a.hgTopBar(c, h)
-				ui.Column(c.Key("hg-main-body")).Grow(1).PaddingStart(contentLeft).Children(func() {
+				ui.Column(c.Key("hg-main-body")).Grow(1).PaddingStart(a.pageLeft()).Children(func() {
 					if h.svc == nil && h.err != "" {
 						a.hgInitErrorView(c, h)
 						return

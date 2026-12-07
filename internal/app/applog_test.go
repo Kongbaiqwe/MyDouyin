@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
@@ -92,5 +93,31 @@ func TestLogShownOnce(t *testing.T) {
 	pl.logShown("hongguo", "7", "0xc00d36b4")
 	if n := strings.Count(buf.String(), "hongguo: play 7: 0xc00d36b4"); n != 2 {
 		t.Fatalf("logged %d times: %s", n, buf.String())
+	}
+}
+
+// mygo.App.Run calls debug.SetCrashOutput for MyDouyin/logs/crash.log after
+// startLog ran; calling setCrashLog again in WhenReady restores Douyin/logs/crash.log.
+func TestCrashLogRestoredAfterOverwrite(t *testing.T) {
+	if os.Getenv("DIAG_CRASH_RESTORE_CHILD") != "" {
+		dir := logDir()
+		startLog(dir)
+		other := filepath.Join(filepath.Dir(dir), "other-crash.log")
+		if f, err := os.OpenFile(other, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+			f.Close()
+		}
+		setCrashLog(dir)
+		panic("boom after overwrite")
+	}
+	useConfigHome(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCrashLogRestoredAfterOverwrite$")
+	cmd.Env = append(os.Environ(), "DIAG_CRASH_RESTORE_CHILD=1")
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("child did not crash: %s", out)
+	}
+	d := (&app{}).diagnostics()
+	if !strings.Contains(d, "panic: boom after overwrite") {
+		t.Fatalf("diagnostics missed restored crash log:\n%s", d)
 	}
 }

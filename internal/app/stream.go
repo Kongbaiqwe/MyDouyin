@@ -223,7 +223,7 @@ func (p *streamPlayer) watch(now time.Time) {
 	if media.VideoDiag() {
 		p.diag(now, ready, buffering, mustAdvance, pos)
 	}
-	p.watchState(now, ready, buffering, mustAdvance, pos)
+	p.watchState(now, ready, buffering, mustAdvance, pos, e.PictureCount())
 }
 
 // diag logs, for MYDOUYIN_VIDEO_DIAG, the picture becoming ready and each
@@ -253,17 +253,19 @@ func (p *streamPlayer) diag(now time.Time, ready, buffering, mustAdvance bool, p
 // watchState takes whether the video must be moving on: Media Foundation
 // reports no buffering while it waits on a stream that stopped sending,
 // so a video that must move on and does not is not playing, whatever the
-// engine reports.
-func (p *streamPlayer) watchState(now time.Time, ready, buffering, mustAdvance bool, pos time.Duration) {
+// engine reports. pictures is how many pictures the engine has shown: a
+// new one is playing, though the position stands where a seek Media
+// Foundation never confirmed holds it (#310).
+func (p *streamPlayer) watchState(now time.Time, ready, buffering, mustAdvance bool, pos time.Duration, pictures uint64) {
 	advancing := p.hasPos && pos != p.lastPos
 	p.lastPos, p.hasPos = pos, true
-	playing := ready && (advancing || !buffering && !mustAdvance)
+	newPicture := pictures != p.lastPictures
+	p.lastPictures = pictures
+	playing := ready && (advancing || newPicture || !buffering && !mustAdvance)
 	timeout, stall := noPictureFor, errNoPicture
 	if p.room && ready && !p.engine.Muted() {
 		// MF's audio clock can advance while it presents the same texture.
-		pictures := p.engine.PictureCount()
-		playing = pictures != p.lastPictures
-		p.lastPictures = pictures
+		playing = newPicture
 		timeout, stall = livePictureTimeout, errLivePictureStalled
 	}
 	if p.paused || now.Sub(p.lastUpdate) > time.Second || playing {

@@ -765,6 +765,11 @@ func (a *app) biliLivePlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 	}
 	lp.drawerFull.follow(a.theater, &lp.drawerOpen)
 
+	below := a.commentsBelow && lp.drawerOpen // 互动面板位置 下方: the chat under the video (#325)
+	if a.theater && below {
+		a.theaterBelow(c, "bili-live-theater-below", func() { a.biliLiveStage(c, b, lp, false) }, func() { a.biliLiveDrawer(c, b, lp, true) })
+		return
+	}
 	if a.theater {
 		row := ui.Row(c.Key("bili-live-row")).Grow(1).AlignItems(ui.Stretch)
 		row.Children(func() {
@@ -777,12 +782,21 @@ func (a *app) biliLivePlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 	}
 
 	inset := biliPageInset(winW)
-	ui.Row(c.Key("bili-live-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(16).AlignItems(ui.Stretch).Children(func() {
-		// Left Main Column: Anchor Header Card directly above 16:9 Live Video Stage
+	// Main Column: Anchor Header Card directly above 16:9 Live Video Stage
+	liveMain := func() {
 		ui.Column(c.Key("bili-live-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			a.biliLiveHeaderBar(c, b, lp)
 			a.biliLiveStage(c, b, lp, true)
 		})
+	}
+	if below {
+		ui.Column(c.Key("bili-live-below")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Children(func() {
+			a.belowSplit(c, "bili-live-below", 320, liveMain, func() { a.biliLiveDrawer(c, b, lp, false) })
+		})
+		return
+	}
+	ui.Row(c.Key("bili-live-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(16).AlignItems(ui.Stretch).Children(func() {
+		liveMain()
 		// Right Chat Sidebar: 直播互动
 		if lp.drawerOpen {
 			a.biliLiveDrawer(c, b, lp, false)
@@ -1000,7 +1014,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 			if !wantControls {
 				bar.PassThrough()
 			}
-			fit := a.fitFor(c, lp.pl.vp, bounds.W, biliLiveBarBase, sidePanel(&lp.drawerOpen, 332))
+			fit := a.fitFor(c, lp.pl.vp, bounds.W, biliLiveBarBase, a.drawerPanel(&lp.drawerOpen, 332))
 			// 收起栏 / 展开栏 only in 网页全屏 and 全屏, as the video's (#296): elsewhere the
 			// chat's × closes it and 展开互动 over the video opens it again.
 			show := fitBar(bounds.W-fit.width(), biliLiveBarBase, []float32{
@@ -1192,7 +1206,7 @@ func (a *app) biliLiveVolumeButton(c *ui.Context, lp *biliLivePlayer) {
 }
 
 func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, showAnchor bool) {
-	ui.Column(c.Key("bili-live-drawer")).Width(332).Radius(8).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+	a.panelWidth(ui.Column(c.Key("bili-live-drawer")), 332).Radius(8).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		// Panel header: 直播互动 (or anchor summary in theater mode)
 		if showAnchor {
 			ui.Row(c.Key("bili-live-head")).Padding(12, 14).Gap(10).AlignItems(ui.Center).Children(func() {

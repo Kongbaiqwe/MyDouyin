@@ -1416,6 +1416,11 @@ func (a *app) ytPlayerView(c *ui.Context, y *ytApp, p *ytPage) {
 	}
 	yp.drawerFull.follow(a.theater, &yp.drawerOpen)
 
+	below := a.commentsBelow && yp.drawerOpen // 互动面板位置 下方: the panel under the video (#325)
+	if a.theater && below {
+		a.theaterBelow(c, "yt-theater-below", func() { a.ytStage(c, y, yp) }, func() { a.ytDrawer(c, y, yp, winW-32) })
+		return
+	}
 	if a.theater {
 		ui.Row(c.Key("yt-player-row")).Grow(1).AlignItems(ui.Stretch).Children(func() {
 			a.ytStage(c, y, yp)
@@ -1427,12 +1432,21 @@ func (a *app) ytPlayerView(c *ui.Context, y *ytApp, p *ytPage) {
 	}
 
 	inset := biliPageInset(winW)
-	ui.Row(c.Key("yt-player-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch).Children(func() {
+	watchMain := func() {
 		ui.Column(c.Key("yt-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			a.ytWatchHeader(c, yp)
 			a.ytStage(c, y, yp)
 			a.ytWatchFoot(c, yp, winH)
 		})
+	}
+	if below {
+		ui.Column(c.Key("yt-player-below")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Children(func() {
+			a.belowSplit(c, "yt-below", 360, watchMain, func() { a.ytDrawer(c, y, yp, winW-2*inset) })
+		})
+		return
+	}
+	ui.Row(c.Key("yt-player-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch).Children(func() {
+		watchMain()
 		if yp.drawerOpen {
 			a.ytDrawer(c, y, yp, sideW(winW))
 		}
@@ -1581,9 +1595,10 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 			ui.Box(c.Key("yt-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
 		}
 
-		// Bottom playback HUD + Popovers.
-		if alpha > 0.01 && !a.clear {
-			if a.theater {
+		// Bottom playback HUD + Popovers. 清屏 hides the title, not the bar the
+		// pointer brings back, as in the other players (#318).
+		if alpha > 0.01 {
+			if a.theater && !a.clear {
 				padL, padR := a.windowButtonsInset(c, 12)
 				top := ui.Row(c.Key("yt-theater-top")).Absolute().Top(12).Left(padL).Right(padR).Gap(8).AlignItems(ui.Center).
 					Opacity(alpha).ZIndex(16)
@@ -2009,7 +2024,8 @@ func (a *app) ytWatchHeader(c *ui.Context, yp *ytPlayer) {
 // what the video is about, then what to do with it. A long description,
 // opened, scrolls in the room watchFootMaxHeight leaves.
 func (a *app) ytWatchFoot(c *ui.Context, yp *ytPlayer, winH float32) {
-	ui.Scroll(c.Key("yt-below-stage:"+yp.video.ID)).MaxHeight(watchFootMaxHeight(winH, yp.descOpen)).Shrink(0).FillWidth().
+	shrink := onOff[float32](a.commentsBelow && yp.drawerOpen, 1, 0) // over the panel, it gives the video room and scrolls (#325)
+	ui.Scroll(c.Key("yt-below-stage:"+yp.video.ID)).MaxHeight(watchFootMaxHeight(winH, yp.descOpen)).Shrink(shrink).MinHeight(0).FillWidth().
 		AlignItems(ui.Stretch).Padding(16, 2, 0, 2).Gap(14).TrackScroll(&yp.belowScroll).Children(func() {
 		if desc := strings.TrimSpace(yp.detail.FullDescription); desc != "" {
 			watchDesc(c, "yt-desc", &yp.descOpen, &yp.belowScroll, func(lines int) ui.Element { return a.descRuns(c, desc, lines) }, nil)
@@ -2051,7 +2067,7 @@ func (a *app) ytActionPill(c *ui.Context, key, label string, active bool) bool {
 // ytDrawer is the side panel as B 站's (biliDrawer): the channel, then the
 // chapters, comments and related videos under tabs, apart by hairlines.
 func (a *app) ytDrawer(c *ui.Context, y *ytApp, yp *ytPlayer, width float32) {
-	ui.Column(c.Key("yt-drawer")).Width(width).MinHeight(0).Radius(12).Clip().
+	a.panelWidth(ui.Column(c.Key("yt-drawer")), width).MinHeight(0).Radius(12).Clip().
 		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		ui.Row(c.Key("yt-drawer-head")).Padding(12, 12, 12, 16).Gap(10).AlignItems(ui.Center).Children(func() {
 			name := ytFirstNonEmpty(yp.detail.Author, yp.video.Author, "YouTube 频道")

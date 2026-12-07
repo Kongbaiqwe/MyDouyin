@@ -36,7 +36,7 @@
 > MyDouyin 是个人开源项目，与抖音（Douyin）、红果短剧（Hongguo）、TikTok、字节跳动、哔哩哔哩（bilibili）及 YouTube / Google 没有任何官方关联。应用所有数据仅在本地运行和存储，不收集任何遥测或统计信息。请仅使用个人账号合理浏览，并遵守对应平台的服务条款。
 
 > [!NOTE]
-> 本仓库是 [margbug01/MyDouyin](https://github.com/margbug01/MyDouyin) 的 fork，基于上游 v0.2.93，应用从本 fork 的 GitHub Releases 检查更新。
+> 本仓库是 [margbug01/MyDouyin](https://github.com/margbug01/MyDouyin) 的 fork，基于上游 v0.2.94，应用从本 fork 的 GitHub Releases 检查更新。
 >
 > MyFanqie（番茄小说）可从左上角模式菜单或按 Ctrl+8 / ⌘8 打开，支持原生阅读、书架、搜索、阅读进度和关联红果剧集。
 >

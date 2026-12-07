@@ -1054,3 +1054,98 @@ func TestCacheCollisionFreeSegmentsAndStaleOversizeRemoval(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceImportSingleObjectBOMLegadoURLAndStructuredErrors(t *testing.T) {
+	ss, err := NewSourceStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Single BookSource object with UTF-8 BOM imports cleanly (not silently 0).
+	single := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"id":"solo_1","name":"单书源","base_url":"https://solo.example","enabled":true}`)...)
+	if n, err := ss.ImportJSON(single); err != nil || n != 1 {
+		t.Fatalf("single object BOM import = (%d, %v), want (1, nil)", n, err)
+	}
+	if got, ok := ss.Get("solo_1"); !ok || got.Name != "单书源" {
+		t.Fatalf("single object missing after import: ok=%v got=%+v", ok, got)
+	}
+
+	// Empty envelope sources array remains 0, nil.
+	if n, err := ss.ImportJSON([]byte(`{"version":1,"sources":[]}`)); err != nil || n != 0 {
+		t.Fatalf("empty envelope = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// URL input returns SourceErrURLInput and still matches ErrInvalidSource.
+	for _, rawURL := range []string{
+		"https://gcore.jsdelivr.net/gh/yuedu520/yuedu/250412.json",
+		"  HTTP://example.com/sources.json  ",
+	} {
+		_, err := ss.ImportJSON([]byte(rawURL))
+		var se *SourceImportError
+		if !errors.Is(err, ErrInvalidSource) || !errors.As(err, &se) || se.Kind != SourceErrURLInput {
+			t.Fatalf("URL %q got err=%v (%+v), want SourceErrURLInput", rawURL, err, se)
+		}
+	}
+
+	// Legado single object and >maxSourcesCount bundle both report SourceErrLegado first.
+	bigLegado := make([]map[string]any, maxSourcesCount+5)
+	for i := range bigLegado {
+		bigLegado[i] = map[string]any{"bookSourceName": "测试", "bookSourceUrl": "https://legado.example", "ruleSearch": map[string]any{}}
+	}
+	bigLegadoJSON, _ := json.Marshal(bigLegado)
+	for name, payload := range map[string][]byte{
+		"single": []byte(`{"bookSourceName":"阅读源","bookSourceUrl":"https://legado.example"}`),
+		"bundle": bigLegadoJSON,
+	} {
+		_, err := ss.ImportJSON(payload)
+		var se *SourceImportError
+		if !errors.Is(err, ErrInvalidSource) || !errors.As(err, &se) || se.Kind != SourceErrLegado {
+			t.Fatalf("legado %s got err=%v (%+v), want SourceErrLegado", name, err, se)
+		}
+	}
+
+	// Syntax error computes 1-based line and column pointing at offending token.
+	_, err = ss.ImportJSON([]byte("{\n  oops"))
+	var synErr *SourceImportError
+	if !errors.Is(err, ErrInvalidSource) || !errors.As(err, &synErr) || synErr.Kind != SourceErrSyntax || synErr.Line != 2 || synErr.Col != 3 {
+		t.Fatalf("syntax error got %v (%+v), want line=2 col=3", err, synErr)
+	}
+
+	// Single object missing base_url reports field error (not silent 0).
+	_, err = ss.ImportJSON([]byte(`{"id":"missing_url","name":"无地址"}`))
+	var urlErr *SourceImportError
+	if !errors.Is(err, ErrInvalidURL) || !errors.As(err, &urlErr) || urlErr.Kind != SourceErrURL || urlErr.Index != -1 || urlErr.Field != "base_url" || urlErr.Reason != "required" {
+		t.Fatalf("missing base_url got %v (%+v)", err, urlErr)
+	}
+
+	// Array entry field index, regex field path, SSRF, version, and root type.
+	_, err = ss.ImportJSON([]byte(`[{"id":"ok1","name":"OK","base_url":"https://ok.example"},{"id":"no_name","base_url":"https://ok.example"}]`))
+	var idxErr *SourceImportError
+	if !errors.As(err, &idxErr) || idxErr.Kind != SourceErrField || idxErr.Index != 1 || idxErr.Field != "name" || idxErr.Reason != "required" {
+		t.Fatalf("array index error got %v (%+v)", err, idxErr)
+	}
+
+	_, err = ss.ImportJSON([]byte(`{"id":"rx1","name":"RX","base_url":"https://ok.example","search_url":"/s","search_mode":"regex","search":{"title":"[bad"}}`))
+	var rxErr *SourceImportError
+	if !errors.As(err, &rxErr) || rxErr.Kind != SourceErrRegex || rxErr.Field != "search.title" {
+		t.Fatalf("regex field error got %v (%+v)", err, rxErr)
+	}
+
+	_, err = ss.ImportJSON([]byte(`{"id":"ssrf1","name":"Local","base_url":"http://127.0.0.1:8080"}`))
+	var ssrfErr *SourceImportError
+	if !errors.Is(err, ErrSSRFBlocked) || !errors.As(err, &ssrfErr) || ssrfErr.Kind != SourceErrSSRF || ssrfErr.Field != "base_url" {
+		t.Fatalf("ssrf error got %v (%+v)", err, ssrfErr)
+	}
+
+	_, err = ss.ImportJSON([]byte(`{"version":99,"sources":[]}`))
+	var verErr *SourceImportError
+	if !errors.As(err, &verErr) || verErr.Kind != SourceErrVersion || verErr.Version != 99 {
+		t.Fatalf("version error got %v (%+v)", err, verErr)
+	}
+
+	_, err = ss.ImportJSON([]byte(`"just a string"`))
+	var rootErr *SourceImportError
+	if !errors.As(err, &rootErr) || rootErr.Kind != SourceErrField || rootErr.Field != "$" || rootErr.Reason != "root_type" {
+		t.Fatalf("root type error got %v (%+v)", err, rootErr)
+	}
+}

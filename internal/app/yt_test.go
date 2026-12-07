@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1416,5 +1417,87 @@ func TestYTHoverPrefetchDebouncesConsumesOnceAndPreconnects(t *testing.T) {
 	mu.Unlock()
 	if afterClick != 1 {
 		t.Fatalf("click should reuse prefetched WatchSession, got %d Watch calls", afterClick)
+	}
+}
+
+// ytPlayerHarness is a MyYouTube app whose videos open on fake players: each
+// video offers formats[id] (1080p, 720p and 480p H.264 when unset), and
+// hold, when set, runs inside the stream's opening, as YouTube's pre-roll
+// wait does.
+func ytPlayerHarness(t *testing.T, settingsFile string, formats map[string][]yt.Format, hold func(media.StreamOptions)) (*app, *ui.Tester, *biliOpenedPlayers) {
+	t.Helper()
+	opened := &biliOpenedPlayers{}
+	svc := &stubYTService{
+		watchFn: func(_ context.Context, id string) (*yt.WatchSession, error) {
+			f, ok := formats[id]
+			if !ok {
+				f = []yt.Format{
+					{Itag: 137, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: 1080, Width: 1920},
+					{Itag: 136, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: 720, Width: 1280},
+					{Itag: 135, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: 480, Width: 854},
+				}
+			}
+			f = append(slices.Clone(f), yt.Format{Itag: 140, IsAudio: true, MimeType: "audio/mp4", Codecs: "mp4a.40.2"})
+			return &yt.WatchSession{VideoID: id, ServerABRURL: "https://example.test/sabr", UstreamerConfig: []byte("cfg"), Formats: f}, nil
+		},
+	}
+	a := withRoots(&app{
+		pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 128),
+		settingsFile: settingsFile, volume: 1,
+		newYTService: func(yt.Config) yt.Service { return svc },
+		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
+			return ws.ServerABRURL, nil, nil
+		},
+		openYTStream: func(_ context.Context, _ string, opts media.StreamOptions, _ bool) (players, error) {
+			if hold != nil {
+				hold(opts)
+			}
+			fp := &fakeHGVideoPlayer{opts: opts, dur: 10 * time.Minute}
+			opened.add(fp)
+			return players{vp: fp}, nil
+		},
+	})
+	t.Cleanup(a.ytClose)
+	a.loadSettings(settingsFile)
+	a.openHubLog()
+	tt := newTester(a)
+	a.switchMode(modeYouTube)
+	a.yt.cfg.AllowAV1, a.yt.cfg.PreferH264 = false, true
+	return a, tt, opened
+}
+
+func ytOpenAndWait(t *testing.T, a *app, tt *ui.Tester, id string) *ytPlayer {
+	t.Helper()
+	a.ytOpenVideo(yt.Video{ID: id, Title: "video " + id})
+	waitYTPost(t, a, tt, func() bool { yp := a.yt.player; return yp.pl.vp != nil && !yp.loading })
+	return a.yt.player
+}
+
+// 清屏, kept from another mode or the settings, leaves MyYouTube's play bar
+// to the pointer as the other players do: 剧场 hides the Dock and the top
+// bar, so without it nothing shows and nothing leads out (#318).
+func TestYTClearScreenKeepsBarOnHover(t *testing.T) {
+	t.Parallel()
+	for _, theater := range []bool{false, true} {
+		a, tt, _ := ytPlayerHarness(t, filepath.Join(t.TempDir(), "settings.json"), nil, nil)
+		a.ytTheater = theater
+		a.setClear(true)
+		ytOpenAndWait(t, a, tt, "first")
+		tt.Advance(10 * time.Second)
+		tt.Frame()
+		if _, ok := tt.Find("进度"); ok {
+			t.Fatalf("theater %v: 清屏 should start with the bar hidden", theater)
+		}
+		tt.Move(500, 400)
+		tt.Frame()
+		tt.Move(520, 410)
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		for _, want := range []string{"进度", "倍速", onOff(theater, "退出剧场", "剧场")} {
+			if _, ok := tt.Find(want); !ok {
+				t.Fatalf("theater %v: moving the pointer in 清屏 should show %q, texts %q", theater, want, tt.Texts())
+			}
+		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -38,6 +39,8 @@ type Client struct {
 	signer       *sign.Signer
 	configDir    string
 	login        atomic.Pointer[login] // the cookies, which the app's page renews as it writes
+	anonMu       sync.Mutex
+	needAnon     atomic.Bool
 	cookieSaveMu sync.Mutex
 	savedCookies []byte       // last JSON written to cookies.json, to skip unchanged writes
 	web          Web          // the app's Douyin page, which writes go through (write.go)
@@ -242,6 +245,11 @@ func (c *Client) cookies() login {
 		return *l
 	}
 	return login{}
+}
+
+func (c *Client) requestCookies() login {
+	c.ensureAnonymous()
+	return c.cookies()
 }
 
 // ErrLiveEnded reports that a live room is no longer on air.
@@ -662,10 +670,16 @@ func NewAt(configDir string, tr *http.Transport) (*Client, error) {
 	tr.MaxIdleConnsPerHost = 16
 	c := &Client{http: &http.Client{Timeout: 60 * time.Second, Transport: tr}, signer: sign.New(ua), configDir: configDir}
 	err := c.ReloadCookies()
-	if errors.Is(err, os.ErrNotExist) {
-		return c, c.anonymous()
+	if err == nil {
+		return c, nil
 	}
-	return c, err
+	if !errors.Is(err, os.ErrNotExist) {
+		log.Printf("dy: ignore unreadable cookies.json: %v", err)
+	}
+	if !c.loadCachedDevice() {
+		c.needAnon.Store(true)
+	}
+	return c, nil
 }
 
 func defaultConfigDir() (string, error) {
@@ -708,6 +722,7 @@ func (c *Client) ReloadCookies() error {
 	}
 	l := loginFromCookies(cookies)
 	c.login.Store(&l)
+	c.needAnon.Store(false)
 	return nil
 }
 
@@ -734,19 +749,52 @@ func (c *Client) deviceFilePath() (string, error) {
 	return filepath.Join(dir, "device.json"), nil
 }
 
-// anonymous takes the device cookie (ttwid) an earlier run kept, which is all
-// a logged-out feed needs, or registers one and keeps it.
-func (c *Client) anonymous() error {
-	file, fileErr := c.deviceFilePath()
-	if fileErr == nil {
-		var d device
-		if b, err := os.ReadFile(file); err == nil && json.Unmarshal(b, &d) == nil && d.TTWID != "" && time.Until(d.Expires) > 24*time.Hour {
-			c.login.Store(&login{cookie: "ttwid=" + d.TTWID})
-			return nil
-		}
+const anonRegisterTimeout = 10 * time.Second
+
+func (c *Client) loadCachedDevice() bool {
+	file, err := c.deviceFilePath()
+	if err != nil {
+		return false
 	}
+	var d device
+	if b, err := os.ReadFile(file); err == nil && json.Unmarshal(b, &d) == nil && d.TTWID != "" && time.Until(d.Expires) > 24*time.Hour {
+		c.login.Store(&login{cookie: "ttwid=" + d.TTWID})
+		c.needAnon.Store(false)
+		return true
+	}
+	return false
+}
+
+// ensureAnonymous lazily registers a device cookie (ttwid) on the first
+// request when startup had neither cookies.json nor a cached device.json.
+func (c *Client) ensureAnonymous() {
+	if !c.needAnon.Load() || c.http == nil {
+		return
+	}
+	c.anonMu.Lock()
+	defer c.anonMu.Unlock()
+	if !c.needAnon.Load() || c.cookies().cookie != "" {
+		c.needAnon.Store(false)
+		return
+	}
+	if c.loadCachedDevice() {
+		return
+	}
+	if err := c.registerAnonymous(); err == nil {
+		c.needAnon.Store(false)
+	}
+}
+
+func (c *Client) registerAnonymous() error {
+	ctx, cancel := context.WithTimeout(context.Background(), anonRegisterTimeout)
+	defer cancel()
 	body := `{"region":"cn","aid":1768,"needFid":false,"service":"www.ixigua.com","migrate_info":{"ticket":"","source":"node"},"cbUrlProtocol":"https","union":true}`
-	resp, err := c.http.Post(ttwidRegister, "application/json", strings.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ttwidRegister, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
 	}
@@ -760,7 +808,7 @@ func (c *Client) anonymous() error {
 		if ck.MaxAge > 0 {
 			expires = time.Now().Add(time.Duration(ck.MaxAge) * time.Second)
 		}
-		if fileErr == nil && !expires.IsZero() {
+		if file, err := c.deviceFilePath(); err == nil && !expires.IsZero() {
 			b, _ := json.Marshal(device{TTWID: ck.Value, Expires: expires})
 			writePrivate(file, b) // not kept, the next run registers anew
 		}
@@ -792,7 +840,7 @@ func (c *Client) Get(path, extra string) ([]byte, error) {
 // call is Get with any method and a form body, which a_bogus signs too, and
 // any headers more.
 func (c *Client) call(method, path, extra, body string, more ...http.Header) ([]byte, error) {
-	return c.callWithLogin(c.cookies(), method, path, extra, body, more...)
+	return c.callWithLogin(c.requestCookies(), method, path, extra, body, more...)
 }
 
 func (c *Client) callWithLogin(l login, method, path, extra, body string, more ...http.Header) ([]byte, error) {
@@ -2493,7 +2541,7 @@ func (c *Client) LiveRoom(ctx context.Context, webRID string) (Video, error) {
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Referer", "https://live.douyin.com/"+webRID)
-	if ck := c.cookies().cookie; ck != "" {
+	if ck := c.requestCookies().cookie; ck != "" {
 		req.Header.Set("Cookie", ck)
 	}
 	resp, err := c.http.Do(req)

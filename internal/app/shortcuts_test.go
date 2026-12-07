@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -327,5 +328,37 @@ func TestShortVideoShortcutsBlockedByModals(t *testing.T) {
 				t.Fatalf("%s open: Space toggled paused %v -> %v", tc.name, wasPaused, a.paused)
 			}
 		})
+	}
+}
+
+// #331: a mouse's side button binds in 快捷键 as a key does, and then does
+// its action rather than going back; the settings read it back.
+func TestMouseSideButtonBinds(t *testing.T) {
+	t.Parallel()
+	a, tt, _ := newPlayingShortVideo(t)
+	a.settingsFile = filepath.Join(t.TempDir(), "settings.json")
+	a.pages = append(a.pages, stub("@作者", 1))
+	a.pages[1].list = a.pages[0].list
+	a.openSettings(settingsKeys)
+	tt.Frame()
+	clickSettingsScrolled(t, a, tt, "修改打开/关闭评论的快捷键")
+	tt.Frame()
+	tt.Key(0, ui.KeyBack)
+	tt.Frame()
+	if a.keyRec != nil || !a.settingsOpen || a.bound(actComments).name != "鼠标侧键（后退）" {
+		t.Fatalf("side button while recording: recording %v, 设置 open %v, 评论 %q", a.keyRec, a.settingsOpen, a.bound(actComments).name)
+	}
+	a.settingsOpen = false
+	tt.Frame()
+	tt.Key(0, ui.KeyBack)
+	tt.Frame()
+	if a.sheet == nil || len(a.pages) != 2 {
+		t.Fatalf("side button bound to 评论: comments open %v, %d pages; want them open, nothing gone back", a.sheet != nil, len(a.pages))
+	}
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	if next.bound(actComments).name != "鼠标侧键（后退）" {
+		t.Fatalf("read back: %v", next.keyOverrides)
 	}
 }

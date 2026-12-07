@@ -81,6 +81,7 @@ func (c *Client) SaveCookies(cs []Cookie) error {
 	c.savedCookies = b
 	l := loginFromCookies(cs)
 	c.login.Store(&l)
+	c.needAnon.Store(false)
 	return nil
 }
 
@@ -97,7 +98,11 @@ func (c *Client) Logout() error {
 			}
 		}
 	}
-	return c.anonymous()
+	c.login.Store(nil)
+	if !c.loadCachedDevice() {
+		c.needAnon.Store(true)
+	}
+	return nil
 }
 
 // writePrivate writes a file only the user reads, whole or not at all.

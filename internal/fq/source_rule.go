@@ -4,6 +4,7 @@
 package fq
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 const (
@@ -181,82 +183,240 @@ func normalizeBookSource(src BookSource) BookSource {
 	return cp
 }
 
+// SourceImportErrorKind classifies custom book source import/validation errors.
+type SourceImportErrorKind string
+
+const (
+	SourceErrURLInput SourceImportErrorKind = "url_input"
+	SourceErrLegado   SourceImportErrorKind = "legado"
+	SourceErrSyntax   SourceImportErrorKind = "syntax"
+	SourceErrVersion  SourceImportErrorKind = "version"
+	SourceErrField    SourceImportErrorKind = "field"
+	SourceErrURL      SourceImportErrorKind = "url"
+	SourceErrSSRF     SourceImportErrorKind = "ssrf"
+	SourceErrRegex    SourceImportErrorKind = "regex"
+	SourceErrLimit    SourceImportErrorKind = "limit"
+)
+
+// SourceImportError describes a structured failure during book source JSON
+// parsing or validation while preserving errors.Is sentinel compatibility.
+type SourceImportError struct {
+	Kind     SourceImportErrorKind
+	Index    int    // 0-based entry index; -1 when not tied to a single entry
+	Field    string // JSON field path such as "id", "base_url", "detail.url"
+	Line     int    // 1-based line number for syntax errors
+	Col      int    // 1-based column (rune) for syntax errors
+	Reason   string // short machine/human detail without "fq:" prefix
+	Version  int    // unsupported envelope version for SourceErrVersion
+	Limit    int    // exceeded limit (bytes or count) for SourceErrLimit
+	Sentinel error
+	Cause    error
+}
+
+func (e *SourceImportError) Error() string {
+	if e == nil {
+		return ""
+	}
+	base := ErrInvalidSource.Error()
+	if e.Sentinel != nil {
+		base = e.Sentinel.Error()
+	}
+	loc := ""
+	if e.Index >= 0 {
+		loc = fmt.Sprintf("sources[%d]", e.Index)
+		if e.Field != "" {
+			loc += "." + e.Field
+		}
+	} else if e.Field != "" {
+		loc = e.Field
+	}
+	switch e.Kind {
+	case SourceErrURLInput:
+		return base + ": URL import is not supported; download the JSON file and import it instead"
+	case SourceErrLegado:
+		return base + ": legado book source format is not supported"
+	case SourceErrSyntax:
+		if e.Line > 0 && e.Col > 0 {
+			return fmt.Sprintf("%s: JSON syntax error at line %d, column %d: %s", base, e.Line, e.Col, e.Reason)
+		}
+		return fmt.Sprintf("%s: JSON syntax error: %s", base, e.Reason)
+	case SourceErrVersion:
+		return fmt.Sprintf("%s: unsupported version %d", base, e.Version)
+	case SourceErrLimit:
+		if e.Reason != "" {
+			return fmt.Sprintf("%s: %s", base, e.Reason)
+		}
+		return base
+	default:
+		if loc != "" && e.Reason != "" {
+			return fmt.Sprintf("%s: %s: %s", base, loc, e.Reason)
+		}
+		if e.Reason != "" {
+			return fmt.Sprintf("%s: %s", base, e.Reason)
+		}
+		return base
+	}
+}
+
+func (e *SourceImportError) Unwrap() []error {
+	if e == nil {
+		return nil
+	}
+	if e.Sentinel != nil && e.Cause != nil {
+		return []error{e.Sentinel, e.Cause}
+	}
+	if e.Sentinel != nil {
+		return []error{e.Sentinel}
+	}
+	if e.Cause != nil {
+		return []error{e.Cause}
+	}
+	return nil
+}
+
+// LooksLikeSourceURL reports whether s appears to be a single http(s) URL
+// rather than JSON book source content.
+func LooksLikeSourceURL(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
 // ValidateBookSource validates schema, URL safety, headers, and compiles all RE2 patterns.
 func ValidateBookSource(src BookSource) error {
 	id := strings.TrimSpace(src.ID)
+	if id == "" {
+		return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "id", Reason: "required", Sentinel: ErrInvalidSource}
+	}
 	if !isSafeToken(id) {
-		return fmt.Errorf("%w: id must match [A-Za-z0-9_-]+", ErrInvalidSource)
+		return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "id", Reason: "invalid_token", Sentinel: ErrInvalidSource}
 	}
 	if strings.EqualFold(id, BuiltinSourceID) {
-		return fmt.Errorf("%w: id %q is reserved", ErrInvalidSource, BuiltinSourceID)
+		return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "id", Reason: "reserved", Sentinel: ErrInvalidSource}
 	}
 	if strings.TrimSpace(src.Name) == "" {
-		return fmt.Errorf("%w: name is required", ErrInvalidSource)
+		return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "name", Reason: "required", Sentinel: ErrInvalidSource}
+	}
+	if strings.TrimSpace(src.BaseURL) == "" {
+		return &SourceImportError{Kind: SourceErrURL, Index: -1, Field: "base_url", Reason: "required", Sentinel: ErrInvalidURL}
 	}
 	if _, err := validateSourceURL(src.BaseURL, src.AllowLocal); err != nil {
-		return err
+		if errors.Is(err, ErrSSRFBlocked) {
+			return &SourceImportError{
+				Kind:     SourceErrSSRF,
+				Index:    -1,
+				Field:    "base_url",
+				Reason:   strings.TrimPrefix(err.Error(), ErrSSRFBlocked.Error()+": "),
+				Sentinel: ErrSSRFBlocked,
+				Cause:    err,
+			}
+		}
+		return &SourceImportError{
+			Kind:     SourceErrURL,
+			Index:    -1,
+			Field:    "base_url",
+			Reason:   strings.TrimPrefix(err.Error(), ErrInvalidURL.Error()+": "),
+			Sentinel: ErrInvalidURL,
+			Cause:    err,
+		}
 	}
 	if len(src.Headers) > maxSourceHeaders {
-		return fmt.Errorf("%w: too many headers", ErrInvalidSource)
+		return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "headers", Reason: "too_many", Limit: maxSourceHeaders, Sentinel: ErrInvalidSource}
 	}
 	for k, v := range src.Headers {
 		if !isValidHeaderName(k) || !isPrintableASCIIHeader(v) {
-			return fmt.Errorf("%w: invalid header %q", ErrInvalidSource, k)
+			return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "headers." + k, Reason: "invalid_header", Sentinel: ErrInvalidSource}
 		}
 		if strings.EqualFold(k, "host") {
-			return fmt.Errorf("%w: overriding Host header is forbidden", ErrInvalidSource)
+			return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "headers.Host", Reason: "forbidden_host", Sentinel: ErrInvalidSource}
 		}
 	}
 
 	if strings.TrimSpace(src.SearchURL) != "" {
 		mode := normalizeRuleMode(src.SearchMode)
 		if err := validateRuleMode(mode); err != nil {
-			return fmt.Errorf("%w: search_mode: %v", ErrInvalidSource, err)
+			return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "search_mode", Reason: "invalid_mode", Sentinel: ErrInvalidSource}
 		}
 		if mode == RuleModeRegex {
-			if err := validateRegexList(src.Search.List, src.Search.BookID, src.Search.Title, src.Search.Author, src.Search.Abstract, src.Search.Category, src.Search.CoverURL, src.Search.PageURL, src.Search.Score, src.Search.HasMore); err != nil {
+			if err := validateNamedRegexes("search", [][2]string{
+				{"list", src.Search.List},
+				{"book_id", src.Search.BookID},
+				{"title", src.Search.Title},
+				{"author", src.Search.Author},
+				{"abstract", src.Search.Abstract},
+				{"category", src.Search.Category},
+				{"cover_url", src.Search.CoverURL},
+				{"page_url", src.Search.PageURL},
+				{"score", src.Search.Score},
+				{"has_more", src.Search.HasMore},
+			}); err != nil {
 				return err
 			}
 		}
 	}
 	if src.Detail != nil {
 		if strings.TrimSpace(src.Detail.URL) == "" {
-			return fmt.Errorf("%w: detail.url is required", ErrInvalidSource)
+			return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "detail.url", Reason: "required", Sentinel: ErrInvalidSource}
 		}
 		mode := normalizeRuleMode(src.Detail.Mode)
 		if err := validateRuleMode(mode); err != nil {
-			return fmt.Errorf("%w: detail.mode: %v", ErrInvalidSource, err)
+			return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "detail.mode", Reason: "invalid_mode", Sentinel: ErrInvalidSource}
 		}
 		if mode == RuleModeRegex {
-			if err := validateRegexList(src.Detail.Title, src.Detail.Author, src.Detail.Abstract, src.Detail.Category, src.Detail.CoverURL, src.Detail.Status, src.Detail.WordCount, src.Detail.LastChapterTitle); err != nil {
+			if err := validateNamedRegexes("detail", [][2]string{
+				{"title", src.Detail.Title},
+				{"author", src.Detail.Author},
+				{"abstract", src.Detail.Abstract},
+				{"category", src.Detail.Category},
+				{"cover_url", src.Detail.CoverURL},
+				{"status", src.Detail.Status},
+				{"word_count", src.Detail.WordCount},
+				{"last_chapter_title", src.Detail.LastChapterTitle},
+			}); err != nil {
 				return err
 			}
 		}
 	}
 	if src.Directory != nil {
 		if strings.TrimSpace(src.Directory.URL) == "" {
-			return fmt.Errorf("%w: directory.url is required", ErrInvalidSource)
+			return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "directory.url", Reason: "required", Sentinel: ErrInvalidSource}
 		}
 		mode := normalizeRuleMode(src.Directory.Mode)
 		if err := validateRuleMode(mode); err != nil {
-			return fmt.Errorf("%w: directory.mode: %v", ErrInvalidSource, err)
+			return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "directory.mode", Reason: "invalid_mode", Sentinel: ErrInvalidSource}
 		}
 		if mode == RuleModeRegex {
-			if err := validateRegexList(src.Directory.List, src.Directory.ItemID, src.Directory.Title, src.Directory.VolumeName, src.Directory.ChapterURL); err != nil {
+			if err := validateNamedRegexes("directory", [][2]string{
+				{"list", src.Directory.List},
+				{"item_id", src.Directory.ItemID},
+				{"title", src.Directory.Title},
+				{"volume_name", src.Directory.VolumeName},
+				{"chapter_url", src.Directory.ChapterURL},
+			}); err != nil {
 				return err
 			}
 		}
 	}
 	if src.Chapter != nil {
 		if strings.TrimSpace(src.Chapter.URL) == "" {
-			return fmt.Errorf("%w: chapter.url is required", ErrInvalidSource)
+			return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "chapter.url", Reason: "required", Sentinel: ErrInvalidSource}
 		}
 		mode := normalizeRuleMode(src.Chapter.Mode)
 		if err := validateRuleMode(mode); err != nil {
-			return fmt.Errorf("%w: chapter.mode: %v", ErrInvalidSource, err)
+			return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "chapter.mode", Reason: "invalid_mode", Sentinel: ErrInvalidSource}
 		}
 		if mode == RuleModeRegex {
-			if err := validateRegexList(src.Chapter.Title, src.Chapter.Content, src.Chapter.Paragraphs, src.Chapter.PrevItemID, src.Chapter.NextItemID, src.Chapter.Locked); err != nil {
+			if err := validateNamedRegexes("chapter", [][2]string{
+				{"title", src.Chapter.Title},
+				{"content", src.Chapter.Content},
+				{"paragraphs", src.Chapter.Paragraphs},
+				{"prev_item_id", src.Chapter.PrevItemID},
+				{"next_item_id", src.Chapter.NextItemID},
+				{"locked", src.Chapter.Locked},
+			}); err != nil {
 				return err
 			}
 		}
@@ -287,10 +447,32 @@ func compileOptionalRegex(pattern string) (*regexp.Regexp, error) {
 	return re, nil
 }
 
-func validateRegexList(patterns ...string) error {
-	for _, p := range patterns {
-		if _, err := compileOptionalRegex(p); err != nil {
-			return err
+func validateNamedRegexes(prefix string, fields [][2]string) error {
+	for _, f := range fields {
+		p := f[1]
+		if p == "" {
+			continue
+		}
+		field := prefix + "." + f[0]
+		if len(p) > maxRegexPatternLen {
+			return &SourceImportError{
+				Kind:     SourceErrRegex,
+				Index:    -1,
+				Field:    field,
+				Reason:   "too_long",
+				Limit:    maxRegexPatternLen,
+				Sentinel: ErrInvalidSource,
+			}
+		}
+		if _, err := regexp.Compile(p); err != nil {
+			return &SourceImportError{
+				Kind:     SourceErrRegex,
+				Index:    -1,
+				Field:    field,
+				Reason:   err.Error(),
+				Sentinel: ErrInvalidSource,
+				Cause:    err,
+			}
 		}
 	}
 	return nil
@@ -595,33 +777,207 @@ func (ss *SourceStore) ExportJSON() ([]byte, error) {
 	return json.MarshalIndent(st, "", "  ")
 }
 
-// ImportJSON validates and imports either a versioned envelope or a JSON array of BookSource.
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+func jsonOffsetLineCol(data []byte, offset int64) (int, int) {
+	if offset <= 1 {
+		return 1, 1
+	}
+	limit := int(offset - 1)
+	if limit > len(data) {
+		limit = len(data)
+	}
+	line, col := 1, 1
+	for i := 0; i < limit; {
+		r, size := utf8.DecodeRune(data[i:limit])
+		if r == '\n' {
+			line++
+			col = 1
+		} else if r != '\r' {
+			col++
+		}
+		i += size
+	}
+	return line, col
+}
+
+func wrapJSONSyntaxError(data []byte, err error) error {
+	se := &SourceImportError{
+		Kind:     SourceErrSyntax,
+		Index:    -1,
+		Reason:   err.Error(),
+		Sentinel: ErrInvalidSource,
+		Cause:    err,
+	}
+	var syn *json.SyntaxError
+	if errors.As(err, &syn) {
+		se.Line, se.Col = jsonOffsetLineCol(data, syn.Offset)
+	}
+	return se
+}
+
+func isLegadoObject(obj map[string]json.RawMessage) bool {
+	if _, hasBase := obj["base_url"]; hasBase {
+		return false
+	}
+	for _, key := range []string{"bookSourceUrl", "bookSourceName", "ruleSearch", "ruleToc", "ruleContent", "bookSourceType"} {
+		if _, ok := obj[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func hasLegadoEntry(rawItems []json.RawMessage) bool {
+	limit := min(len(rawItems), 5)
+	for i := 0; i < limit; i++ {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(rawItems[i], &obj) == nil && isLegadoObject(obj) {
+			return true
+		}
+	}
+	return false
+}
+
+func decodeSourceItems(rawItems []json.RawMessage) ([]BookSource, error) {
+	if hasLegadoEntry(rawItems) {
+		return nil, &SourceImportError{Kind: SourceErrLegado, Index: -1, Sentinel: ErrInvalidSource}
+	}
+	if len(rawItems) > maxSourcesCount {
+		return nil, &SourceImportError{
+			Kind:     SourceErrLimit,
+			Index:    -1,
+			Field:    "count",
+			Limit:    maxSourcesCount,
+			Reason:   fmt.Sprintf("exceeds max %d sources", maxSourcesCount),
+			Sentinel: ErrPayloadTooLarge,
+		}
+	}
+	out := make([]BookSource, 0, len(rawItems))
+	for i, raw := range rawItems {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			return nil, &SourceImportError{Kind: SourceErrField, Index: i, Reason: "entry_type", Sentinel: ErrInvalidSource}
+		}
+		var src BookSource
+		if err := json.Unmarshal(trimmed, &src); err != nil {
+			var te *json.UnmarshalTypeError
+			if errors.As(err, &te) {
+				return nil, &SourceImportError{
+					Kind:     SourceErrField,
+					Index:    i,
+					Field:    te.Field,
+					Reason:   "invalid_type",
+					Sentinel: ErrInvalidSource,
+					Cause:    err,
+				}
+			}
+			return nil, wrapJSONSyntaxError(trimmed, err)
+		}
+		out = append(out, src)
+	}
+	return out, nil
+}
+
+// ImportJSON validates and imports a versioned envelope ({"version":1,"sources":[...]}),
+// a JSON array of BookSource, or a single BookSource JSON object.
 func (ss *SourceStore) ImportJSON(data []byte) (int, error) {
 	if len(data) > maxSourcesImportSize {
-		return 0, ErrPayloadTooLarge
-	}
-	var incoming []BookSource
-	trimmed := strings.TrimSpace(string(data))
-	if strings.HasPrefix(trimmed, "[") {
-		if err := json.Unmarshal(data, &incoming); err != nil {
-			return 0, fmt.Errorf("%w: %v", ErrInvalidSource, err)
+		return 0, &SourceImportError{
+			Kind:     SourceErrLimit,
+			Index:    -1,
+			Field:    "size",
+			Limit:    maxSourcesImportSize,
+			Reason:   fmt.Sprintf("exceeds %d MiB limit", maxSourcesImportSize>>20),
+			Sentinel: ErrPayloadTooLarge,
 		}
-	} else {
-		var st sourcesDiskState
-		if err := json.Unmarshal(data, &st); err != nil {
-			return 0, fmt.Errorf("%w: %v", ErrInvalidSource, err)
-		}
-		if st.Version != 0 && st.Version != sourcesSchemaVersion {
-			return 0, fmt.Errorf("%w: unsupported version %d", ErrInvalidSource, st.Version)
-		}
-		incoming = st.Sources
 	}
-	if len(incoming) > maxSourcesCount {
-		return 0, ErrPayloadTooLarge
+	clean := bytes.TrimPrefix(data, utf8BOM)
+	trimmed := bytes.TrimSpace(clean)
+	if len(trimmed) == 0 {
+		return 0, nil
 	}
+	if LooksLikeSourceURL(string(trimmed)) {
+		return 0, &SourceImportError{Kind: SourceErrURLInput, Index: -1, Sentinel: ErrInvalidSource}
+	}
+
+	var (
+		incoming     []BookSource
+		singleObject bool
+	)
+	switch trimmed[0] {
+	case '[':
+		var rawItems []json.RawMessage
+		if err := json.Unmarshal(clean, &rawItems); err != nil {
+			return 0, wrapJSONSyntaxError(clean, err)
+		}
+		var err error
+		incoming, err = decodeSourceItems(rawItems)
+		if err != nil {
+			return 0, err
+		}
+	case '{':
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(clean, &obj); err != nil {
+			return 0, wrapJSONSyntaxError(clean, err)
+		}
+		if rawSources, hasSources := obj["sources"]; hasSources {
+			if rawVer, hasVer := obj["version"]; hasVer && !bytes.Equal(bytes.TrimSpace(rawVer), []byte("null")) {
+				var ver int
+				if err := json.Unmarshal(rawVer, &ver); err != nil {
+					return 0, &SourceImportError{Kind: SourceErrField, Index: -1, Field: "version", Reason: "invalid_type", Sentinel: ErrInvalidSource, Cause: err}
+				}
+				if ver != 0 && ver != sourcesSchemaVersion {
+					return 0, &SourceImportError{Kind: SourceErrVersion, Index: -1, Field: "version", Version: ver, Sentinel: ErrInvalidSource}
+				}
+			}
+			if !bytes.Equal(bytes.TrimSpace(rawSources), []byte("null")) {
+				var rawItems []json.RawMessage
+				if err := json.Unmarshal(rawSources, &rawItems); err != nil {
+					return 0, &SourceImportError{Kind: SourceErrField, Index: -1, Field: "sources", Reason: "invalid_type", Sentinel: ErrInvalidSource, Cause: err}
+				}
+				var err error
+				incoming, err = decodeSourceItems(rawItems)
+				if err != nil {
+					return 0, err
+				}
+			}
+		} else if isLegadoObject(obj) {
+			return 0, &SourceImportError{Kind: SourceErrLegado, Index: -1, Sentinel: ErrInvalidSource}
+		} else {
+			singleObject = true
+			var one BookSource
+			if err := json.Unmarshal(clean, &one); err != nil {
+				var te *json.UnmarshalTypeError
+				if errors.As(err, &te) {
+					return 0, &SourceImportError{
+						Kind:     SourceErrField,
+						Index:    -1,
+						Field:    te.Field,
+						Reason:   "invalid_type",
+						Sentinel: ErrInvalidSource,
+						Cause:    err,
+					}
+				}
+				return 0, wrapJSONSyntaxError(clean, err)
+			}
+			incoming = []BookSource{one}
+		}
+	default:
+		var anyVal any
+		if err := json.Unmarshal(clean, &anyVal); err != nil {
+			return 0, wrapJSONSyntaxError(clean, err)
+		}
+		return 0, &SourceImportError{Kind: SourceErrField, Index: -1, Field: "$", Reason: "root_type", Sentinel: ErrInvalidSource}
+	}
+
 	for i := range incoming {
 		incoming[i] = normalizeBookSource(incoming[i])
 		if err := ValidateBookSource(incoming[i]); err != nil {
+			var se *SourceImportError
+			if !singleObject && errors.As(err, &se) {
+				se.Index = i
+			}
 			return 0, err
 		}
 	}
@@ -636,7 +992,14 @@ func (ss *SourceStore) ImportJSON(data []byte) (int, error) {
 	}
 	if len(ss.sources) > maxSourcesCount {
 		ss.sources = prev
-		return 0, ErrPayloadTooLarge
+		return 0, &SourceImportError{
+			Kind:     SourceErrLimit,
+			Index:    -1,
+			Field:    "count",
+			Limit:    maxSourcesCount,
+			Reason:   fmt.Sprintf("exceeds max %d sources", maxSourcesCount),
+			Sentinel: ErrPayloadTooLarge,
+		}
 	}
 	if err := ss.saveLocked(); err != nil {
 		ss.sources = prev

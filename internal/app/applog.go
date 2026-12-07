@@ -36,6 +36,34 @@ func logDir() string {
 	return ""
 }
 
+// LogFile is the path to app.log, or "" without a config folder.
+func LogFile() string {
+	if dir := logDir(); dir != "" {
+		return filepath.Join(dir, "app.log")
+	}
+	return ""
+}
+
+// setCrashLog routes Go runtime crash output into dir/crash.log.
+func setCrashLog(dir string) {
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	crash := filepath.Join(dir, "crash.log")
+	if fi, err := os.Stat(crash); err == nil && fi.Size() > crashKeep {
+		os.Rename(crash, filepath.Join(dir, "crash.1.log"))
+	}
+	if f, err := os.OpenFile(crash, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+			log.Printf("douyin: crash log: %v", err)
+		}
+		f.Close() // SetCrashOutput holds its own copy
+	}
+}
+
 // startLog sends the log package's lines to dir/app.log as well as stderr,
 // and a crash's stack to dir/crash.log.
 func startLog(dir string) {
@@ -56,16 +84,7 @@ func startLog(dir string) {
 	log.SetOutput(io.MultiWriter(l, os.Stderr))
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 
-	crash := filepath.Join(dir, "crash.log")
-	if fi, err := os.Stat(crash); err == nil && fi.Size() > crashKeep {
-		os.Rename(crash, filepath.Join(dir, "crash.1.log"))
-	}
-	if f, err := os.OpenFile(crash, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
-		if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
-			log.Printf("douyin: crash log: %v", err)
-		}
-		f.Close() // SetCrashOutput holds its own copy
-	}
+	setCrashLog(dir)
 	log.Printf("douyin: start %s, %s %s/%s", appVersion(), osVersion(), runtime.GOOS, runtime.GOARCH)
 }
 

@@ -619,6 +619,8 @@ func (c *Client) SpaceVideos(ctx context.Context, mid int64, page int, order, fa
 					VideoReview flexInt64 `json:"video_review"`
 					Comment     flexInt64 `json:"comment"`
 					Description string    `json:"description"`
+					Charging    bool      `json:"is_charging_arc"`
+					ElecBadge   string    `json:"elec_arc_badge"` // "充电专属"
 				} `json:"vlist"`
 			} `json:"list"`
 			Page struct {
@@ -639,7 +641,12 @@ func (c *Client) SpaceVideos(ctx context.Context, mid int64, page int, order, fa
 			if it.Created > 0 {
 				pub = time.Unix(int64(it.Created), 0)
 			}
+			badge := strings.TrimSpace(it.ElecBadge)
+			if badge == "" && it.Charging {
+				badge = "充电专属"
+			}
 			out = append(out, Video{
+				PayBadge: badge,
 				AID:      int64(it.AID),
 				BVID:     strings.TrimSpace(it.BVID),
 				Title:    cleanHTMLText(it.Title),

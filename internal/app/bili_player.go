@@ -686,6 +686,11 @@ func (a *app) biliLoadDetail(bp *biliPlayer) {
 			}
 			bp.detailLoaded = true
 			bp.detail = detail
+			// The header carries the notice too, but theater and immersive
+			// layouts have no header: say it once on the video as well.
+			if note := biliPaywallNotice(detail); note != "" {
+				a.toast = note
+			}
 			if bp.video.CID > 0 {
 				for i, pg := range detail.Pages {
 					if pg.CID == bp.video.CID {
@@ -1383,6 +1388,9 @@ func (a *app) biliTick(bp *biliPlayer, at, dur time.Duration) {
 func (a *app) biliFinish(bp *biliPlayer, at, dur time.Duration) {
 	b := a.bili
 	bp.finished = true
+	if biliPreviewCut(bp, at, dur) {
+		a.toast = "试看结束：" + biliPaywallNotice(bp.detail)
+	}
 	donePos := dur
 	if donePos <= 0 {
 		donePos = at
@@ -1574,11 +1582,9 @@ func (a *app) biliPlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 	}
 	bp.drawerFull.follow(a.theater, &bp.drawerOpen)
 
-	below := a.commentsBelow && bp.drawerOpen // 评论区位置 下方: the panel under the video (#207)
+	below := a.commentsBelow && bp.drawerOpen // 互动面板位置 下方: the panel under the video (#207)
 	if a.theater && below {
-		a.belowSplit(c, "bili-theater-below", theaterMinH, func() { a.biliStage(c, b, bp, false) }, func() {
-			ui.Row(c).Fill().Padding(0, 16, 16, 16).AlignItems(ui.Stretch).Children(func() { a.biliDrawer(c, b, bp, winW-32, false) })
-		})
+		a.theaterBelow(c, "bili-theater-below", func() { a.biliStage(c, b, bp, false) }, func() { a.biliDrawer(c, b, bp, winW-32, false) })
 		return
 	}
 	if a.theater {
@@ -1634,6 +1640,40 @@ func (a *app) biliPlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 	})
 }
 
+// biliPaywallNotice is what the watch page says about a video this account
+// may watch only in part (#317), "" when it may watch all of it.
+func biliPaywallNotice(d bili.VideoDetail) string {
+	switch d.PayBadge {
+	case "":
+		return ""
+	case "充电专属":
+		switch {
+		case d.UpowerPlay:
+			return ""
+		case d.UpowerPreview:
+			return "充电专属视频：未给 UP 主充电只能试看前一部分，试看完会停止播放"
+		}
+		return "充电专属视频：给 UP 主充电后才能观看"
+	case "付费合集":
+		return "付费合集：未购买可能只能试看一部分"
+	}
+	return "付费视频：未购买可能只能试看一部分"
+}
+
+// biliPreviewCut reports a paid video's stream ending well before the
+// length its page gives the part: the preview is over, not the video.
+func biliPreviewCut(bp *biliPlayer, at, dur time.Duration) bool {
+	if biliPaywallNotice(bp.detail) == "" {
+		return false
+	}
+	want := bp.detail.Duration
+	if pg, ok := bp.currentPart(); ok && pg.Duration > 0 {
+		want = pg.Duration
+	}
+	end := max(at, dur)
+	return want > 0 && end > 0 && end < want-10*time.Second
+}
+
 func (a *app) biliWatchHeader(c *ui.Context, bp *biliPlayer) {
 	ui.Column(c.Key("bili-watch-head")).Padding(0, 2, 10, 2).Gap(5).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -1649,7 +1689,11 @@ func (a *app) biliWatchHeader(c *ui.Context, bp *biliPlayer) {
 				})
 			}
 			a.biliSponsorBadges(c, bp)
+			biliPayBadge(c, bp.detail.PayBadge)
 		})
+		if note := biliPaywallNotice(bp.detail); note != "" {
+			ui.Text(c, tl(note)).FontSize(12.5).FontWeight(500).TextColor(ui.Hex("#fb7299")).MaxLines(2)
+		}
 		ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
 			if bp.pgc != nil {
 				if bp.pgc.Score != "" {
@@ -1831,10 +1875,10 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		px, py, over := box.PointerPosition()
 		overBar := over && bounds.H > 0 && (py >= bounds.H-72 || a.overVideoRotation(px, py, bounds, rotationVODBottom))
 		overOverlay := over && !a.clear && bp.hud.overlayHovered
-		pinned := bp.paused || bp.dragging || bp.loading || bp.errMsg != "" ||
+		pinned := bp.paused || bp.dragging || (bp.loading && !a.clear) || bp.errMsg != "" ||
 			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.shareOpen || bp.favOpen || overBar || overOverlay ||
 			bp.sponsor.menuOpen || bp.sponsor.hovered
-		wantControls, hideIn := bp.hud.want(bp.stageKey(), now, px, py, over, pinned)
+		wantControls, hideIn := bp.hud.wantClear(bp.stageKey(), now, px, py, over, pinned, a.clear) // 清屏: the next part shows no bars (#330)
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -1914,7 +1958,28 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		}
 
 		a.biliControls(c, bp, at, dur, bounds.W, alpha, wantControls)
+		a.biliMiniProgress(c, bp, dur, alpha)
 	})
+}
+
+// biliMiniProgress is bilibili.com's thin line along the stage's foot while
+// the controls are hidden (#335): how far the video is without moving the
+// mouse. It fades in as they fade out; 清屏 and 小窗 leave it out.
+func (a *app) biliMiniProgress(c *ui.Context, bp *biliPlayer, dur time.Duration, controlsAlpha float32) {
+	if a.clear || a.pipOn || bp.pl.vp == nil || dur <= 0 || controlsAlpha >= 0.99 {
+		return
+	}
+	accent := pal.accent
+	ui.Box(c.Key("bili-mini-progress")).Absolute().Left(0).Right(0).Bottom(0).Height(3).
+		Opacity(1 - controlsAlpha).PassThrough().Label(tl("迷你进度条")).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			f := max(0, min(1, float32(bp.at())/float32(dur)))
+			if !bp.paused {
+				p.AnimationFrameRate(progressFPS)
+			}
+			p.Fill(r, ui.RGBA(255, 255, 255, 0.25), 0)
+			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * f, H: r.H}, accent, 0)
+		})
 }
 
 // biliPictureBand is the rows of a stage the video's picture takes, fitted
@@ -2045,7 +2110,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 	}
 	hasPrev, hasNext, hasMulti := bp.episodeNav()
 	winW, _ := a.roomSize(c)
-	fit := a.fitFor(c, bp.pl.vp, w, biliBarBase, sidePanel(&bp.drawerOpen, sideW(winW)))
+	fit := a.fitFor(c, bp.pl.vp, w, biliBarBase, a.drawerPanel(&bp.drawerOpen, sideW(winW)))
 	// 收起栏 / 展开栏 only in 网页全屏 and 全屏, as YouTube's (#296): elsewhere the
 	// panel's × closes it and the bar under the video opens it again.
 	show := fitBar(w-fit.width(), biliBarBase, []float32{
@@ -2577,12 +2642,7 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 	if !immersive && bp.drawerTab == biliDrawerTabDetail {
 		bp.drawerTab = biliDrawerTabComments
 	}
-	drawer := ui.Column(c.Key("bili-drawer")).MinHeight(0).Radius(12).Clip()
-	if a.commentsBelow { // under the video, filling its pane (belowSplit)
-		drawer.Grow(1).MinWidth(0)
-	} else {
-		drawer.Width(sideW)
-	}
+	drawer := a.panelWidth(ui.Column(c.Key("bili-drawer")).MinHeight(0).Radius(12).Clip(), sideW)
 	drawer.Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		if !immersive {
 			a.biliClassicDrawerHead(c, b, bp)
@@ -3033,6 +3093,7 @@ func (a *app) biliRelatedDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 		v := bp.related[row]
 		if a.biliSideRow(c, b, bp, "brel:"+v.BVID, v.Title, v.Cover, v.Duration, false, func() {
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+				biliPayBadge(c, v.PayBadge)
 				biliUPBadge(c)
 				ui.Text(c, tl(v.Owner.Name)).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(1).MinWidth(0)
 			})

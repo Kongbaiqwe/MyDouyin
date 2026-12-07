@@ -305,13 +305,14 @@ type fqAuthUIState struct {
 	sidecarSpecOpen    bool
 
 	// Custom book source manager state
-	sourcePasteOpen bool
-	sourceJSON      string
-	sourceJSONBox   ui.Handle
-	sourceBusy      bool
-	sourceInfo      string
-	sourceErr       string
-	sourceErrDetail string
+	sourcePasteOpen   bool
+	sourceExampleOpen bool
+	sourceJSON        string
+	sourceJSONBox     ui.Handle
+	sourceBusy        bool
+	sourceInfo        string
+	sourceErr         string
+	sourceErrDetail   string
 
 	// Shelf JSON export/import state
 	shelfBusy bool
@@ -1413,6 +1414,108 @@ func fqReadFileBounded(path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
+const fqMinimalSourceExampleJSON = `{
+  "id": "demo_source",
+  "name": "Demo Source",
+  "base_url": "https://api.example.com",
+  "enabled": true,
+  "search_url": "/search?q={query}&page={page}",
+  "search_mode": "json",
+  "search": {
+    "list": "data.items",
+    "book_id": "id",
+    "title": "title",
+    "author": "author"
+  }
+}`
+
+func fqFormatSourceImportErr(err error) (string, string) {
+	if err == nil {
+		return "", ""
+	}
+	var se *fq.SourceImportError
+	if errors.As(err, &se) {
+		loc := se.Field
+		if se.Index >= 0 {
+			if loc != "" {
+				loc = fmt.Sprintf(tl("第 %d 条 · %s"), se.Index+1, loc)
+			} else {
+				loc = fmt.Sprintf(tl("第 %d 条"), se.Index+1)
+			}
+		}
+		if loc == "" {
+			loc = tl("书源规则")
+		}
+		switch se.Kind {
+		case fq.SourceErrURLInput:
+			return "暂不支持 URL 导入", tl("请先下载 JSON 文件，再点击「从文件导入 JSON」或粘贴 JSON 内容")
+		case fq.SourceErrLegado:
+			return "不支持 Legado 书源", tl("检测到 Legado（阅读）书源字段，当前仅支持 MyFanqie 声明式 JSON / 正则书源")
+		case fq.SourceErrSyntax:
+			if se.Line > 0 && se.Col > 0 {
+				return "JSON 语法错误", fmt.Sprintf(tl("第 %d 行第 %d 列：%s"), se.Line, se.Col, se.Reason)
+			}
+			return "JSON 语法错误", se.Reason
+		case fq.SourceErrVersion:
+			return "书源格式版本不支持", fmt.Sprintf(tl("version=%d，当前仅支持版本 1"), se.Version)
+		case fq.SourceErrSSRF:
+			return "书源地址不安全", fmt.Sprintf(tl("%s 被安全策略拦截（默认禁止本机/内网/元数据地址；如为可信本机服务请设置 allow_local: true）"), loc)
+		case fq.SourceErrURL:
+			switch se.Reason {
+			case "required":
+				return "书源字段无效", fmt.Sprintf(tl("%s 不能为空"), loc)
+			case "scheme must be http or https":
+				return "书源地址无效", fmt.Sprintf(tl("%s 必须以 http:// 或 https:// 开头"), loc)
+			case "userinfo not allowed":
+				return "书源地址无效", fmt.Sprintf(tl("%s 不允许包含用户名或密码"), loc)
+			default:
+				return "书源地址无效", fmt.Sprintf(tl("%s 格式不正确（%s）"), loc, se.Reason)
+			}
+		case fq.SourceErrRegex:
+			if se.Reason == "too_long" {
+				return "书源正则规则无效", fmt.Sprintf(tl("%s 长度超过 %d 字节上限"), loc, se.Limit)
+			}
+			return "书源正则规则无效", fmt.Sprintf(tl("%s 编译失败：%s"), loc, se.Reason)
+		case fq.SourceErrLimit:
+			switch se.Field {
+			case "size":
+				return "书源超出限制", fmt.Sprintf(tl("JSON 体积超过 %d MiB 上限"), se.Limit>>20)
+			case "count":
+				return "书源超出限制", fmt.Sprintf(tl("书源数量超过 %d 条上限"), se.Limit)
+			default:
+				return "书源超出限制", tl("超出导入体积或数量上限")
+			}
+		case fq.SourceErrField:
+			switch se.Reason {
+			case "required":
+				return "书源字段无效", fmt.Sprintf(tl("%s 不能为空"), loc)
+			case "invalid_token":
+				return "书源字段无效", fmt.Sprintf(tl("%s 仅支持字母、数字、下划线或连字符"), loc)
+			case "reserved":
+				return "书源字段无效", fmt.Sprintf(tl("%s 不能使用保留名称 fanqie"), loc)
+			case "invalid_mode":
+				return "书源字段无效", fmt.Sprintf(tl("%s 只能为 json 或 regex"), loc)
+			case "too_many":
+				return "书源字段无效", fmt.Sprintf(tl("%s 数量超过 %d 个上限"), loc, se.Limit)
+			case "invalid_header":
+				return "书源字段无效", fmt.Sprintf(tl("%s 请求头名称或值不合法"), loc)
+			case "forbidden_host":
+				return "书源字段无效", fmt.Sprintf(tl("%s 禁止覆盖 Host 请求头"), loc)
+			case "invalid_type":
+				return "书源字段无效", fmt.Sprintf(tl("%s 字段类型不正确"), loc)
+			case "entry_type":
+				return "书源字段无效", fmt.Sprintf(tl("%s 必须为 JSON 对象"), loc)
+			case "root_type":
+				return "书源字段无效", tl("根节点必须为单个书源对象 {...}、数组 [...] 或包含 sources 的对象")
+			}
+		}
+	}
+	if errors.Is(err, fq.ErrPayloadTooLarge) {
+		return "书源超出限制", fmt.Sprintf(tl("文件或 JSON 体积超过 %d MiB 上限"), fqMaxSourcesFileBytes>>20)
+	}
+	return "导入书源失败", strings.TrimPrefix(err.Error(), "fq: ")
+}
+
 func (a *app) fqImportSourcesBytes(data []byte) (int, error) {
 	f := a.ensureFQ()
 	if f == nil || f.svc == nil {
@@ -1428,8 +1531,7 @@ func (a *app) fqImportSourcesBytes(data []byte) (int, error) {
 	}
 	n, err := f.svc.ImportSourcesJSON(data)
 	if err != nil {
-		au.sourceErr = "导入书源失败"
-		au.sourceErrDetail = err.Error()
+		au.sourceErr, au.sourceErrDetail = fqFormatSourceImportErr(err)
 		return 0, err
 	}
 	f.reloadLocal()
@@ -1481,8 +1583,12 @@ func (a *app) fqImportSourcesFileAction() {
 			}
 			au.sourceBusy = false
 			if err != nil {
-				au.sourceErr = "读取书源文件失败"
-				au.sourceErrDetail = err.Error()
+				if errors.Is(err, fq.ErrPayloadTooLarge) {
+					au.sourceErr, au.sourceErrDetail = fqFormatSourceImportErr(err)
+				} else {
+					au.sourceErr = "读取书源文件失败"
+					au.sourceErrDetail = err.Error()
+				}
 				return
 			}
 			if data != nil {
@@ -2137,7 +2243,7 @@ func (a *app) fqSidecarTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState) {
 }
 
 func (a *app) fqCustomSourcesTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState) {
-	ui.Text(c, tl("仅支持安全声明式 JSON / 正则规则，不执行任何 JavaScript 脚本")).
+	ui.Text(c, tl("仅支持 MyFanqie 声明式 JSON / 正则规则，不执行 JavaScript；暂不支持 URL 链接导入与 Legado（阅读）书源")).
 		FontSize(12).LineHeight(1.45).TextColor(pal.muted)
 
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -2156,6 +2262,7 @@ func (a *app) fqCustomSourcesTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState)
 	})
 
 	if au.sourcePasteOpen {
+		isURLInput := fq.LooksLikeSourceURL(au.sourceJSON)
 		ui.Column(c.Key("fq-src-paste-panel")).FillWidth().Padding(10, 12).Gap(8).Radius(10).
 			Background(pal.hover).Border(1, pal.hairline).Children(func() {
 			focused := c.Focused(au.sourceJSONBox)
@@ -2164,9 +2271,13 @@ func (a *app) fqCustomSourcesTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState)
 				Border(1, onOff(focused, pal.focusBorder, pal.searchBorder)).Children(func() {
 				ui.TextAreaBase(c.Key("fq-src-json-input"), &au.sourceJSON).Bind(&au.sourceJSONBox).
 					Grow(1).MinWidth(0).MaxHeight(180).FontSize(12).
-					Placeholder(tl("粘贴书源数组 [...] 或包含 sources 字段的 JSON")).
+					Placeholder(tl("粘贴单个书源 {...}、数组 [...] 或包含 sources 的 JSON（暂不支持 URL）")).
 					Label(tl("书源 JSON"))
 			})
+			if isURLInput {
+				ui.Text(c, tl("暂不支持直接粘贴 URL，请先下载 JSON 文件后点击「从文件导入 JSON」")).
+					FontSize(11.5).LineHeight(1.35).TextColor(fqWarnColor)
+			}
 			ui.Row(c).FillWidth().Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 				if ui.Button(c.Key("fq-src-paste-cancel"), tl("取消")).Clicked() {
 					au.sourceJSON = ""
@@ -2185,6 +2296,36 @@ func (a *app) fqCustomSourcesTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState)
 	if au.sourceErr != "" {
 		fqModalBanner(c, fqErrColor, au.sourceErr, au.sourceErrDetail)
 	}
+
+	// Collapsible minimal book source JSON example
+	ui.Column(c.Key("fq-src-example")).FillWidth().Radius(10).Background(pal.hover).Border(1, pal.hairline).Clip().Children(func() {
+		hdr := ui.ButtonBase(c.Key("fq-src-example-toggle")).FillWidth().Row().Height(36).PaddingX(12).Gap(8).
+			AlignItems(ui.Center).FocusRing(false).Label(tl("查看最小书源 JSON 示例"))
+		if hdr.Hovered() {
+			hdr.Background(pal.press)
+		}
+		hdr.Children(func() {
+			ui.Icon(c, onOff(au.sourceExampleOpen, iconChevronDown, iconNext)).Size(13, 13).TextColor(pal.muted)
+			ui.Text(c, tl("查看最小书源 JSON 示例")).FontSize(12).FontWeight(500).TextColor(pal.text).Grow(1)
+		})
+		if hdr.Clicked() {
+			au.sourceExampleOpen = !au.sourceExampleOpen
+		}
+		if au.sourceExampleOpen {
+			ui.Box(c).Height(1).Background(pal.hairline)
+			ui.Column(c).FillWidth().Padding(10, 12).Gap(8).Children(func() {
+				rawText(c, fqMinimalSourceExampleJSON).FontSize(11.5).LineHeight(1.4).TextColor(pal.muted)
+				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+					if ui.Button(c.Key("fq-src-fill-example"), tl("填入输入框")).Clicked() {
+						au.sourcePasteOpen = true
+						au.sourceJSON = fqMinimalSourceExampleJSON
+						au.sourceErr = ""
+						au.sourceErrDetail = ""
+					}
+				})
+			})
+		}
+	})
 
 	if len(f.sources) == 0 {
 		ui.Column(c.Key("fq-src-empty")).FillWidth().Padding(28, 16).Gap(6).Radius(12).Center().

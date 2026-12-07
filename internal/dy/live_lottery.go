@@ -35,7 +35,7 @@ func (c *Client) LiveLottery(ctx context.Context, room Live) (LiveLottery, error
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Referer", origin+"/"+room.WebRID)
-	req.Header.Set("Cookie", c.cookies().cookie)
+	req.Header.Set("Cookie", c.requestCookies().cookie)
 	client := *c.http
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
