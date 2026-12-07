@@ -11,7 +11,6 @@ import (
 	"douyin/internal/bili"
 	"douyin/internal/dy"
 	"douyin/internal/hg"
-	"douyin/internal/tiktok"
 )
 
 func testPNGBytes(t *testing.T, w, h int) []byte {
@@ -203,41 +202,6 @@ func TestClearInactiveAlbumPhotosOnLeave(t *testing.T) {
 	a.sync()
 	if len(a.photos.m) != 0 || a.photos.bytes != 0 {
 		t.Fatalf("a.photos not cleared on grid page: len=%d bytes=%d", len(a.photos.m), a.photos.bytes)
-	}
-}
-
-func TestDouyinOrbitPaginationAfterSwitchToTikTok(t *testing.T) {
-	returned := dy.Video{ID: "new", Cover: "https://dy.test/new.png"}
-	release := make(chan struct{})
-	p := stub("精选", 2*orbitRing-1)
-	p.done = false
-	p.next = func() ([]dy.Video, error) {
-		<-release
-		return []dy.Video{returned}, nil
-	}
-	a := withRoots(&app{
-		pages:      []*page{stub("推荐", 1)},
-		orbitPicks: p,
-		posted:     make(chan func(), 16),
-		tt:         &tiktok.Client{},
-		ttFeed:     stub("For You", 0),
-	})
-	a.orbit.source = orbitPicks
-	a.img = newImages(func(string) ([]byte, error) { return nil, errors.New("unexpected cover fetch") }, a.post)
-
-	a.cycleOrbit()
-	if !p.fetching {
-		t.Fatal("换一批 did not start pagination")
-	}
-	a.switchMode(modeTikTok)
-	close(release)
-	(<-a.posted)()
-
-	if a.mode != modeTikTok || len(p.list) != 2*orbitRing || p.list[2*orbitRing-1].v.ID != returned.ID {
-		t.Fatalf("mode=%v, Douyin orbit list=%d items, want TikTok with the returned Douyin page retained", a.mode, len(p.list))
-	}
-	if len(a.img.m) != 0 {
-		t.Fatalf("late Douyin pagination started %d cover loads in TikTok", len(a.img.m))
 	}
 }
 

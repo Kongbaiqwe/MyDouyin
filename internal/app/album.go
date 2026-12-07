@@ -62,19 +62,13 @@ func openMusic(ctx context.Context, url string, opts media.StreamOptions, start,
 }
 
 // prepareAlbum opens s, a 图文 post: its music, if it has any, within
-// albumMusicWait; without it the pictures show silent. A post from the disk
-// cache is read again first, its addresses signed long ago.
+// albumMusicWait; without it the pictures show silent.
 func (a *app) prepareAlbum(ctx context.Context, s *slot) {
-	gen, v, cached, open := s.loadGen, s.v, s.cached, a.openMusic
+	gen, v, open := s.loadGen, s.v, a.openMusic
 	opts := a.vodOptions(v)
 	cancel := s.cancel
 	go func() {
 		var fresh *dy.Video
-		if cached && v.ID != "" && a.c != nil && !a.isTikTok() {
-			if fv, err := a.c.Video(v.ID); err == nil && fv.IsAlbum() {
-				v, fresh = fv, &fv
-			}
-		}
 		// TikTok's lists leave out the music's address; its item detail has it.
 		if a.isTikTok() && a.tt != nil && v.ID != "" && v.Album.MusicURL == "" {
 			if fv, err := a.tt.Video(v.ID); err == nil && fv.IsAlbum() && fv.Album.MusicURL != "" {
@@ -104,7 +98,7 @@ func (a *app) prepareAlbum(ctx context.Context, s *slot) {
 			if fresh != nil {
 				s.v = *fresh
 			}
-			s.cached, s.loading, s.cancel = false, false, nil
+			s.loading, s.cancel = false, nil
 			cancel()
 			s.players, s.err = players{album: true, music: music}, nil
 			if err != nil && ctx.Err() == nil {

@@ -333,8 +333,8 @@ func TestSideBarFitsTheSidePane(t *testing.T) {
 	}
 
 	for _, dark := range []bool{false, true} {
-		if a.orbitIsDark() != dark {
-			a.toggleOrbitTheme()
+		if a.themeIsDark() != dark {
+			a.toggleTheme()
 		}
 		theme := onOff(dark, "dark", "light")
 		a.split.percent = 50

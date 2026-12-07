@@ -13,53 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/testutil"
 )
-
-func TestOrbitFastCacheSavesUnseenRingAndRestoresInstantly(t *testing.T) {
-	dir := testutil.PersistentTempDir(t)
-	orbitPage := &page{title: "精选", grid: true}
-	for i := range 16 {
-		orbitPage.list = append(orbitPage.list, &slot{
-			v: dy.Video{ID: fmt.Sprintf("v%d", i), Desc: fmt.Sprintf("视频 %d", i)},
-		})
-	}
-	a := &app{
-		cacheDir:   dir,
-		orbitPicks: orbitPage,
-		orbit:      orbitState{source: orbitPicks, offset: 0},
-	}
-	a.saveOrbitCache()
-
-	// Wait for async atomic write to land.
-	cachePath := a.orbitCachePath()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(cachePath); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	// Next launch loads the unseen second ring (v8..v15) immediately.
-	next := &app{
-		cacheDir:   dir,
-		orbitPicks: &page{title: "精选", grid: true},
-		orbit:      orbitState{source: orbitPicks},
-	}
-	next.loadOrbitCache()
-	if len(next.orbitPicks.list) != orbitRing {
-		t.Fatalf("loaded %d cached videos, want %d", len(next.orbitPicks.list), orbitRing)
-	}
-	if got := next.orbitPicks.list[0].v.ID; got != "v8" {
-		t.Fatalf("first cached video is %s, want v8 (next unseen ring)", got)
-	}
-	if !next.orbitPicks.list[0].cached {
-		t.Fatal("cached slot must be marked cached=true for PlayURL refresh")
-	}
-}
 
 func TestHGDiscoverStaleWhileRevalidateCache(t *testing.T) {
 	dir := testutil.PersistentTempDir(t)

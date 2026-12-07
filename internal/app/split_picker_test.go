@@ -122,7 +122,7 @@ func shotThemes(t *testing.T, a *app, tt *ui.Tester, name string, reopen func())
 		return
 	}
 	for _, theme := range []string{"light", "dark"} {
-		a.orbit.theme = theme
+		a.theme = theme
 		if reopen != nil {
 			reopen()
 		}
@@ -130,7 +130,7 @@ func shotThemes(t *testing.T, a *app, tt *ui.Tester, name string, reopen func())
 		tt.Frame()
 		shot(t, tt, name+onOff(theme == "dark", "-dark", "")+".png")
 	}
-	a.orbit.theme = "light"
+	a.theme = "light"
 	tt.Frame()
 }
 

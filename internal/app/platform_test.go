@@ -59,10 +59,9 @@ func TestShareFriendsCompleteInBackground(t *testing.T) {
 func TestMyTikTokModeIsolatesState(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // tiktok.New reads TikTok/cookies.json under it
 
-	home := &page{title: "引力场", grid: true}
+	feed := stub("推荐", 1)
 	a := withRoots(&app{
-		home:     home,
-		pages:    []*page{home},
+		pages:    []*page{feed},
 		me:       dy.User{Name: "DouyinUser"},
 		hgDirect: true,
 		newHGService: func(hg.Config) (hg.Service, error) {
@@ -103,7 +102,7 @@ func TestMyTikTokModeIsolatesState(t *testing.T) {
 	}
 	tt.Key(ui.Cmd, ui.Key1)
 	tt.Frame()
-	if a.mode != modeDouyin || a.cur() != home || !a.signedIn || a.me.Name != "DouyinUser" {
+	if a.mode != modeDouyin || a.cur() != feed || !a.signedIn || a.me.Name != "DouyinUser" {
 		t.Fatalf("Douyin snapshot not restored: mode=%v cur=%v signedIn=%v me=%+v", a.mode, a.cur(), a.signedIn, a.me)
 	}
 	if opts := a.videoOptions(dy.Video{ID: "1"}); opts.Client != nil || a.liveOptions().Client != nil {

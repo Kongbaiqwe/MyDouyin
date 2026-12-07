@@ -1276,10 +1276,10 @@ func TestDouyinDefaultsToRecommendation(t *testing.T) {
 		t.Fatal("Douyin should start at the recommendation video feed")
 	}
 	a.feed.done = true
-	a.orbitPicks.done = true
+	a.lv.page = stub("本地", 0)
 	tt := newTester(a)
 	tt.Frame()
-	for _, label := range []string{"推荐", "引力场", "精选", "关注", "朋友", "直播", "短剧", "历史"} {
+	for _, label := range []string{"推荐", "精选", "关注", "朋友", "直播", "短剧", "历史", "本地", "搜索"} {
 		if _, visible := tt.Find(label); !visible {
 			t.Fatalf("missing Douyin navigation entry %q", label)
 		}
@@ -1287,25 +1287,14 @@ func TestDouyinDefaultsToRecommendation(t *testing.T) {
 	if !tt.HasText("没有结果") {
 		t.Fatalf("expected the recommendation stage: %q", tt.Texts())
 	}
-	if err := tt.Click("引力场"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.cur() != a.home || a.cur().plays() {
-		t.Fatal("the Orbit entry should still open its own page")
+	if _, visible := tt.Find("引力场"); visible {
+		t.Fatal("Douyin navigation still shows 引力场")
 	}
 }
 
-// Each root comes back as it was left: a video played from 引力场, a page
-// opened over 精选. Pressed with pages over it, a root shows itself.
+// Each root restores its open pages. Pressing its dock entry again shows the root.
 func TestRootsKeepWhatWasOpen(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, me: dy.User{ID: "me", Name: "我自己"}})
-	for i, s := range a.picks.list {
-		s.v.ID, s.v.Desc = fmt.Sprint("p", i), fmt.Sprint("精选视频", i)
-	}
-	a.home = &page{title: "引力场", grid: true}
-	a.orbit.source = orbitPicks
-	a.pages = []*page{a.home}
 	a.mine = map[string]*page{}
 	for _, n := range mineTabs {
 		a.mine[n] = stub(n, 1)
@@ -1320,27 +1309,21 @@ func TestRootsKeepWhatWasOpen(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	playing := func() string {
-		if p := a.cur(); p.plays() && p.idx < len(p.list) {
-			return p.list[p.idx].v.ID
-		}
-		return ""
-	}
-
-	click("精选视频2")
+	video := stub("播放页", 1)
+	a.open(video)
 	click("我的")
-	click("引力场")
-	if playing() != "p2" {
-		t.Fatalf("引力场 again: %q playing, %d pages", playing(), len(a.pages))
+	click("推荐")
+	if a.cur() != video {
+		t.Fatalf("推荐 should restore the open player, got %q", a.cur().title)
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if a.cur() != a.home {
-		t.Fatal("Escape did not go back to 引力场")
+	if a.cur() != a.feed {
+		t.Fatal("Escape did not go back to 推荐")
 	}
 
 	author := stub("作者", 1)
-	a.root(a.picks) // 引力场's own 精选 pill would take the click
+	a.root(a.picks)
 	a.open(author)
 	click("我的")
 	click("精选")

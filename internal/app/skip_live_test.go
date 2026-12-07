@@ -259,31 +259,6 @@ func TestDouyinRecommendationPauseInPlayer(t *testing.T) {
 	}
 }
 
-func TestDouyinRecommendationPlayerKeepsSourcePause(t *testing.T) {
-	for _, dir := range []int{-1, 1} {
-		t.Run(fmt.Sprint(dir), func(t *testing.T) {
-			feed := stub("推荐", 2)
-			feed.done = false
-			feed.list[0].v.ID, feed.list[1].v.ID = "first", "second"
-			first := feed.list[0].v
-			var calls atomic.Int32
-			feed.next = func() ([]dy.Video, error) {
-				calls.Add(1)
-				return []dy.Video{first}, nil
-			}
-			a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 16)})
-			a.fill()
-			waitPosted(t, a, func() bool { return !feed.fetching })
-			player := &page{from: feed, fromGen: feed.gen, list: feed.list, idx: (1 - dir) / 2}
-			a.open(player)
-			a.step(dir)
-			if player.idx != (1+dir)/2 || feed.emptyBatches != maxEmptySkipBatches || feed.fetching || calls.Load() != maxEmptySkipBatches {
-				t.Fatalf("stepping reopened source budget: idx=%d empty=%d fetching=%v calls=%d", player.idx, feed.emptyBatches, feed.fetching, calls.Load())
-			}
-		})
-	}
-}
-
 func TestDouyinFollowingPause(t *testing.T) {
 	video := testNormalVideo("video", "普通视频")
 	var calls atomic.Int32

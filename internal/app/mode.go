@@ -523,7 +523,6 @@ func (a *app) switchMode(next appMode) {
 	a.sugSeq++
 	a.ttWeb.layout = false
 	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false
-	a.orbit.hotOpen = false
 	a.group.open = false
 	a.picViewer.open = false
 	if a.liveChat != nil {

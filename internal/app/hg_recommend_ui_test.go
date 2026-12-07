@@ -110,6 +110,60 @@ func TestHGRecommendationKeysWheelAndEpisodeButtons(t *testing.T) {
 	}
 }
 
+func TestHGStageRecommendationSwitchesChannel(t *testing.T) {
+	recommend := hgDiscoverChannels[0]
+	for _, tc := range []struct {
+		channel string
+		width   int
+	}{
+		{"漫剧", 1100},
+		{"真人剧", 700},
+	} {
+		t.Run(tc.channel, func(t *testing.T) {
+			svc := &playerStubHGService{resolveFn: func(_ context.Context, ep string) (hg.Playback, error) {
+				return hg.Playback{EpisodeID: ep, Streams: []hg.Stream{{URL: "https://example.invalid/video.mp4", Codec: "h264"}}}, nil
+			}}
+			svc.discoverFn = func(_ context.Context, channel, _ string) (hg.Page[hg.Series], error) {
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: channel, Title: "频道剧集"}}}, nil
+			}
+			svc.episodesFn = func(_ context.Context, id string) ([]hg.Episode, error) {
+				return []hg.Episode{{ID: id + "-1", Index: 1}}, nil
+			}
+			a, _, _, _ := newHGPlayerTestEnv(t, svc, 90*time.Second)
+			a.switchMode(modeHongguo)
+			t.Cleanup(a.hgClose)
+			a.hgEnsureFeed(tc.channel)
+			tt := ui.NewTester(func(c *ui.Context) {
+				testViewMu.Lock()
+				defer testViewMu.Unlock()
+				a.view(c)
+			}, tc.width, 760)
+			waitUntil(t, a, tt, tc.channel, func() bool {
+				f, hp := a.hgActiveFeed(), a.hg.player
+				return f != nil && f.channel == tc.channel && hp.series.ID == tc.channel && hp.pl.vp != nil
+			})
+
+			row, ok := tt.Access("猜你喜欢")
+			if !ok {
+				t.Fatal("channel row missing from playback stage")
+			}
+			for _, el := range tt.AccessAll() {
+				r := el.Bounds
+				if el.Role == ui.RoleButton && el.Name == recommend && r.W > 0 && r.H > 0 &&
+					r.Y == row.Bounds.Y && r.X < row.Bounds.X {
+					tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+					tt.Frame()
+					if f := a.hgActiveFeed(); f == nil || f.channel != recommend {
+						t.Fatal("stage click did not immediately switch to 推荐")
+					}
+					return
+				}
+			}
+			t.Fatal("推荐 button missing from playback stage channel row")
+		})
+	}
+}
+
 func TestHGViewingInterfaceInputAndExit(t *testing.T) {
 	const hint = "滚轮/方向键切换剧集，点左上角退出可换剧"
 	const exit = "退出观看，返回推荐"

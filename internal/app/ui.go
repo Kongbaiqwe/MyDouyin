@@ -24,7 +24,7 @@ import (
 )
 
 // The window is laid out as Douyin's own, with less in it: a floating dock
-// down the left (引力场, 精选, 推荐, 关注…), the search field centered along
+// down the left (精选, 推荐, 关注…), the search field centered along
 // the top, and under it a grid of covers or the video playing. The components
 // are MySpotify's: its buttons, its rows, its type sizes.
 
@@ -63,7 +63,7 @@ var white = ui.RGB(255, 255, 255)
 
 func (a *app) view(c *ui.Context) {
 	mode := a.mode
-	pal = paletteFor(a.orbitIsDark(), mode)
+	pal = paletteFor(a.themeIsDark(), mode)
 	a.syncWindowButtonsTheme()
 	if a.win != nil && a.winBg != pal.bgHex { // what shows as the window resizes, before a frame
 		a.winBg = pal.bgHex
@@ -308,10 +308,6 @@ func (a *app) view(c *ui.Context) {
 			return
 		}
 		a.chrome(c, p) // first: the focus comes to the dock first; it is drawn over the page
-		if a.isHome(p) {
-			a.orbitView(c)
-			return
-		}
 		ui.Row(c.Key("main-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c.Key("main")).Grow(1).Children(func() {
 				a.topBar(c, p)
@@ -380,7 +376,7 @@ func (a *app) view(c *ui.Context) {
 		a.split.search = false
 		c.Resolve(a.split.picker.searchBox).Focus()
 	}
-	if a.isShortVideo() && c.Focused(a.searchBox) && !a.isHome(p) {
+	if a.isShortVideo() && c.Focused(a.searchBox) {
 		a.searchList(c)
 	}
 	if a.hgSearchAvailable() && !modalOpen && !a.brandMenuOpen {
@@ -905,7 +901,7 @@ func (a *app) topBar(c *ui.Context, p *page) {
 				ui.Text(c, tl("我的")).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
 			} else if a.pages[0] != p || p.grid && p.playing {
 				ui.Text(c, tl(p.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
-			} else { // a root, which the dock names: the mark, where 引力场 has it
+			} else { // a root named by the dock
 				a.brandSwitcher(c)
 				// What the dock's 推荐 does pressed again, in sight (#147).
 				if p == a.feed || p == a.ttFeed {
@@ -1525,16 +1521,12 @@ func (a *app) stage(c *ui.Context, p *page) {
 		picture := ui.Box(c.Key("picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
 			return a.pictureInput(p, ev)
 		})
-		f := p
-		if p.from != nil {
-			f = p.from
-		}
 		if p.idx >= len(p.list) {
 			text := "载入中…"
 			switch {
-			case f.msg != "":
-				text = f.msg
-			case f.done:
+			case p.msg != "":
+				text = p.msg
+			case p.done:
 				text = "没有结果"
 			}
 			picture.Center().Children(func() {
@@ -1706,10 +1698,10 @@ func (a *app) stage(c *ui.Context, p *page) {
 			a.livePreview(c, p, s) // the stream plays here; only the entry to the room is added
 		}
 		a.stageIndicator(c)
-		if f.emptyBatches >= maxEmptySkipBatches && f.msg != "" && p.idx == len(p.list)-1 {
+		if p.emptyBatches >= maxEmptySkipBatches && p.msg != "" && p.idx == len(p.list)-1 {
 			ui.Box(c.Key("feed-paused")).Absolute().Top(40).Left(16).Right(16).Padding(8).Radius(8).ZIndex(21).
 				Background(ui.RGB(28, 28, 28)).Center().PassThrough().Children(func() {
-				ui.Text(c, f.msg).FontSize(13).TextColor(white).PassThrough()
+				ui.Text(c, p.msg).FontSize(13).TextColor(white).PassThrough()
 			})
 		}
 	})

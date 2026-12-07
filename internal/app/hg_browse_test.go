@@ -350,9 +350,9 @@ func TestHGFindDefaultWallHotSearchAndThemes(t *testing.T) {
 	}
 
 	// Render cleanly in both light and dark themes.
-	a.orbit.theme = "light"
+	a.theme = "light"
 	tt.Frame()
-	a.orbit.theme = "dark"
+	a.theme = "dark"
 	tt.Frame()
 	if !tt.HasText("逆袭龙王") {
 		t.Fatalf("dark theme frame lost content: %q", tt.Texts())

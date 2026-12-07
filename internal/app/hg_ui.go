@@ -112,7 +112,7 @@ func (a *app) hgStageChannels(c *ui.Context, h *hgApp, f *hgFeedState) {
 				case f == nil:
 					a.hgSelectRoot(hgRootDiscover)
 					a.hgEnsureFeed(channel)
-				case channel == hgDiscoverChannels[0]:
+				case selected && channel == hgDiscoverChannels[0]:
 					h.forYouOpen = false
 					a.hgStartFeed(channel, true)
 				case !selected:

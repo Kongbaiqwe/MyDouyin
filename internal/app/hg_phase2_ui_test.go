@@ -156,7 +156,7 @@ func TestWindowButtonsThemeFollowsSavedThemeAndImmersion(t *testing.T) {
 		}
 		a := &app{}
 		a.loadSettings(file)
-		if got := windowButtonsTheme(a.orbitIsDark(), tc.immersive); got != tc.want {
+		if got := windowButtonsTheme(a.themeIsDark(), tc.immersive); got != tc.want {
 			t.Fatalf("saved %s, immersive %t: got %q, want %q", tc.saved, tc.immersive, got, tc.want)
 		}
 	}

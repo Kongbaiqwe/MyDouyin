@@ -923,7 +923,7 @@ func TestBiliOriginalHomepagePartitionsRefreshPopularRankSearch(t *testing.T) {
 	}
 
 	// Render cleanly in dark theme as well.
-	a.orbit.theme = "dark"
+	a.theme = "dark"
 	tt.Frame()
 }
 

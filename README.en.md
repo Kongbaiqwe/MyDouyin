@@ -24,11 +24,11 @@
 
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/mydouyin)
 
-**[Download Latest Release](https://github.com/Kongbaiqwe/MyDouyin/releases/latest)** · [What It Is](#what-is-mydouyin) · [Comparison](#why-use-mydouyin-instead-of-web-electron-or-android-emulators) · [Douyin](#mydouyin-mode-orbit-native-playback-live-rooms-and-comments) · [Hongguo](#myhongguo-mode-desktop-short-dramas-and-animated-dramas-without-login) · [TikTok](#mytiktok-mode-for-you-multilingual-subtitles-live-rooms-and-overseas-proxy) · [bilibili](#mybili-mode-videos-anime-segmented-danmaku-live-rooms-and-qr-sign-in) · [YouTube](#myyoutube-mode-pure-go-sabr-playback-bilingual-subtitles-and-one-click-oauth) · [Benchmarks](#measured-performance-and-resource-usage) · [Install](#installation-and-updates) · [FAQ](#faq)
+**[Download Latest Release](https://github.com/Kongbaiqwe/MyDouyin/releases/latest)** · [What It Is](#what-is-mydouyin) · [Comparison](#why-use-mydouyin-instead-of-web-electron-or-android-emulators) · [Douyin](#mydouyin-mode-for-you-native-playback-live-rooms-and-comments) · [Hongguo](#myhongguo-mode-desktop-short-dramas-and-animated-dramas-without-login) · [TikTok](#mytiktok-mode-for-you-multilingual-subtitles-live-rooms-and-overseas-proxy) · [bilibili](#mybili-mode-videos-anime-segmented-danmaku-live-rooms-and-qr-sign-in) · [YouTube](#myyoutube-mode-pure-go-sabr-playback-bilingual-subtitles-and-one-click-oauth) · [Benchmarks](#measured-performance-and-resource-usage) · [Install](#installation-and-updates) · [FAQ](#faq)
 
 <br>
 
-<img src="docs/screenshots/hero.webp" width="880" alt="MyDouyin desktop client Orbit home screen showing Porcelain Light and Pure Black Dark themes with floating navigation rail">
+<img src="docs/screenshots/hero.webp" width="880" alt="MyDouyin desktop client theme preview showing Porcelain Light and Pure Black Dark themes with floating navigation rail">
 
 </div>
 
@@ -55,7 +55,7 @@ Watching multiple domestic and international video platforms on desktop usually 
 | Dimension | MyDouyin (5-Mode Native Desktop) | Web Browser | Electron App / Android Emulator |
 | --- | --- | --- | --- |
 | **Platform coverage** | Douyin, Hongguo Short Dramas, TikTok, bilibili, and YouTube in one window with shortcut switching, cross-source search, and unified local history | Scattered across browser tabs; Hongguo has no full desktop web app | Usually single-platform; Hongguo requires running a full Android VM |
-| **Launch experience** | Douyin opens to an Orbit canvas backed by local snapshots; Hongguo opens to its recommendation feed | Autoplays feeds across open tabs immediately | Slow cold start with multiple resident background processes |
+| **Launch experience** | Douyin opens to For You by default; Hongguo opens to its recommendation feed | Autoplays feeds across open tabs immediately | Slow cold start with multiple resident background processes |
 | **Decode and dependencies** | AVFoundation zero-disk-cache decode on macOS; Media Foundation on Windows; no FFmpeg, yt-dlp, or Node/Deno | Continuous browser media caching across tabs | Heavy virtualization or Chromium overhead, fan noise, and disk writes |
 | **Proxy isolation** | TikTok and YouTube share one overseas proxy setting (system-proxy auto-detect or manual); Douyin, Hongguo, and bilibili connect directly | Relies on global browser proxy or PAC extensions | Often forces one global proxy across domestic and overseas platforms |
 | **Memory footprint** | ~**65 MB** 1080p native decoder on macOS; on-demand Douyin/YouTube helper pages free automatically when idle | Climbs to hundreds of MB or multiple GB over long sessions | Typically 500 MB to 2 GB+ resident memory |
@@ -72,7 +72,7 @@ Click the top-left brand switcher pill, or press `Cmd+1` through `Cmd+5` on macO
 - Switching modes automatically saves watch progress and releases the outgoing media player so no background audio or duplicate decoder lingers, while keeping each mode's page stack and login session independent.
 - Hongguo, TikTok, bilibili, and YouTube services initialize on demand, for example when switching modes or using cross-source search.
 
-## MyDouyin mode: Orbit, native playback, live rooms, and comments
+## MyDouyin mode: For You, native playback, live rooms, and comments
 
 MyDouyin mode provides desktop Douyin discovery, native video and live playback, and full comment interaction while keeping memory and disk writes bounded.
 
@@ -84,7 +84,7 @@ MyDouyin mode provides desktop Douyin discovery, native video and live playback,
 
 | Module | Capabilities |
 | --- | --- |
-| **Orbit home screen** | Opens to a centered search bar ringed by 8 video cards. Switch among Picks, Following, Watch Later, and History, cycle non-repeating batches via click or scroll wheel, toggle pure search or trending topics, and render cached snapshots immediately on launch. |
+| **Startup page and search** | Opens to For You by default. Choose Picks in settings to start there. The search bar and channel dock stay available. |
 | **Native VOD and Skip Live** | Vertical slide transitions, `W/A/S/D` and arrow-key navigation (hold `Right` or `D` for 2x speed), resolution and speed menus, autoplay-next, clean screen, audio-only listening, picture-in-picture, theater mode with **Fit to video**, and fullscreen. Enable **Skip Live** under `Settings → Playback` to filter live rooms out of recommendation feeds. Prewarms the next video on both macOS and Windows. |
 | **Live streaming** | Multi-quality H.264 stream selection, automatic primary/backup CDN failover, live danmaku, chat feed, and in-app gifting. |
 | **Comments, media replies, and in-app links** | Virtualized comment list, nested reply threads, Douyin emoji picker, image uploads via file dialog, clipboard paste, or drag-and-drop, full-resolution image viewer, and in-app navigation for Douyin video/note/profile links, `@mentions`, and `v.douyin.com` short links. |
@@ -127,7 +127,7 @@ MyTikTok is the third top-level mode in the brand switcher (`Cmd+3` / `Ctrl+3`),
 
 | Module | Capabilities |
 | --- | --- |
-| **For You and channels** | Browse For You, Following, Search, Creator Profiles, and TikTok Live on the same Orbit, Skip Live, and native player interface, while keeping page stacks and accounts completely separate from MyDouyin. |
+| **For You and channels** | Browse For You, Following, Search, Creator Profiles, and TikTok Live on the shared search, Skip Live, and native player interface, while keeping page stacks and accounts completely separate from MyDouyin. |
 | **WebVTT subtitles and caption translation** | Renders native WebVTT multilingual subtitles over video and automatically translates non-Chinese subtitles to Chinese by default, plus inline caption translation toggles (`Settings → Playback → Subtitles`). |
 | **Comments and interactions** | Read comment threads and replies, like, bookmark, follow creators, and post comments with built-in X-Bogus signing. |
 | **Overseas proxy and region** | Automatically follows OS system proxy settings when left blank (macOS network proxy via `scutil`, Windows Internet Options, reacting within 5 seconds), or configure a dedicated `http://` / `socks5://` overseas proxy (shared with MyYouTube) and TikTok region. Proxy settings apply **only to overseas modes**, leaving Douyin, Hongguo, and bilibili untouched. |

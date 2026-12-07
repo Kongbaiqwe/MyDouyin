@@ -86,7 +86,7 @@ func (a *app) finishHistoryWaits() {
 			continue
 		}
 		wait.page.fetching = false
-		if wait.page == current || (current != nil && a.isHome(current) && a.orbit.source == orbitHistory) {
+		if wait.page == current {
 			fill = true
 		}
 	}

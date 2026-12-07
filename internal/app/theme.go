@@ -6,7 +6,7 @@ import (
 )
 
 // palette is one appearance's colors, for the whole window: its surfaces and
-// ink, and the glass of 引力场's search field, the dock, pills and cards.
+// ink, and the glass of the search field, dock, pills and cards.
 type palette struct {
 	dark                bool
 	bgHex               string // the window's, shown as it resizes
@@ -17,7 +17,6 @@ type palette struct {
 	hairline            ui.Color
 	hover, press        ui.Color
 	accent              ui.Color
-	veil                []ui.GradientStop // 引力场's backdrop
 
 	searchTint, searchFocus, searchBorder, focusBorder, searchInset, searchShadow ui.Color
 	dockTint, dockBorder, dockInset, dockShadow, dockActiveBg, dockHoverBg        ui.Color
@@ -29,26 +28,19 @@ type palette struct {
 
 var (
 	lightPal = palette{
-		bgHex:    "#f5f7fb",
-		bg:       ui.Hex("#f5f7fb"),
-		raised:   ui.Hex("#ffffff"),
-		popover:  ui.Hex("#ffffff"),
-		well:     ui.Hex("#e4e7ee"),
-		text:     ui.RGBA(17, 20, 30, 0.92),
-		muted:    ui.RGBA(17, 20, 30, 0.56),
-		faint:    ui.RGBA(17, 20, 30, 0.38),
-		strong:   ui.Hex("#11141e"),
-		hairline: ui.RGBA(17, 20, 30, 0.08),
-		hover:    ui.RGBA(15, 23, 42, 0.05),
-		press:    ui.RGBA(15, 23, 42, 0.08),
-		accent:   ui.Hex("#fe2c55"),
-		// Porcelain: brightest at the center, cooling toward the edges.
-		veil: []ui.GradientStop{
-			{Color: ui.Hex("#ffffff"), At: 0},
-			{Color: ui.Hex("#fafbfe"), At: 0.34},
-			{Color: ui.Hex("#f2f4f9"), At: 0.72},
-			{Color: ui.Hex("#eaedf4"), At: 1},
-		},
+		bgHex:        "#f5f7fb",
+		bg:           ui.Hex("#f5f7fb"),
+		raised:       ui.Hex("#ffffff"),
+		popover:      ui.Hex("#ffffff"),
+		well:         ui.Hex("#e4e7ee"),
+		text:         ui.RGBA(17, 20, 30, 0.92),
+		muted:        ui.RGBA(17, 20, 30, 0.56),
+		faint:        ui.RGBA(17, 20, 30, 0.38),
+		strong:       ui.Hex("#11141e"),
+		hairline:     ui.RGBA(17, 20, 30, 0.08),
+		hover:        ui.RGBA(15, 23, 42, 0.05),
+		press:        ui.RGBA(15, 23, 42, 0.08),
+		accent:       ui.Hex("#fe2c55"),
 		searchTint:   ui.Hex("#ffffff"),
 		searchFocus:  ui.Hex("#ffffff"),
 		searchBorder: ui.RGBA(15, 23, 42, 0.09),
@@ -75,29 +67,20 @@ var (
 	}
 
 	darkPal = palette{
-		dark:     true,
-		bgHex:    "#000000",
-		bg:       ui.Hex("#000000"),
-		raised:   ui.Hex("#15161c"),
-		popover:  ui.Hex("#1b1c23"),
-		well:     ui.Hex("#15161c"),
-		text:     ui.RGBA(255, 255, 255, 0.94),
-		muted:    ui.RGBA(255, 255, 255, 0.56),
-		faint:    ui.RGBA(255, 255, 255, 0.34),
-		strong:   white,
-		hairline: ui.RGBA(255, 255, 255, 0.08),
-		hover:    ui.RGBA(255, 255, 255, 0.06),
-		press:    ui.RGBA(255, 255, 255, 0.1),
-		accent:   ui.Hex("#fe2c55"),
-		// Black, with a faint sheen ringing the center.
-		veil: []ui.GradientStop{
-			{Color: ui.Hex("#000000"), At: 0},
-			{Color: ui.Hex("#000000"), At: 0.24},
-			{Color: ui.RGBA(130, 152, 210, 0.075), At: 0.38},
-			{Color: ui.RGBA(40, 48, 76, 0.045), At: 0.56},
-			{Color: ui.Hex("#000000"), At: 0.86},
-			{Color: ui.Hex("#000000"), At: 1},
-		},
+		dark:         true,
+		bgHex:        "#000000",
+		bg:           ui.Hex("#000000"),
+		raised:       ui.Hex("#15161c"),
+		popover:      ui.Hex("#1b1c23"),
+		well:         ui.Hex("#15161c"),
+		text:         ui.RGBA(255, 255, 255, 0.94),
+		muted:        ui.RGBA(255, 255, 255, 0.56),
+		faint:        ui.RGBA(255, 255, 255, 0.34),
+		strong:       white,
+		hairline:     ui.RGBA(255, 255, 255, 0.08),
+		hover:        ui.RGBA(255, 255, 255, 0.06),
+		press:        ui.RGBA(255, 255, 255, 0.1),
+		accent:       ui.Hex("#fe2c55"),
 		searchTint:   ui.Hex("#08090d"),
 		searchFocus:  ui.Hex("#0c0d13"),
 		searchBorder: ui.RGBA(255, 255, 255, 0.16),
@@ -176,9 +159,9 @@ var windowThemes = func() [2][modeCount]ui.Theme {
 	return themes
 }()
 
-// orbitIsDark reports whether the window is dark: as chosen, or as the system is.
-func (a *app) orbitIsDark() bool {
-	switch a.orbit.theme {
+// themeIsDark reports whether the window is dark: as chosen, or as the system is.
+func (a *app) themeIsDark() bool {
+	switch a.theme {
 	case "dark":
 		return true
 	case "light":
@@ -196,7 +179,7 @@ func (a *app) applyThemeSource() {
 	if a.win == nil {
 		return
 	}
-	switch a.orbit.theme {
+	switch a.theme {
 	case "dark":
 		mygo.Theme.SetSource(mygo.ThemeDark)
 	case "light":
@@ -207,8 +190,8 @@ func (a *app) applyThemeSource() {
 	a.syncWindowButtonsTheme()
 }
 
-func (a *app) toggleOrbitTheme() {
-	a.orbit.theme = onOff(a.orbitIsDark(), "light", "dark")
+func (a *app) toggleTheme() {
+	a.theme = onOff(a.themeIsDark(), "light", "dark")
 	a.applyThemeSource()
 }
 
@@ -225,7 +208,7 @@ func (a *app) syncWindowButtonsTheme() {
 	if a.win == nil {
 		return
 	}
-	next := windowButtonsTheme(a.orbitIsDark(), a.theater && a.showsPlayer())
+	next := windowButtonsTheme(a.themeIsDark(), a.theater && a.showsPlayer())
 	if a.winButtonsTheme != next {
 		a.winButtonsTheme = next
 		a.win.SetWindowButtonsTheme(next)

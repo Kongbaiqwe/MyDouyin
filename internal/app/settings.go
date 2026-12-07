@@ -51,7 +51,7 @@ type settings struct {
 	AutoUpdate           bool               `json:"autoUpdate"`
 	Theme                string             `json:"theme,omitempty"` // "", "light", or "dark"
 	Mode                 string             `json:"mode,omitempty"`
-	StartPage            string             `json:"startPage,omitempty"`   // 抖音's launch page: "" for 引力场, "picks" or "feed" (#257)
+	StartPage            string             `json:"startPage,omitempty"`   // 抖音's launch page: "" or "feed" for 推荐, "picks" for 精选
 	ModeOrder            []string           `json:"modeOrder,omitempty"`   // the modes' order in the lists, by appMode.String; nil for appMode's (#197)
 	HiddenModes          []string           `json:"hiddenModes,omitempty"` // the modes the lists leave out
 	EdgeDockOff          bool               `json:"edgeDockOff,omitempty"` // the window's left edge brings no mode dock out
@@ -285,7 +285,7 @@ func (a *app) loadSettings(file string) {
 	})
 	a.dmMergeOff = s.DanmakuMerge != nil && !*s.DanmakuMerge
 	a.setDanmakuBlock(s.DanmakuBlock)
-	a.orbit.theme = s.Theme
+	a.theme = s.Theme
 	a.mode = parseStoredAppMode(raw.Mode)
 	a.launchPage = "feed"
 	if slices.ContainsFunc(launchPages, func(p struct{ value, label string }) bool { return p.value == s.StartPage }) {
@@ -454,7 +454,7 @@ func (a *app) currentWithFlags(flags *settingsFlags) settings {
 		KeyBindings:    a.keyOverrides,
 		Muted:          a.muted,
 		AutoUpdate:     a.upd.auto,
-		Theme:          a.orbit.theme,
+		Theme:          a.theme,
 		Mode:           a.mode.String(),
 		HGDirect:       &flags.hgDirect,
 		HGViewHintSeen: a.hgViewingHintSeen,
@@ -937,7 +937,7 @@ func (a *app) settingsBody(c *ui.Context) {
 		group("界面外观", func() {
 			row("主题模式", "切换界面的明暗外观", func() {
 				cur := "跟随系统"
-				switch a.orbit.theme {
+				switch a.theme {
 				case "dark":
 					cur = "深色"
 				case "light":
@@ -946,11 +946,11 @@ func (a *app) settingsBody(c *ui.Context) {
 				seg("appTheme", "主题模式选择", cur, []string{"跟随系统", "深色", "浅色"}, func(v string) {
 					switch v {
 					case "深色":
-						a.orbit.theme = "dark"
+						a.theme = "dark"
 					case "浅色":
-						a.orbit.theme = "light"
+						a.theme = "light"
 					default:
-						a.orbit.theme = ""
+						a.theme = ""
 					}
 					a.applyThemeSource()
 				})

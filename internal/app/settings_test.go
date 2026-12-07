@@ -517,7 +517,7 @@ func TestSettingsSelectPopupBackgroundOpaque(t *testing.T) {
 	for _, theme := range []string{"dark", "light"} {
 		t.Run(theme, func(t *testing.T) {
 			a := withRoots(&app{pages: []*page{stub("推荐", 1)}, settingsOpen: true})
-			a.orbit.theme = theme
+			a.theme = theme
 			tt := newTester(a)
 			tt.Frame()
 			if err := tt.Click("频道与账号"); err != nil {
@@ -624,18 +624,14 @@ func TestVideoSheetKeepsReboundFullscreen(t *testing.T) {
 	}
 }
 
-// 抖音启动页 (#257), chosen in 设置, is the root 抖音 opens on at the next
-// launch; settings written before it open on 引力场 as they did.
 func TestLaunchPageSetting(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
-	if err := os.WriteFile(file, []byte(`{"autoNext":true,"mode":"douyin"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	old := withRoots(&app{pages: []*page{stub("推荐", 1)}, home: &page{title: "引力场"}})
-	old.loadSettings(file)
-	if old.launchRoot() != old.feed {
-		t.Fatalf("settings from before #257 open on %q", old.launchRoot().title)
+	for _, contents := range []string{`{"autoNext":true,"mode":"douyin"}`, `{"startPage":"orbit"}`} {
+		old := settingsApp(t, contents)
+		if old.launchPage != "feed" || old.launchRoot() != old.feed {
+			t.Fatalf("settings %s should open 推荐, got %q", contents, old.launchPage)
+		}
 	}
 
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, settingsFile: file})
@@ -650,7 +646,10 @@ func TestLaunchPageSetting(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing 抖音启动页选择: %q", tt.Texts())
 	}
-	tt.ClickAt(r.X+r.W*0.56, r.Y+r.H/2)
+	if tt.HasText("引力场") || !tt.HasText("推荐") || !tt.HasText("精选") {
+		t.Fatalf("unexpected startup choices: %q", tt.Texts())
+	}
+	tt.ClickAt(r.X+r.W*0.25, r.Y+r.H/2)
 	tt.Frame()
 	if a.launchPage != "picks" {
 		t.Fatalf("launchPage = %q after clicking 精选 (rect=%+v)", a.launchPage, r)

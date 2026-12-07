@@ -1041,12 +1041,8 @@ var enText = map[string]string{
 	"片源":             "Source",
 	"设置":             "Settings",
 	"搜索…":            "Search…",
-	"显示周围画面":         "Show nearby videos",
-	"收起周围画面":         "Hide nearby videos",
-	"热搜潜望":           "Trending peek",
 	"扫码登录查看":         "Scan to sign in to view",
 	"登录查看%s":         "Sign in to view %s",
-	"搜索建议":           "Search suggestions",
 	"抖音热搜":           "Douyin trending",
 	// platform.go
 	"TikTok 初始化失败：%s":              "TikTok failed to start: %s",

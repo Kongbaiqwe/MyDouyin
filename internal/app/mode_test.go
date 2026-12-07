@@ -415,16 +415,14 @@ func TestBrandSwitcherPositionUnifiedAcrossModesAndPages(t *testing.T) {
 		t.Fatalf("brandBarLeftFor(darwin) = %v, want %v", got, contentLeft+8)
 	}
 
-	home := &page{title: "引力场", grid: true}
+	feed := stub("推荐", 1)
 	picks := stub("精选", 2)
 	picks.grid = true
 	a := &app{
-		home:       home,
-		picks:      picks,
-		orbitPicks: picks,
-		feed:       stub("推荐", 1),
-		pages:      []*page{home},
-		hgDirect:   true,
+		picks:    picks,
+		feed:     feed,
+		pages:    []*page{feed},
+		hgDirect: true,
 		newHGService: func(cfg hg.Config) (hg.Service, error) {
 			return &fakeHGService{}, nil
 		},
@@ -443,7 +441,7 @@ func TestBrandSwitcherPositionUnifiedAcrossModesAndPages(t *testing.T) {
 		return box.X, box.Y
 	}
 
-	dyOrbitX, dyOrbitY := measure("Douyin 引力场")
+	dyFeedX, dyFeedY := measure("Douyin 推荐")
 
 	a.root(picks)
 	dyPicksX, dyPicksY := measure("Douyin 精选")
@@ -462,8 +460,8 @@ func TestBrandSwitcherPositionUnifiedAcrossModesAndPages(t *testing.T) {
 		{"Hongguo 推荐", hgRecommendX, hgRecommendY},
 		{"Hongguo 找剧", hgFindX, hgFindY},
 	} {
-		if tc.x != dyOrbitX || tc.y != dyOrbitY {
-			t.Fatalf("brand switcher jumped on %s: got (%v, %v), want (%v, %v)", tc.name, tc.x, tc.y, dyOrbitX, dyOrbitY)
+		if tc.x != dyFeedX || tc.y != dyFeedY {
+			t.Fatalf("brand switcher jumped on %s: got (%v, %v), want (%v, %v)", tc.name, tc.x, tc.y, dyFeedX, dyFeedY)
 		}
 	}
 }

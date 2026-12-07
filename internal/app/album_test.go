@@ -332,32 +332,24 @@ func TestAlbumWebPFallsBackToJPEG(t *testing.T) {
 	}
 }
 
-// A post from the disk cache is read again before it opens, and one whose
-// picture shown fails (its signed address expired) is read again then.
+// A post whose picture fails to load is refreshed to replace expired URLs.
 func TestAlbumRefreshesExpiredAddresses(t *testing.T) {
 	detail := func(id string) string {
 		img := `{"width":900,"height":1200,"url_list":["https://x.test/fresh/` + id + `.webp","https://x.test/fresh/` + id + `.jpeg"]}`
 		return `{"status_code":0,"aweme_detail":{"aweme_id":"` + id + `","aweme_type":68,"images":[` + img + `,` + img + `]}}`
 	}
 	c, _ := albumServer(t, detail)
-	stale := albumVideo("p", 2, "")
 	broken := albumVideo("q", 2, "")
 	for i := range broken.Album.Photos {
 		broken.Album.Photos[i].URL, broken.Album.Photos[i].FallbackURL = "https://x.test/broken/q.webp", "https://x.test/broken/q.webp"
 	}
-	p := &page{title: "推荐", done: true, list: []*slot{{v: stale, cached: true}, {v: broken}}}
+	p := &page{title: "推荐", done: true, list: []*slot{{v: broken}}}
 	a := withRoots(&app{pages: []*page{p}, c: c, posted: make(chan func(), 256)})
 	a.photos = newImages(a.fetchImage, a.post)
 	tt := newTester(a)
 	a.now = tt.Now
 	a.fill()
-	waitFor(t, a, tt, func() bool { return p.list[0].albumOpen() })
-	if u := p.list[0].v.Album.Photos[0].URL; u != "https://x.test/fresh/p.webp" || p.list[0].cached {
-		t.Fatalf("the cached post shows %s", u)
-	}
-	a.lastNav = time.Time{}
-	a.step(1)
-	waitFor(t, a, tt, func() bool { return strings.Contains(p.list[1].v.Album.Photos[0].URL, "/fresh/") })
+	waitFor(t, a, tt, func() bool { return strings.Contains(p.list[0].v.Album.Photos[0].URL, "/fresh/") })
 }
 
 // Cards say 图文 · n where a video's say its length, 精选's big card shows
