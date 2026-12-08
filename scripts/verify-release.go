@@ -65,7 +65,15 @@ func verifyArchive(public ed25519.PublicKey, file string, asset archive, url str
 	return nil
 }
 
-func releaseAssets(configPath, root string) ([]string, error) {
+func releaseAssets(configPath, root, target string) ([]string, error) {
+	targets := []string{"darwin-arm64", "darwin-amd64", "windows-amd64"}
+	switch target {
+	case "": // Legacy callers verify all desktop targets.
+	case "windows-amd64":
+		targets = []string{target}
+	default:
+		return nil, fmt.Errorf("unsupported release target %q", target)
+	}
 	var config struct {
 		Version string
 		Updates struct {
@@ -84,7 +92,7 @@ func releaseAssets(configPath, root string) ([]string, error) {
 	baseURL := "https://github.com/" + destination + "/releases/download/v"
 	assets := []string{destination, "v" + version}
 	var manifests []string
-	for _, target := range []string{"darwin-arm64", "darwin-amd64", "windows-amd64"} {
+	for _, target := range targets {
 		dir := filepath.Join(root, target)
 		path := filepath.Join(dir, "update-"+target+".json")
 		var update manifest
@@ -135,7 +143,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Usage: verify-release CONFIG RELEASE_DIR")
 		os.Exit(2)
 	}
-	assets, err := releaseAssets(os.Args[1], os.Args[2])
+	assets, err := releaseAssets(os.Args[1], os.Args[2], os.Getenv("MYDOUYIN_RELEASE_TARGET"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
