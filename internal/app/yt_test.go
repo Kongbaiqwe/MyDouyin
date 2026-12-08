@@ -423,6 +423,31 @@ func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
 	}
 }
 
+func TestYTQualityMenuDistinguishes8KFrom4K(t *testing.T) {
+	a := &app{}
+	yp := &ytPlayer{heights: []int{4320, 2160, 1440, 1080}}
+	tt := ui.NewTester(func(c *ui.Context) { a.ytStagePopovers(c, yp) }, 800, 600)
+	for _, tc := range []struct {
+		label  string
+		height int
+	}{{"4K", 2160}, {"8K", 4320}} {
+		yp.qualityOpen = true
+		tt.Frame()
+		if err := tt.Click(tc.label); err != nil {
+			t.Errorf("click %s: %v", tc.label, err)
+		} else if a.ytQuality != tc.height {
+			t.Errorf("click %s requested %d, want %d", tc.label, a.ytQuality, tc.height)
+		}
+	}
+}
+
+func TestYTFixed8KQualityLoads(t *testing.T) {
+	a := settingsApp(t, "{\"ytQuality\":4320}")
+	if a.ytQuality != 4320 {
+		t.Fatalf("reloaded fixed YouTube quality = %d, want 4320", a.ytQuality)
+	}
+}
+
 func TestYTDisplayRejectsHDRAndResumesWithSDR(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("reproduces the macOS native display error and YouTube format selection")

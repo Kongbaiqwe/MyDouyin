@@ -356,7 +356,9 @@ func QualityLabel(height, fps int) string {
 		return "自动"
 	}
 	lbl := strconv.Itoa(height) + "P"
-	if height >= 2160 {
+	if height >= 4320 {
+		lbl = "8K"
+	} else if height >= 2160 {
 		lbl = "4K"
 	} else if height >= 1440 {
 		lbl = "2K"

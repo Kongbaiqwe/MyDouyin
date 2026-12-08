@@ -31,8 +31,29 @@ func TestExtractVideoID(t *testing.T) {
 	}
 }
 
+func TestQualityLabel(t *testing.T) {
+	for _, tc := range []struct {
+		height, fps int
+		want        string
+	}{
+		{0, 60, "自动"},
+		{1080, 30, "1080P"},
+		{1440, 30, "2K"},
+		{2160, 30, "4K"},
+		{2160, 60, "4K60"},
+		{4320, 35, "8K"},
+		{4320, 60, "8K60"},
+		{4321, 30, "8K"},
+	} {
+		if got := QualityLabel(tc.height, tc.fps); got != tc.want {
+			t.Errorf("QualityLabel(%d, %d) = %q, want %q", tc.height, tc.fps, got, tc.want)
+		}
+	}
+}
+
 func TestPickFormatsCodecConstraints(t *testing.T) {
 	fmts := []Format{
+		{Itag: 571, MimeType: "video/mp4", Codecs: "av01", Height: 4320, IsVideo: true},
 		{Itag: 313, MimeType: `video/webm; codecs="vp9"`, Codecs: "vp9", Height: 2160, Bitrate: 15_000_000, IsVideo: true},
 		{Itag: 401, MimeType: `video/mp4; codecs="av01.0.12M.08"`, Codecs: "av01.0.12M.08", Height: 2160, Bitrate: 12_000_000, IsVideo: true},
 		{Itag: 137, MimeType: `video/mp4; codecs="avc1.640028"`, Codecs: "avc1.640028", Height: 1080, FPS: 30, Bitrate: 4_000_000, IsVideo: true},
@@ -51,14 +72,17 @@ func TestPickFormatsCodecConstraints(t *testing.T) {
 		t.Fatalf("expected non-DRC mp4a itag=140, got %+v", a)
 	}
 	heights := AvailableHeights(fmts, false)
-	if len(heights) != 3 || heights[0] != 2160 || heights[1] != 1080 || heights[2] != 720 {
-		t.Fatalf("AvailableHeights = %v, want [2160 1080 720]", heights)
+	if len(heights) != 4 || heights[0] != 4320 || heights[1] != 2160 || heights[2] != 1080 || heights[3] != 720 {
+		t.Fatalf("AvailableHeights = %v, want [4320 2160 1080 720]", heights)
 	}
 
-	// M3+ macOS with allowAV1=true: allows 4K AV1.
 	v4k, _ := PickFormats(fmts, 2160, false, true)
 	if v4k == nil || v4k.Itag != 401 {
 		t.Fatalf("expected av01 2160p itag=401, got %+v", v4k)
+	}
+	v8k, _ := PickFormats(fmts, 4320, false, true)
+	if v8k == nil || v8k.Itag != 571 {
+		t.Fatalf("expected av01 4320p itag=571, got %+v", v8k)
 	}
 }
 

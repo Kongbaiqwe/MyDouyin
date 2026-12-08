@@ -2337,7 +2337,7 @@ func ytSupportsAV1Hardware() bool { return media.SABRSupportsAV1() }
 
 // ytQualities are the heights 固定画质 offers, 自动 first, as the quality
 // menu names them.
-var ytQualities = []int{0, 2160, 1440, 1080, 720, 480, 360, 240, 144}
+var ytQualities = []int{0, 4320, 2160, 1440, 1080, 720, 480, 360, 240, 144}
 
 // ytSetQuality makes h the height every video starts at, the one playing
 // switching to it now (#128).
@@ -2352,7 +2352,7 @@ func (a *app) ytSetQuality(h int) {
 }
 
 // ytPickAV1 is whether a video picks among AV1 formats too: on Windows only
-// for 2K and 4K, which need it, so that 自动 and 1080p and below stay on the
+// above 1080p, so that 自动 and 1080p and below stay on the
 // H.264 path Windows has played YouTube on all along.
 func ytPickAV1(allowAV1 bool, wantH int) bool {
 	return allowAV1 && (runtime.GOOS != "windows" || wantH > 1080)
