@@ -1215,7 +1215,7 @@ func (a aweme) chapters() []Chapter {
 			out = append(out, Chapter{At: time.Duration(c.Timestamp) * time.Millisecond, Title: t})
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].At < out[j].At })
+	slices.SortStableFunc(out, func(a, b Chapter) int { return cmp.Compare(a.At, b.At) })
 	return out
 }
 

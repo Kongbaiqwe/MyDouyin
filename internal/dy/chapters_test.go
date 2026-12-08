@@ -2,6 +2,7 @@ package dy
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 )
@@ -11,13 +12,14 @@ import (
 func TestChaptersFromChapterList(t *testing.T) {
 	var a aweme
 	raw := `{"aweme_id":"1","chapter_list":[{"desc":"去家里","detail":"","timestamp":106153,"url":""},
-		{"desc":"骑马","detail":"","timestamp":65448,"url":""},{"desc":" ","timestamp":120000}]}`
+		{"desc":"骑马","detail":"","timestamp":65448,"url":""},{"desc":" ","timestamp":120000},
+		{"desc":" 一起骑马 ","timestamp":65448},{"desc":"invalid","timestamp":-1}]}`
 	if err := json.Unmarshal([]byte(raw), &a); err != nil {
 		t.Fatal(err)
 	}
 	got := a.chapters()
-	want := []Chapter{{65448 * time.Millisecond, "骑马"}, {106153 * time.Millisecond, "去家里"}}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	want := []Chapter{{65448 * time.Millisecond, "骑马"}, {65448 * time.Millisecond, "一起骑马"}, {106153 * time.Millisecond, "去家里"}}
+	if !slices.Equal(got, want) {
 		t.Fatalf("chapters = %v, want %v", got, want)
 	}
 	var none aweme
@@ -93,5 +95,34 @@ func TestThumbsAt(t *testing.T) {
 	}
 	if _, _, _, _, _, ok := (*Thumbs)(nil).At(time.Second); ok {
 		t.Error("nil Thumbs has no frame")
+	}
+}
+
+func BenchmarkVideoChapters(b *testing.B) {
+	var ordered aweme
+	err := json.Unmarshal([]byte("{\"chapter_list\":[{\"desc\":\" Intro \",\"timestamp\":0},{\"desc\":\" First chapter \",\"timestamp\":60000},{\"desc\":\" Setting \",\"timestamp\":120000},{\"desc\":\" Conflict \",\"timestamp\":180000},{\"desc\":\" Escalation \",\"timestamp\":240000},{\"desc\":\" Climax \",\"timestamp\":300000},{\"desc\":\" Resolution \",\"timestamp\":360000},{\"desc\":\" Credits \",\"timestamp\":420000}]}"), &ordered)
+	if err != nil {
+		b.Fatal(err)
+	}
+	short := ordered
+	short.ChapterList = ordered.ChapterList[:2]
+	reversed := ordered
+	reversed.ChapterList = slices.Clone(ordered.ChapterList)
+	slices.Reverse(reversed.ChapterList)
+	for _, tc := range []struct {
+		name string
+		data aweme
+	}{
+		{"NoChapters", aweme{}},
+		{"Ordered2", short},
+		{"Ordered8", ordered},
+		{"Reversed8", reversed},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				tc.data.chapters()
+			}
+		})
 	}
 }
