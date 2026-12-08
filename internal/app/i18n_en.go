@@ -724,7 +724,6 @@ var enText = map[string]string{
 	"换一部":      "Next drama",
 	"换一集":      "Next episode",
 	"刷剧范围":     "Binge range",
-	"看完整":      "Watch in full",
 	"正在挑%s…":   "Picking %s…",
 	// hg_orbit.go
 	"双星":            "Twin stars",

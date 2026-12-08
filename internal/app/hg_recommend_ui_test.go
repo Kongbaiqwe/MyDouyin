@@ -96,15 +96,14 @@ func TestHGRecommendationKeysWheelAndEpisodeButtons(t *testing.T) {
 	tt.Wheel(420, 380, 0, 40)
 	ready("103", 0)
 
-	if err := tt.Click("看完整"); err != nil {
-		t.Fatal(err)
-	}
+	tt.Move(400, 200)
 	tt.Frame()
-	if a.hg.top().kind != hgPageDetail || a.hgActiveFeed() != nil || a.hg.parkedFeed == nil {
-		t.Fatal("detail did not suspend the active feed")
+	if _, ok := tt.Access("猜你喜欢"); !ok {
+		t.Fatal("recommendation playback header is not visible")
 	}
-	tt.Key(0, ui.KeyEscape)
-	ready("103", 0)
+	if _, ok := tt.Find("看完整"); ok {
+		t.Fatal("recommendation playback header still shows 看完整")
+	}
 	if len(a.hg.stack) != 1 {
 		t.Fatalf("episode/series navigation grew the stack to %d", len(a.hg.stack))
 	}

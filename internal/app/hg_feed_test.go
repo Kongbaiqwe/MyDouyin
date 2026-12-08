@@ -814,9 +814,8 @@ func TestHGFeedKeepsCachedPlaybackWhenLiveRefreshFails(t *testing.T) {
 	})
 }
 
-// 看完整 (#251) leaves 刷剧 for the drama's 详情, where any episode plays and
-// ↓ no longer moves to another drama; Back comes back to 刷剧 on that drama.
-func TestHGFeedWatchWholeOpensDetailAndComesBack(t *testing.T) {
+// Opening a drama detail parks the feed so Back can restore the same drama.
+func TestHGFeedParksWhileDetailIsOpen(t *testing.T) {
 	t.Parallel()
 	svc := &stubHGService{
 		discoverFn: func(_ context.Context, channel, _ string) (hg.Page[hg.Series], error) {
@@ -846,20 +845,16 @@ func TestHGFeedWatchWholeOpensDetailAndComesBack(t *testing.T) {
 	waitUntil(t, a, tt, "a drama playing in 刷剧", func() bool { return playing() != "" })
 	drama := playing()
 
-	tt.Move(400, 200) // the top bar shows
+	a.hgOpenDetail(a.hg.player.series)
 	tt.Frame()
-	if err := tt.Click("看完整"); err != nil {
-		t.Fatalf("%v: %q", err, tt.Texts())
-	}
-	tt.Frame()
-	if top := a.hg.top(); top == nil || top.kind != hgPageDetail || top.seriesID != drama || a.hg.player != nil {
-		t.Fatalf("看完整 on %s: page %+v, player %v", drama, top, a.hg.player != nil)
+	if top := a.hg.top(); top == nil || top.kind != hgPageDetail || top.seriesID != drama || a.hg.player != nil || a.hg.parkedFeed == nil {
+		t.Fatalf("detail on %s: page %+v, player %v", drama, top, a.hg.player != nil)
 	}
 
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	waitUntil(t, a, tt, "刷剧 on the same drama after Back", func() bool { return playing() == drama })
 	if a.hg.root != hgRootFeed {
-		t.Fatalf("Back from 看完整 left 刷剧 for root %v", a.hg.root)
+		t.Fatalf("Back from detail left 刷剧 for root %v", a.hg.root)
 	}
 }

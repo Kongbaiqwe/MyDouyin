@@ -2398,18 +2398,7 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, w, left, 
 			}
 			ui.Column(c).Grow(1).MinWidth(0).MaxWidth(onOff(stacked, w, max(120, w/2-190-left))).Gap(2).PassThrough().Children(func() {
 				title := hgFirstNonEmpty(hp.series.Title, "剧集播放")
-				titleText := func() {
-					ui.Text(c, title).FontSize(15).FontWeight(700).TextColor(white).SingleLine().Shrink(1).MinWidth(0).PassThrough()
-				}
-				titleText()
-				if hp.feed != nil && !hp.viewing {
-					whole := ui.ButtonBase(c.Key("hg-feed-whole")).Height(26).PaddingX(10).Radius(12).
-						FocusRing(false).Label(tl("看完整")).Tooltip(tl("剧集详情"))
-					whole.Background(onOff(whole.Hovered(), ui.RGBA(255, 255, 255, 0.22), ui.RGBA(255, 255, 255, 0.12)))
-					if whole.Children(func() { ui.Text(c, tl("看完整")).FontSize(12).TextColor(white) }).Clicked() {
-						a.hgOpenDetail(hp.series)
-					}
-				}
+				ui.Text(c, title).FontSize(15).FontWeight(700).TextColor(white).SingleLine().Shrink(1).MinWidth(0).PassThrough()
 				if len(hp.episodes) > 0 {
 					ui.Text(c, fmt.Sprintf("第 %d 集", hp.episodeNumber(hp.epIdx))).FontSize(12).TextColor(vid.muted).SingleLine().PassThrough()
 				}
@@ -2505,7 +2494,6 @@ func (a *app) hgStageActions(c *ui.Context, h *hgApp, hp *hgPlayer, height float
 		if action("favorite", onOff(fav, "取消收藏", "收藏"), favoriteText, onOff(fav, iconStar, iconStarOutline), onOff(fav, vid.accent, white), h.hist != nil) {
 			a.hgToggleFavorite(hp.series)
 		}
-		hgFollowCount(c, hp.series.FollowCount, 12, ui.RGBA(255, 255, 255, 0.78))
 		if action("share", "分享", "分享", iconShare, white, true) {
 			link := "https://hongguoduanju.com/detail?series_id=" + url.QueryEscape(hp.series.ID)
 			if err := copyText(link); err != nil {
@@ -2577,8 +2565,7 @@ func (a *app) hgPruneBlockedQueue(f *hgFeedState) {
 	}
 }
 
-// hgFollowCount is how many people 追剧 the drama, beside its 追剧 button as
-// 红果 shows it by the heart; nothing when unknown (#337).
+// hgFollowCount shows the follower count beside the detail page's 追剧 button.
 func hgFollowCount(c *ui.Context, n int64, size float32, col ui.Color) {
 	if n > 0 {
 		ui.Text(c, tl(biliCount(n))).FontSize(size).FontWeight(600).TextColor(col).SingleLine().Shrink(0)

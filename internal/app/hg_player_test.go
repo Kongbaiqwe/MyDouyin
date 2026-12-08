@@ -226,7 +226,7 @@ func TestHGStagePublicCounts(t *testing.T) {
 	}
 	a := &app{hg: &hgApp{hist: hist}}
 	hp := &hgPlayer{
-		series: hg.Series{ID: "first"},
+		series: hg.Series{ID: "first", FollowCount: 3456},
 		episodes: []hg.Episode{
 			{ID: "ep1", LikeCount: 12000, SeriesFavoriteCount: 3456},
 			{ID: "ep2", SeriesFavoriteCount: 3456},
@@ -253,6 +253,15 @@ func TestHGStagePublicCounts(t *testing.T) {
 		}
 	}
 	expect([]string{"1.2万", "1522", "3456"}, "0")
+	var favoriteCounts int
+	for _, label := range tt.Texts() {
+		if label == "3456" {
+			favoriteCounts++
+		}
+	}
+	if favoriteCounts != 1 {
+		t.Fatalf("favorite count rendered %d times: %q", favoriteCounts, tt.Texts())
+	}
 	if err := tt.Click("收藏"); err != nil || !hist.IsFavorited("first") {
 		t.Fatalf("favorite with count: err=%v, favorited=%v", err, hist.IsFavorited("first"))
 	}
@@ -2176,9 +2185,7 @@ func (f *fakeHGVideoPlayer) seekLog() []time.Duration {
 	return slices.Clone(f.seeks)
 }
 
-// A drama opens with no 追剧 count; the stage's bar shows the one series
-// detail has beside 追剧, and nothing for a drama with none (#337).
-func TestHGPlayerBarShowsFollowCount(t *testing.T) {
+func TestHGDetailShowsFollowCount(t *testing.T) {
 	t.Parallel()
 	svc := &playerStubHGService{}
 	svc.episodesFn = func(_ context.Context, id string) ([]hg.Episode, error) {
@@ -2192,14 +2199,14 @@ func TestHGPlayerBarShowsFollowCount(t *testing.T) {
 	}
 	a, tt, _, _ := newHGPlayerTestEnv(t, svc, 90*time.Second)
 	a.switchMode(modeHongguo)
-	a.hgOpenPlayer(hg.Series{ID: "drama-a", Title: "太奶奶"}, nil, 0)
+	a.hgOpenDetail(hg.Series{ID: "drama-a", Title: "太奶奶"})
 	waitUntil(t, a, tt, "追剧 count beside 追剧", func() bool { return tt.HasText("1303.2万") })
 
-	a.hgOpenPlayer(hg.Series{ID: "drama-b", Title: "无人追"}, nil, 0)
-	waitUntil(t, a, tt, "drama B listed", func() bool { return a.hg.player.listLoaded })
+	a.hgOpenDetail(hg.Series{ID: "drama-b", Title: "无人追"})
+	waitUntil(t, a, tt, "drama B listed", func() bool { return !a.hg.top().loading })
 	tt.Frame()
-	if !tt.HasText("无人追") || tt.HasText("1303.2万") || a.hg.player.series.FollowCount != 0 {
-		t.Fatalf("drama without a count: texts %q, FollowCount %d", tt.Texts(), a.hg.player.series.FollowCount)
+	if !tt.HasText("无人追") || tt.HasText("1303.2万") || a.hg.top().series.FollowCount != 0 {
+		t.Fatalf("drama without a count: texts %q, FollowCount %d", tt.Texts(), a.hg.top().series.FollowCount)
 	}
 }
 
