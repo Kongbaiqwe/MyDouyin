@@ -31,6 +31,7 @@ const (
 	fqWebLoginURL         = "https://" + fqWebLoginDomain + fqWebLoginPath
 	fqWebPollInterval     = 2 * time.Second
 	fqSidecarTestTimeout  = 10 * time.Second
+	fqSourceURLTimeout    = 25 * time.Second
 	fqMaxShelfFileBytes   = 8 << 20
 	fqMaxSourcesFileBytes = 4 << 20
 
@@ -72,6 +73,9 @@ var (
 	fqClearWebCookiesFn  = clearFanqieWebCookies
 	fqSaveDialogFn       = func(opts mygo.SaveDialogOptions) (string, error) { return mygo.Dialog.Save(opts) }
 	fqOpenDialogFn       = func(opts mygo.OpenDialogOptions) ([]string, error) { return mygo.Dialog.Open(opts) }
+	fqImportSourcesURLFn = func(ctx context.Context, svc *fq.Service, rawURL string) (int, error) {
+		return svc.ImportSourcesFromURL(ctx, rawURL)
+	}
 )
 
 var fqAllowedCookieNames = map[string]bool{
@@ -305,6 +309,9 @@ type fqAuthUIState struct {
 	sidecarSpecOpen    bool
 
 	// Custom book source manager state
+	sourceURLOpen     bool
+	sourceURL         string
+	sourceURLBox      ui.Handle
 	sourcePasteOpen   bool
 	sourceExampleOpen bool
 	sourceJSON        string
@@ -421,6 +428,7 @@ func (f *fqApp) fqAuthInputFocused(c *ui.Context) bool {
 		c.Focused(au.sidecarURLBox) ||
 		c.Focused(au.sidecarPathBox) ||
 		c.Focused(au.sidecarTokenBox) ||
+		c.Focused(au.sourceURLBox) ||
 		c.Focused(au.sourceJSONBox)
 }
 
@@ -1409,7 +1417,7 @@ func fqReadFileBounded(path string, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fq.ErrPayloadTooLarge
+		return nil, fmt.Errorf("%w: file exceeds %d MiB", fq.ErrPayloadTooLarge, maxBytes>>20)
 	}
 	return data, nil
 }
@@ -1445,10 +1453,12 @@ func fqFormatSourceImportErr(err error) (string, string) {
 		}
 		if loc == "" {
 			loc = tl("书源规则")
+		} else if se.Index < 0 && se.Field == "url" {
+			loc = tl("书源链接")
 		}
 		switch se.Kind {
 		case fq.SourceErrURLInput:
-			return "暂不支持 URL 导入", tl("请先下载 JSON 文件，再点击「从文件导入 JSON」或粘贴 JSON 内容")
+			return "输入为链接而非 JSON", tl("请点击「从链接导入」下载书源 JSON，或粘贴 JSON 内容")
 		case fq.SourceErrLegado:
 			return "不支持 Legado 书源", tl("检测到 Legado（阅读）书源字段，当前仅支持 MyFanqie 声明式 JSON / 正则书源")
 		case fq.SourceErrSyntax:
@@ -1459,6 +1469,9 @@ func fqFormatSourceImportErr(err error) (string, string) {
 		case fq.SourceErrVersion:
 			return "书源格式版本不支持", fmt.Sprintf(tl("version=%d，当前仅支持版本 1"), se.Version)
 		case fq.SourceErrSSRF:
+			if se.Field == "url" {
+				return "链接地址不安全", tl("链接被安全策略拦截（仅允许公开 http(s) 地址，禁止本机/内网/元数据地址）")
+			}
 			return "书源地址不安全", fmt.Sprintf(tl("%s 被安全策略拦截（默认禁止本机/内网/元数据地址；如为可信本机服务请设置 allow_local: true）"), loc)
 		case fq.SourceErrURL:
 			switch se.Reason {
@@ -1468,6 +1481,8 @@ func fqFormatSourceImportErr(err error) (string, string) {
 				return "书源地址无效", fmt.Sprintf(tl("%s 必须以 http:// 或 https:// 开头"), loc)
 			case "userinfo not allowed":
 				return "书源地址无效", fmt.Sprintf(tl("%s 不允许包含用户名或密码"), loc)
+			case "refused HTTPS to HTTP redirect":
+				return "书源地址无效", tl("不允许从 HTTPS 降级重定向到 HTTP")
 			default:
 				return "书源地址无效", fmt.Sprintf(tl("%s 格式不正确（%s）"), loc, se.Reason)
 			}
@@ -1513,6 +1528,12 @@ func fqFormatSourceImportErr(err error) (string, string) {
 	if errors.Is(err, fq.ErrPayloadTooLarge) {
 		return "书源超出限制", fmt.Sprintf(tl("文件或 JSON 体积超过 %d MiB 上限"), fqMaxSourcesFileBytes>>20)
 	}
+	if errors.Is(err, fq.ErrNotFound) {
+		return "下载书源失败", tl("链接返回 404，未找到书源 JSON")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "下载书源超时", tl("请求超时，请检查网络或链接是否可访问")
+	}
 	return "导入书源失败", strings.TrimPrefix(err.Error(), "fq: ")
 }
 
@@ -1552,6 +1573,55 @@ func (a *app) fqExportSourcesBytes() ([]byte, error) {
 		return nil, errors.New("番茄小说服务未就绪")
 	}
 	return f.svc.ExportSourcesJSON()
+}
+
+func (a *app) fqImportSourcesURLAction(rawURL string) {
+	f := a.ensureFQ()
+	if f == nil || f.svc == nil {
+		a.toast = "番茄小说服务未就绪"
+		return
+	}
+	au := &f.authUI
+	if au.sourceBusy {
+		return
+	}
+	au.sourceInfo = ""
+	au.sourceErr = ""
+	au.sourceErrDetail = ""
+	target := strings.TrimSpace(rawURL)
+	if target == "" {
+		au.sourceErr = "请先填写书源 JSON 链接"
+		return
+	}
+	au.sourceBusy = true
+	svc := f.svc
+	importFn := fqImportSourcesURLFn
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), fqSourceURLTimeout)
+		n, err := importFn(ctx, svc, target)
+		cancel()
+		a.post(func() {
+			if a.fq != f {
+				return
+			}
+			au.sourceBusy = false
+			if err != nil {
+				au.sourceErr, au.sourceErrDetail = fqFormatSourceImportErr(err)
+				return
+			}
+			f.reloadLocal()
+			if n == 0 {
+				au.sourceErr = "未在 JSON 中找到可导入的书源"
+				return
+			}
+			au.sourceInfo = fmt.Sprintf("已导入 %d 个自定义书源", n)
+			au.sourceURL = ""
+			au.sourceURLOpen = false
+			au.sourceJSON = ""
+			au.sourcePasteOpen = false
+			a.toast = au.sourceInfo
+		})
+	}()
 }
 
 func (a *app) fqImportSourcesFileAction() {
@@ -1782,10 +1852,22 @@ func (a *app) fqImportShelfAction() {
 				_, _, err = a.fqImportShelfBytes(data)
 			}
 			if err != nil {
-				a.toast = "导入书架失败：" + err.Error()
+				a.toast = "导入书架失败：" + fqShelfImportErrText(err)
 			}
 		})
 	}()
+}
+
+// fqShelfImportErrText says why a picked file is not a shelf backup (#341):
+// users pick novel text or book sources here, which belong elsewhere.
+func fqShelfImportErrText(err error) string {
+	switch {
+	case errors.Is(err, fq.ErrPayloadTooLarge):
+		return fmt.Sprintf("文件太大（上限 %d MiB）。这里只导入「导出」生成的书架备份，不支持小说正文；书源请到顶栏「书源」导入", fqMaxShelfFileBytes>>20)
+	case errors.Is(err, fq.ErrNotShelfBackup):
+		return "这不是书架备份。这里只导入「导出」生成的书架备份，不支持小说正文；书源请到顶栏「书源」导入"
+	}
+	return err.Error()
 }
 
 // --- Modal dialog rendering ---
@@ -1948,7 +2030,7 @@ func (a *app) fqAuthDialog(c *ui.Context) {
 				})
 			})
 		} else {
-			ui.Text(c, tl("网页端免费账号仅可读前 10 章，SVIP 会员登录后可网页畅读全文；凭证仅保存在本机系统钥匙串")).
+			ui.Text(c, tl("免费章节默认无需登录即可直接阅读；登录网页账号用于回退读取及已购 / SVIP 付费内容，凭证仅保存在本机系统钥匙串")).
 				FontSize(12).LineHeight(1.45).TextColor(pal.muted)
 		}
 
@@ -2143,7 +2225,7 @@ func (a *app) fqSourcesDialog(c *ui.Context) {
 }
 
 func (a *app) fqSidecarTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState) {
-	ui.Text(c, tl("连接本机独立运行的 HTTP 全文服务（例如自建 GPL 侧车服务），主程序不内置第三方密钥；留空则仅使用官网网页接口")).
+	ui.Text(c, tl("连接本机独立运行的 HTTP 全文服务（例如自建 GPL 侧车服务）；留空则默认使用内置阅读通道，并在需要时回退官网网页接口")).
 		FontSize(12).LineHeight(1.45).TextColor(pal.muted)
 
 	if kerr := f.keychainUnavailableErr(); kerr != nil {
@@ -2243,15 +2325,26 @@ func (a *app) fqSidecarTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState) {
 }
 
 func (a *app) fqCustomSourcesTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState) {
-	ui.Text(c, tl("仅支持 MyFanqie 声明式 JSON / 正则规则，不执行 JavaScript；暂不支持 URL 链接导入与 Legado（阅读）书源")).
+	ui.Text(c, tl("仅支持 MyFanqie 声明式 JSON / 正则规则，支持文件、链接与粘贴导入，不执行 JavaScript；暂不支持 Legado（阅读）书源")).
 		FontSize(12).LineHeight(1.45).TextColor(pal.muted)
 
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 		if ui.Button(c.Key("fq-src-import-file"), tl("从文件导入 JSON")).Disabled(au.sourceBusy).Clicked() {
 			a.fqImportSourcesFileAction()
 		}
+		if ui.Button(c.Key("fq-src-url-toggle"), tl("从链接导入")).Disabled(au.sourceBusy).Clicked() {
+			au.sourceURLOpen = !au.sourceURLOpen
+			if au.sourceURLOpen {
+				au.sourcePasteOpen = false
+			}
+			au.sourceErr = ""
+			au.sourceErrDetail = ""
+		}
 		if ui.Button(c.Key("fq-src-paste-toggle"), tl("粘贴 JSON 导入")).Disabled(au.sourceBusy).Clicked() {
 			au.sourcePasteOpen = !au.sourcePasteOpen
+			if au.sourcePasteOpen {
+				au.sourceURLOpen = false
+			}
 			au.sourceErr = ""
 			au.sourceErrDetail = ""
 		}
@@ -2260,6 +2353,32 @@ func (a *app) fqCustomSourcesTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState)
 			a.fqExportSourcesFileAction()
 		}
 	})
+
+	if au.sourceURLOpen {
+		ui.Column(c.Key("fq-src-url-panel")).FillWidth().Padding(10, 12).Gap(8).Radius(10).
+			Background(pal.hover).Border(1, pal.hairline).Children(func() {
+			focused := c.Focused(au.sourceURLBox)
+			ui.Row(c.Key("fq-src-url-box")).FillWidth().Height(36).PaddingX(10).Radius(8).AlignItems(ui.Center).
+				Background(onOff(focused, pal.searchFocus, pal.searchTint)).
+				Border(1, onOff(focused, pal.focusBorder, pal.searchBorder)).Children(func() {
+				ui.TextInputBase(c.Key("fq-src-url-input"), &au.sourceURL).Bind(&au.sourceURLBox).
+					Grow(1).MinWidth(0).FontSize(12).
+					Placeholder("https://example.com/myfanqie-sources.json").
+					Label(tl("书源链接"))
+			})
+			ui.Text(c, tl("仅允许公开 http(s) 链接（禁止本机/内网地址，上限 4 MiB），不执行 JavaScript；不支持 Legado 书源")).
+				FontSize(11.5).LineHeight(1.35).TextColor(pal.muted)
+			ui.Row(c).FillWidth().Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+				if ui.Button(c.Key("fq-src-url-cancel"), tl("取消")).Disabled(au.sourceBusy).Clicked() {
+					au.sourceURL = ""
+					au.sourceURLOpen = false
+				}
+				if fqPrimaryBtn(c, "fq-src-url-confirm", onOff(au.sourceBusy, "导入中…", "确认导入"), au.sourceBusy || strings.TrimSpace(au.sourceURL) == "") {
+					a.fqImportSourcesURLAction(au.sourceURL)
+				}
+			})
+		})
+	}
 
 	if au.sourcePasteOpen {
 		isURLInput := fq.LooksLikeSourceURL(au.sourceJSON)
@@ -2271,20 +2390,25 @@ func (a *app) fqCustomSourcesTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState)
 				Border(1, onOff(focused, pal.focusBorder, pal.searchBorder)).Children(func() {
 				ui.TextAreaBase(c.Key("fq-src-json-input"), &au.sourceJSON).Bind(&au.sourceJSONBox).
 					Grow(1).MinWidth(0).MaxHeight(180).FontSize(12).
-					Placeholder(tl("粘贴单个书源 {...}、数组 [...] 或包含 sources 的 JSON（暂不支持 URL）")).
+					Placeholder(tl("粘贴单个书源 {...}、数组 [...]、包含 sources 的 JSON，或 http(s) 链接")).
 					Label(tl("书源 JSON"))
 			})
 			if isURLInput {
-				ui.Text(c, tl("暂不支持直接粘贴 URL，请先下载 JSON 文件后点击「从文件导入 JSON」")).
-					FontSize(11.5).LineHeight(1.35).TextColor(fqWarnColor)
+				ui.Text(c, tl("检测到 http(s) 链接，点击下方按钮将安全下载并校验 JSON（不支持 Legado 书源）")).
+					FontSize(11.5).LineHeight(1.35).TextColor(pal.muted)
 			}
 			ui.Row(c).FillWidth().Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c.Key("fq-src-paste-cancel"), tl("取消")).Clicked() {
+				if ui.Button(c.Key("fq-src-paste-cancel"), tl("取消")).Disabled(au.sourceBusy).Clicked() {
 					au.sourceJSON = ""
 					au.sourcePasteOpen = false
 				}
-				if fqPrimaryBtn(c, "fq-src-paste-confirm", "确认导入", strings.TrimSpace(au.sourceJSON) == "") {
-					_, _ = a.fqImportSourcesBytes([]byte(au.sourceJSON))
+				confirmLabel := onOff(au.sourceBusy, "导入中…", onOff(isURLInput, "下载并导入", "确认导入"))
+				if fqPrimaryBtn(c, "fq-src-paste-confirm", confirmLabel, au.sourceBusy || strings.TrimSpace(au.sourceJSON) == "") {
+					if isURLInput {
+						a.fqImportSourcesURLAction(au.sourceJSON)
+					} else {
+						_, _ = a.fqImportSourcesBytes([]byte(au.sourceJSON))
+					}
 				}
 			})
 		})
@@ -2317,6 +2441,7 @@ func (a *app) fqCustomSourcesTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState)
 				rawText(c, fqMinimalSourceExampleJSON).FontSize(11.5).LineHeight(1.4).TextColor(pal.muted)
 				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 					if ui.Button(c.Key("fq-src-fill-example"), tl("填入输入框")).Clicked() {
+						au.sourceURLOpen = false
 						au.sourcePasteOpen = true
 						au.sourceJSON = fqMinimalSourceExampleJSON
 						au.sourceErr = ""
@@ -2332,7 +2457,7 @@ func (a *app) fqCustomSourcesTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState)
 			Background(pal.hover).Border(1, pal.hairline).Children(func() {
 			ui.Icon(c, iconLayers).Size(24, 24).TextColor(pal.faint)
 			ui.Text(c, tl("还没有自定义书源")).FontSize(13.5).FontWeight(600).TextColor(pal.text)
-			ui.Text(c, tl("点击上方按钮从文件或剪贴板导入 JSON 书源规则")).FontSize(12).TextColor(pal.muted)
+			ui.Text(c, tl("点击上方按钮从文件、链接或剪贴板导入 JSON 书源规则")).FontSize(12).TextColor(pal.muted)
 		})
 		return
 	}
@@ -2382,7 +2507,7 @@ func (a *app) fqSettingsExtra(c *ui.Context, group func(string, func()), row fun
 	// settings in another mode does not touch the OS Keychain.
 	f := a.fq
 	group("番茄小说 · 账号与扩展", func() {
-		acctNote := "未登录，点击登录并在系统钥匙串中保存凭证"
+		acctNote := "未登录（免费章节可直接阅读），点击可保存网页账号凭证"
 		signedOrExpired := false
 		nick := ""
 		if f != nil && f.svc != nil {
@@ -2395,9 +2520,9 @@ func (a *app) fqSettingsExtra(c *ui.Context, group func(string, func()), row fun
 			case st.Authenticated && st.IsVIP:
 				acctNote = "已登录（SVIP 会员）"
 			case st.Authenticated:
-				acctNote = "已登录（免费账号，网页端仅可读前 10 章）"
+				acctNote = "已登录（免费账号，免费章节可直接阅读）"
 			default:
-				acctNote = "未登录，网页端仅可读前 10 章"
+				acctNote = "未登录（免费章节可直接阅读）"
 			}
 		}
 		row("网页账号", acctNote, func() {

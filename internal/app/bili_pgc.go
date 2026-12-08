@@ -471,7 +471,7 @@ func (a *app) biliStartPGC(bp *biliPlayer) {
 		}
 		if spot, ok := pgcResumeAt(bp.pgc.Episodes, local, cloud); ok {
 			idx, at = spot.idx, spot.at
-			bp.pgcHint = biliPGCHint{idx: idx, at: at, pending: true}
+			bp.resumeHint = biliResumeHint{idx: idx, at: at, pending: true}
 		}
 	}
 	a.biliPlayPGCEpisodeAt(idx, at)
@@ -539,22 +539,25 @@ func pgcResumeAt(eps []bili.PGCEpisode, local *hub.Item, cloud *bili.PGCUserStat
 	return best, best.idx > 0 || best.at > 0
 }
 
-// biliPGCHint is 已为您定位到上次播放, said over the stage for biliPGCHintFor
-// once the episode a season picked up at shows, with 从头播放 beside it.
-type biliPGCHint struct {
+// biliResumeHint is 已为您定位到上次播放, said over the stage for
+// biliResumeHintFor once what picked up where it was left shows: an episode
+// of a season (idx, #302), or a video's part (cid, #360). 从头播放 is beside it.
+type biliResumeHint struct {
 	idx     int
+	cid     int64
 	at      time.Duration
 	pending bool // not shown yet: waits for the picture
 	until   time.Time
 }
 
-const biliPGCHintFor = 6 * time.Second
+const biliResumeHintFor = 6 * time.Second
 
-// biliPGCHintOverlay says where the season picked up, at the stage's lower
+// biliResumeHintOverlay says where playback picked up, at the stage's lower
 // left, across from 空降助手's prompts.
-func (a *app) biliPGCHintOverlay(c *ui.Context, bp *biliPlayer, controls bool) {
-	h := &bp.pgcHint
-	if bp.pgc == nil || h.idx != bp.pgcEpIdx || h.idx >= len(bp.pgc.Episodes) || (!h.pending && h.until.IsZero()) || a.pipOn {
+func (a *app) biliResumeHintOverlay(c *ui.Context, bp *biliPlayer, controls bool) {
+	h := &bp.resumeHint
+	text := bp.resumeHintText()
+	if text == "" || (!h.pending && h.until.IsZero()) || a.pipOn {
 		return
 	}
 	now := time.Now()
@@ -562,34 +565,53 @@ func (a *app) biliPGCHintOverlay(c *ui.Context, bp *biliPlayer, controls bool) {
 		if !videoPictureReady(bp.pl.vp) {
 			return
 		}
-		h.pending, h.until = false, now.Add(biliPGCHintFor)
+		h.pending, h.until = false, now.Add(biliResumeHintFor)
 	}
 	if !h.until.After(now) {
-		*h = biliPGCHint{}
+		*h = biliResumeHint{}
 		return
 	}
 	c.After(h.until.Sub(now))
 	ui.Row(c.Key("bili-pgc-resume")).Absolute().Left(16).Bottom(onOff(controls, rotationVODBottom+rotationButtonSize+10, 24)).
 		Height(32).PaddingStart(12).Gap(4).Radius(8).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.7)).Children(func() {
-		ui.Text(c, tl(pgcHintText(bp.pgc.Episodes[h.idx], h.at))).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
+		ui.Text(c, tl(text)).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
 		if biliStagePill(c, "bili-pgc-from-start", "从头播放", true) {
-			a.biliPGCFromStart(bp)
+			a.biliResumeFromStart(bp)
 		}
 	})
 }
 
-func pgcHintText(ep bili.PGCEpisode, at time.Duration) string {
-	where := biliFirstNonEmpty(pgcEpisodeNo(ep), strings.TrimSpace(ep.LongTitle), fmt.Sprintf("EP%d", ep.EPID))
-	if at > 0 {
-		return fmt.Sprintf("已为您定位到上次播放 %s %s", where, biliClock(at))
+// resumeHintText is the hint's words while what it is about plays, "" else.
+func (bp *biliPlayer) resumeHintText() string {
+	h := bp.resumeHint
+	var where string
+	switch {
+	case bp.pgc != nil:
+		if h.cid != 0 || h.idx != bp.pgcEpIdx || h.idx >= len(bp.pgc.Episodes) {
+			return ""
+		}
+		ep := bp.pgc.Episodes[h.idx]
+		where = biliFirstNonEmpty(pgcEpisodeNo(ep), strings.TrimSpace(ep.LongTitle), fmt.Sprintf("EP%d", ep.EPID))
+	case h.cid > 0 && h.cid == bp.currentCID():
+		if part, ok := bp.currentPart(); ok && len(bp.detail.Pages) > 1 {
+			where = fmt.Sprintf("P%d", part.Index)
+		}
+	default:
+		return ""
 	}
-	return fmt.Sprintf("已为您定位到上次播放 %s", where)
+	switch {
+	case where != "" && h.at > 0:
+		return fmt.Sprintf("已为您定位到上次播放 %s %s", where, biliClock(h.at))
+	case where != "":
+		return fmt.Sprintf("已为您定位到上次播放 %s", where)
+	}
+	return fmt.Sprintf("已为您定位到上次播放 %s", biliClock(h.at))
 }
 
-// biliPGCFromStart is 从头播放: the episode picked up at, from its start.
-func (a *app) biliPGCFromStart(bp *biliPlayer) {
-	bp.pgcHint = biliPGCHint{}
-	if bp.pl.vp != nil {
+// biliResumeFromStart is 从头播放: what picked up, from its start.
+func (a *app) biliResumeFromStart(bp *biliPlayer) {
+	bp.resumeHint = biliResumeHint{}
+	if bp.pl.vp != nil || bp.pgc == nil {
 		a.biliSeek(bp, 0)
 		return
 	}
@@ -613,8 +635,8 @@ func (a *app) biliPlayPGCEpisodeAt(idx int, resume time.Duration) {
 	if bp.pl.vp != nil { // before the first episode plays there is no place to keep
 		a.biliReportProgress(bp, bp.currentPos(), true)
 	}
-	if idx != bp.pgcHint.idx {
-		bp.pgcHint = biliPGCHint{}
+	if idx != bp.resumeHint.idx {
+		bp.resumeHint = biliResumeHint{}
 	}
 	bp.releasePlayer()
 	bp.pgcEpIdx = idx

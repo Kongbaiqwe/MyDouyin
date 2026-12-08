@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/media"
@@ -1131,6 +1132,24 @@ func TestYTSignInRefusalOffersVerify(t *testing.T) {
 				t.Fatalf("登录验证 shown = %v, want %v; texts %q", got, tc.verify, tt.Texts())
 			}
 		})
+	}
+}
+
+// Google's verification page sits over the main pane, so it counts as a
+// YouTube dialog: the video under it hides and player keys stop (#339).
+func TestYTModalOpenCountsVerify(t *testing.T) {
+	t.Parallel()
+	a := &app{mode: modeYouTube, yt: &ytApp{verify: &mygo.WebView{}}}
+	if !a.ytModalOpen() {
+		t.Fatal("ytModalOpen() = false with the verification page open")
+	}
+	a.mode = modeBili
+	if a.ytModalOpen() {
+		t.Fatal("ytModalOpen() = true outside YouTube mode")
+	}
+	a.mode, a.yt.verify = modeYouTube, nil
+	if a.ytModalOpen() {
+		t.Fatal("ytModalOpen() = true with no YouTube dialog open")
 	}
 }
 

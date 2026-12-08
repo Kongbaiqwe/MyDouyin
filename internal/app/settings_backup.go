@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/aisub"
+	"douyin/internal/fq"
 )
 
 // A settings backup (#189) is settings.json in an envelope that says what it
@@ -30,6 +31,8 @@ const (
 	settingsBackupFormat  = "mydouyin-settings"
 	settingsBackupVersion = 1
 	webdavBackupName      = "mydouyin-settings.json"
+	webdavFQShelfName     = "mydouyin-fanqie-shelf.json"
+	webdavFQSourcesName   = "mydouyin-fanqie-sources.json"
 	webdavProbeName       = "mydouyin-test.json" // 测试连接 puts it and takes it away
 	webdavTimeout         = 30 * time.Second
 )
@@ -67,6 +70,20 @@ func (s *settings) keepLocal(from settings) {
 	s.AISub = nil
 	if !cfg.IsZero() {
 		s.AISub = &cfg
+	}
+	var ttsCfg fqTTSSettingsJSON
+	if s.FQTTS != nil {
+		ttsCfg = *s.FQTTS
+	}
+	if from.FQTTS != nil {
+		ttsCfg.CacheDir = from.FQTTS.CacheDir
+	} else {
+		ttsCfg.CacheDir = ""
+	}
+	if ttsCfg == (fqTTSSettingsJSON{}) {
+		s.FQTTS = nil
+	} else {
+		s.FQTTS = &ttsCfg
 	}
 }
 
@@ -132,9 +149,10 @@ type webdavConfig struct {
 	URL string `json:"url"` // the folder, as https://dav.jianguoyun.com/dav/MyDouyin/
 	// Dir is a folder under URL, as home or mydouyin/office, so each
 	// computer can keep its own backup (#292); "" backs up into URL itself.
-	Dir      string `json:"dir,omitempty"`
-	User     string `json:"user"`
-	Password string `json:"password"`
+	Dir           string `json:"dir,omitempty"`
+	User          string `json:"user"`
+	Password      string `json:"password"`
+	SyncFanqieOff bool   `json:"syncFanqieOff,omitempty"` // default false: include MyFanqie shelf & sources siblings
 }
 
 // davDirSegments splits a typed folder into its levels: slashes either way,
@@ -389,36 +407,229 @@ func (d davClient) check(ctx context.Context) error {
 	return nil
 }
 
+type davBackupBundle struct {
+	settings  []byte
+	fqShelf   []byte
+	fqSources []byte
+}
+
 func (d davClient) upload(ctx context.Context, data []byte) error {
+	return d.uploadBundle(ctx, davBackupBundle{settings: data})
+}
+
+func (d davClient) uploadBundle(ctx context.Context, bundle davBackupBundle) error {
 	dir, err := d.collection(ctx, true)
 	if err != nil {
 		return err
 	}
-	return d.put(ctx, dir.JoinPath(webdavBackupName), data)
+	if err := d.put(ctx, dir.JoinPath(webdavBackupName), bundle.settings); err != nil {
+		return err
+	}
+	if len(bundle.fqShelf) > 0 {
+		if err := d.put(ctx, dir.JoinPath(webdavFQShelfName), bundle.fqShelf); err != nil {
+			return err
+		}
+	}
+	if len(bundle.fqSources) > 0 {
+		if err := d.put(ctx, dir.JoinPath(webdavFQSourcesName), bundle.fqSources); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (d davClient) download(ctx context.Context) ([]byte, error) {
-	dir, err := d.collection(ctx, false)
+func (d davClient) getOptional(ctx context.Context, u *url.URL, maxBytes int64) ([]byte, bool, error) {
+	resp, err := d.do(ctx, http.MethodGet, u, nil, nil)
 	if err != nil {
-		return nil, err
-	}
-	resp, err := d.do(ctx, http.MethodGet, dir.JoinPath(webdavBackupName), nil, nil)
-	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return nil, errNoCloudBackup
+		return nil, false, nil
 	default:
-		return nil, davError("下载", resp.StatusCode)
+		return nil, false, davError("下载", resp.StatusCode)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("下载备份没下完：%w", err)
+		return nil, false, fmt.Errorf("下载备份没下完：%w", err)
 	}
-	return b, nil
+	if int64(len(b)) > maxBytes {
+		return nil, false, fmt.Errorf("云端备份文件过大（超过 %d MiB）", maxBytes>>20)
+	}
+	return b, true, nil
+}
+
+func (d davClient) download(ctx context.Context) ([]byte, error) {
+	bundle, err := d.downloadBundle(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	return bundle.settings, nil
+}
+
+func (d davClient) downloadBundle(ctx context.Context, includeFQ bool) (davBackupBundle, error) {
+	dir, err := d.collection(ctx, false)
+	if err != nil {
+		return davBackupBundle{}, err
+	}
+	settingsData, ok, err := d.getOptional(ctx, dir.JoinPath(webdavBackupName), 1<<20)
+	if err != nil {
+		return davBackupBundle{}, err
+	}
+	if !ok {
+		return davBackupBundle{}, errNoCloudBackup
+	}
+	bundle := davBackupBundle{settings: settingsData}
+	if includeFQ {
+		// Sibling files are optional: remote 404 is treated as absent for older backups.
+		if shelf, exists, err := d.getOptional(ctx, dir.JoinPath(webdavFQShelfName), fqMaxShelfFileBytes); err != nil {
+			return davBackupBundle{}, err
+		} else if exists {
+			bundle.fqShelf = shelf
+		}
+		if sources, exists, err := d.getOptional(ctx, dir.JoinPath(webdavFQSourcesName), fqMaxSourcesFileBytes); err != nil {
+			return davBackupBundle{}, err
+		} else if exists {
+			bundle.fqSources = sources
+		}
+	}
+	return bundle, nil
+}
+
+func localFileExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+// fqBackupPayloads exports optional MyFanqie shelf and custom sources JSON
+// without calling ensureFQ, so WebDAV sync never touches OS Keychain passively.
+func (a *app) fqBackupPayloads() (shelf, sources []byte, err error) {
+	dir := a.fqDir()
+	if a.fq != nil && a.fq.svc != nil {
+		hasShelf := len(a.fq.svc.ListShelf()) > 0 || len(a.fq.svc.ListRecent(1)) > 0 || len(a.fq.svc.ListBookmarks("", "")) > 0
+		if !hasShelf && dir != "" {
+			hasShelf = localFileExists(filepath.Join(dir, "fanqie-shelf.json"))
+		}
+		if hasShelf {
+			if shelf, err = a.fq.svc.ExportShelfJSON(); err != nil {
+				return nil, nil, err
+			}
+		}
+		hasSources := len(a.fq.svc.ListSources()) > 0
+		if !hasSources && dir != "" {
+			hasSources = localFileExists(filepath.Join(dir, "fanqie-sources.json"))
+		}
+		if hasSources {
+			if sources, err = a.fq.svc.ExportSourcesJSON(); err != nil {
+				return nil, nil, err
+			}
+		}
+		return shelf, sources, nil
+	}
+	if dir == "" {
+		return nil, nil, nil
+	}
+	if localFileExists(filepath.Join(dir, "fanqie-shelf.json")) {
+		st, err := fq.NewStore(dir, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		if shelf, err = st.ExportJSON(); err != nil {
+			return nil, nil, err
+		}
+	}
+	if localFileExists(filepath.Join(dir, "fanqie-sources.json")) {
+		ss, err := fq.NewSourceStore(dir)
+		if err != nil {
+			return nil, nil, err
+		}
+		if sources, err = ss.ExportJSON(); err != nil {
+			return nil, nil, err
+		}
+	}
+	return shelf, sources, nil
+}
+
+// restoreFQBackup merges optional MyFanqie shelf and custom source backups
+// without wiping existing local records or lazily initializing ensureFQ.
+func (a *app) restoreFQBackup(shelf, sources []byte) error {
+	if len(shelf) == 0 && len(sources) == 0 {
+		return nil
+	}
+	if a.fq != nil && a.fq.svc != nil {
+		var firstErr error
+		if len(shelf) > 0 {
+			if _, _, err := a.fq.svc.ImportShelfJSON(shelf); err != nil {
+				firstErr = err
+			}
+		}
+		if firstErr == nil && len(sources) > 0 {
+			if _, err := a.fq.svc.ImportSourcesJSON(sources); err != nil {
+				firstErr = err
+			}
+		}
+		a.fq.reloadLocal()
+		return firstErr
+	}
+	dir := a.fqDir()
+	if dir == "" {
+		return errors.New("找不到设置文件夹")
+	}
+	if len(shelf) > 0 {
+		st, err := fq.NewStore(dir, nil)
+		if err != nil {
+			return err
+		}
+		if _, _, err := st.ImportJSON(shelf); err != nil {
+			return err
+		}
+	}
+	if len(sources) > 0 {
+		ss, err := fq.NewSourceStore(dir)
+		if err != nil {
+			return err
+		}
+		if _, err := ss.ImportJSON(sources); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *app) webdavBackupBundle(now time.Time) (davBackupBundle, error) {
+	data, err := a.settingsBackupJSON(now)
+	if err != nil {
+		return davBackupBundle{}, err
+	}
+	bundle := davBackupBundle{settings: data}
+	if !a.backup.dav.SyncFanqieOff {
+		shelf, sources, err := a.fqBackupPayloads()
+		if err != nil {
+			return davBackupBundle{}, err
+		}
+		bundle.fqShelf = shelf
+		bundle.fqSources = sources
+	}
+	return bundle, nil
+}
+
+func (a *app) restoreWebDAVBundle(bundle davBackupBundle) (backupFile, bool, error) {
+	bk, err := a.restoreSettings(bundle.settings)
+	if err != nil {
+		return bk, false, err
+	}
+	hasFQ := len(bundle.fqShelf) > 0 || len(bundle.fqSources) > 0
+	if hasFQ {
+		if err := a.restoreFQBackup(bundle.fqShelf, bundle.fqSources); err != nil {
+			return bk, false, err
+		}
+	}
+	return bk, hasFQ, nil
 }
 
 // backupState is the settings' 备份 page: the WebDAV fields being edited,
@@ -504,7 +715,7 @@ func (a *app) importSettings() {
 
 // webdavRun saves the WebDAV fields and runs work on the folder off the UI
 // goroutine, then done with its outcome on it.
-func (a *app) webdavRun(work func(context.Context, davClient) ([]byte, error), done func([]byte, error)) {
+func (a *app) webdavRun(work func(context.Context, davClient) (davBackupBundle, error), done func(davBackupBundle, error)) {
 	if err := a.saveWebDAV(); err != nil {
 		a.backup.busy, a.toast = "", err.Error()
 		return
@@ -522,9 +733,9 @@ func (a *app) webdavRun(work func(context.Context, davClient) ([]byte, error), d
 }
 
 func (a *app) webdavTest() {
-	a.webdavRun(func(ctx context.Context, d davClient) ([]byte, error) {
-		return nil, d.check(ctx)
-	}, func(_ []byte, err error) {
+	a.webdavRun(func(ctx context.Context, d davClient) (davBackupBundle, error) {
+		return davBackupBundle{}, d.check(ctx)
+	}, func(_ davBackupBundle, err error) {
 		a.toast = "WebDAV 连接正常"
 		if err != nil {
 			a.toast = "连接失败：" + err.Error()
@@ -533,15 +744,16 @@ func (a *app) webdavTest() {
 }
 
 func (a *app) webdavUpload() {
-	data, err := a.settingsBackupJSON(time.Now())
+	bundle, err := a.webdavBackupBundle(time.Now())
 	if err != nil {
 		a.backup.busy, a.toast = "", "上传失败："+err.Error()
 		return
 	}
-	a.webdavRun(func(ctx context.Context, d davClient) ([]byte, error) {
-		return nil, d.upload(ctx, data)
-	}, func(_ []byte, err error) {
-		a.toast = "已上传设置备份到 WebDAV"
+	hasFQ := len(bundle.fqShelf) > 0 || len(bundle.fqSources) > 0
+	a.webdavRun(func(ctx context.Context, d davClient) (davBackupBundle, error) {
+		return davBackupBundle{}, d.uploadBundle(ctx, bundle)
+	}, func(_ davBackupBundle, err error) {
+		a.toast = onOff(hasFQ, "已上传设置与番茄数据备份到 WebDAV", "已上传设置备份到 WebDAV")
 		if err != nil {
 			a.toast = "上传失败：" + err.Error()
 		}
@@ -550,12 +762,16 @@ func (a *app) webdavUpload() {
 
 func (a *app) webdavRestore() {
 	win := a.win
+	includeFQ := !a.backup.dav.SyncFanqieOff
+	detail := onOff(includeFQ,
+		"登录信息、密钥、代理和这台电脑专属的设置不会变；番茄书架与自定义书源会按合并方式恢复，不会清空本地记录。",
+		"登录信息、密钥、代理和这台电脑专属的设置不会变。")
 	go func() {
 		r, err := mygo.Dialog.Message(mygo.MessageOptions{
 			Parent:       win,
 			Type:         mygo.MessageWarning,
 			Message:      tl("用云端的备份替换现在的设置？"),
-			Detail:       "登录信息、密钥、代理和这台电脑专属的设置不会变。",
+			Detail:       tl(detail),
 			Buttons:      []string{"恢复", "取消"},
 			CancelButton: 1,
 		})
@@ -564,18 +780,25 @@ func (a *app) webdavRestore() {
 				a.backup.busy = ""
 				return
 			}
-			a.webdavRun(func(ctx context.Context, d davClient) ([]byte, error) {
-				return d.download(ctx)
-			}, func(b []byte, err error) {
-				var bk backupFile
+			a.webdavRun(func(ctx context.Context, d davClient) (davBackupBundle, error) {
+				return d.downloadBundle(ctx, includeFQ)
+			}, func(b davBackupBundle, err error) {
+				var (
+					bk    backupFile
+					hasFQ bool
+				)
 				if err == nil {
-					bk, err = a.restoreSettings(b)
+					bk, hasFQ, err = a.restoreWebDAVBundle(b)
 				}
 				if err != nil {
 					a.toast = "恢复失败：" + err.Error()
 					return
 				}
-				a.toast = "已从云端恢复设置" + restoredNote(bk)
+				if hasFQ {
+					a.toast = "已从云端恢复设置并合并番茄数据" + restoredNote(bk)
+				} else {
+					a.toast = "已从云端恢复设置" + restoredNote(bk)
+				}
 			})
 		})
 	}()
@@ -623,6 +846,11 @@ func (a *app) backupInlineRows(c *ui.Context, row func(string, string, func()), 
 		})
 		row("密码", "坚果云填第三方应用密码；只存在这台电脑上，不进备份", func() {
 			input("davPass", &b.passBox, &b.dav.Password, "密码", "WebDAV 密码", true)
+		})
+		syncFQ := !b.dav.SyncFanqieOff
+		row("同步范围", "勾选后会附带同步 mydouyin-fanqie-shelf.json（合并恢复，不清空本地）与 mydouyin-fanqie-sources.json", func() {
+			ui.Checkbox(c.Key("davSyncFQ"), &syncFQ, tl("包含番茄小说书架与自定义书源"))
+			b.dav.SyncFanqieOff = !syncFQ
 		})
 		row("备份", strings.Join(append(segs, webdavBackupName), "/"), func() {
 			ui.Row(c).Gap(8).Children(func() {

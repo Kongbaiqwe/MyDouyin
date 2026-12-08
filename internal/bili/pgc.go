@@ -452,6 +452,10 @@ func (c *Client) viewerMID() int64 {
 // episode using /pgc/player/web/v2/playurl (normal user credentials only;
 // respects Bilibili's VIP / region authorization).
 func (c *Client) PGCPlayURL(ctx context.Context, epID, cid int64, qn int) (Playback, error) {
+	return c.pgcPlayURL(ctx, epID, cid, qn, c.cfg.SDROnly)
+}
+
+func (c *Client) pgcPlayURL(ctx context.Context, epID, cid int64, qn int, sdrOnly bool) (Playback, error) {
 	if epID <= 0 || cid <= 0 {
 		return Playback{}, errors.New("bili: missing ep_id or cid")
 	}
@@ -500,5 +504,5 @@ func (c *Client) PGCPlayURL(ctx context.Context, epID, cid int64, qn int) (Playb
 	if json.Unmarshal(env.Result, &wrapper) == nil && len(wrapper.VideoInfo) > 2 && string(wrapper.VideoInfo) != "null" {
 		streamData = wrapper.VideoInfo
 	}
-	return c.parsePlayURLPayload(streamData, "ep"+strconv.FormatInt(epID, 10), cid, qn, ref, loggedIn)
+	return c.parsePlayURLPayload(streamData, "ep"+strconv.FormatInt(epID, 10), cid, qn, ref, loggedIn, sdrOnly)
 }

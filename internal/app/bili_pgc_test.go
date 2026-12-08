@@ -189,8 +189,8 @@ func TestBiliPGCSignedOutResumesFromLocal(t *testing.T) {
 	waitUntil(t, a, tt, "second episode playing", func() bool {
 		return a.bili.player != nil && a.bili.player.pl.vp != nil
 	})
-	if bp := a.bili.player; bp.pgcEpIdx != 1 || bp.pgcHint.at != 7*time.Minute {
-		t.Fatalf("pgcEpIdx = %d hint = %+v, want 1 at 7:00", bp.pgcEpIdx, bp.pgcHint)
+	if bp := a.bili.player; bp.pgcEpIdx != 1 || bp.resumeHint.at != 7*time.Minute {
+		t.Fatalf("pgcEpIdx = %d hint = %+v, want 1 at 7:00", bp.pgcEpIdx, bp.resumeHint)
 	}
 }
 
@@ -337,5 +337,73 @@ func TestBiliPGCFollowButton(t *testing.T) {
 	a.biliToggleFollowPGC(bp)
 	if !a.bili.loginOpen || len(calls) != 2 {
 		t.Fatalf("signed out: loginOpen=%v calls=%v", a.bili.loginOpen, calls)
+	}
+}
+
+// A video opened from a card picks up at the part and the place this
+// machine last left it (#360), says so over the picture, and records the
+// part it plays; one watched through, or only glanced at, starts over.
+func TestBiliVideoOpensWhereLeft(t *testing.T) {
+	t.Parallel()
+	svc := &stubBiliService{}
+	svc.detailFn = func(_ context.Context, bvid string) (bili.VideoDetail, error) {
+		v := bili.Video{AID: 500, BVID: bvid, CID: 5001, Title: "三集长片", Duration: 72 * time.Minute}
+		return bili.VideoDetail{Video: v, Pages: []bili.Page{
+			{CID: 5001, Index: 1, Part: "上", Duration: 24 * time.Minute},
+			{CID: 5002, Index: 2, Part: "中", Duration: 24 * time.Minute},
+			{CID: 5003, Index: 3, Part: "下", Duration: 24 * time.Minute},
+		}}, nil
+	}
+	a, tt, opened := newPGCResumeApp(t, svc)
+	card := bili.Video{AID: 500, BVID: "BV1long00001", CID: 5001, Title: "三集长片"}
+	open := func(what string) *fakeHGVideoPlayer {
+		t.Helper()
+		n := opened.len()
+		a.biliOpenVideo(card)
+		waitUntil(t, a, tt, what, func() bool {
+			bp := a.bili.player
+			return bp != nil && bp.detailLoaded && bp.pl.vp != nil && opened.len() > n
+		})
+		return opened.at(opened.len() - 1)
+	}
+
+	a.hub.Record(hub.Item{Source: hub.Bili, ID: card.BVID, Ref: 5002, Progress: 7 * time.Minute, Duration: 24 * time.Minute})
+	fp := open("second part playing")
+	if bp := a.bili.player; bp.currentCID() != 5002 || bp.partIdx != 1 {
+		t.Fatalf("playing cid %d part %d, want 5002 (P2)", bp.currentCID(), bp.partIdx)
+	}
+	if seeks := fp.seekLog(); len(seeks) == 0 || seeks[len(seeks)-1] != 7*time.Minute {
+		t.Fatalf("seeks = %v, want one to 7:00", seeks)
+	}
+	waitUntil(t, a, tt, "hint shown", func() bool { return tt.HasText("已为您定位到上次播放 P2 07:00") })
+	if err := tt.Click("从头播放"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if seeks := fp.seekLog(); seeks[len(seeks)-1] != 0 {
+		t.Fatalf("从头播放 seeks = %v, want the last at 0", seeks)
+	}
+
+	// Playing records the part with the place.
+	a.biliReportProgress(a.bili.player, 9*time.Minute, true)
+	if it, _ := a.hub.Get(hub.Bili, card.BVID); it.Ref != 5002 || it.Progress != 9*time.Minute {
+		t.Fatalf("record = %+v, want P2 (5002) at 9:00", it)
+	}
+	a.biliStopPlayer()
+
+	for _, tc := range []struct {
+		what string
+		at   time.Duration
+	}{{"watched through", 24*time.Minute - 2*time.Second}, {"glanced at", 4 * time.Second}} {
+		a.hub.Record(hub.Item{Source: hub.Bili, ID: card.BVID, Ref: 5002, Progress: tc.at, Duration: 24 * time.Minute})
+		fp := open(tc.what)
+		if len(fp.seekLog()) != 0 || a.bili.player.currentCID() != 5001 {
+			t.Fatalf("%s: seeks %v on cid %d, want the first part from its start", tc.what, fp.seekLog(), a.bili.player.currentCID())
+		}
+		tt.Frame()
+		if tt.HasText("从头播放") {
+			t.Fatalf("%s: the resume hint shows", tc.what)
+		}
+		a.biliStopPlayer()
 	}
 }

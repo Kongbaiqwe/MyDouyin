@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -17,9 +18,9 @@ import (
 // one state, so the two panes are always two modes, and opening the side's
 // mode in the main pane swaps them.
 //
-// The side holds the long-video modes alone. 抖音 and TikTok share a.pages,
-// a.paused and the live room, which isShortVideo ties to a.mode, so they
-// play in the main pane only.
+// The side holds the long-video modes and MyFanqie, whose books read beside
+// a video (#341). 抖音 and TikTok share a.pages, a.paused and the live room,
+// which isShortVideo ties to a.mode, so they play in the main pane only.
 type splitState struct {
 	on        bool
 	side      appMode // the mode beside the main pane; modeNone while nothing is. Set with setSide
@@ -98,16 +99,23 @@ func (a *app) defaultSplitSide() appMode {
 	return modeNone
 }
 
-// sideModes are the modes the side pane can play, in the mode menu's order.
-var sideModes = []appMode{modeHongguo, modeBili, modeYouTube}
+// sideModes are the modes the side pane can show, in the mode menu's order.
+var sideModes = []appMode{modeHongguo, modeBili, modeYouTube, modeFanqie}
 
-// sideable reports whether m can play in the side pane.
+// sideable reports whether m can show in the side pane.
 func sideable(m appMode) bool {
-	switch m {
-	case modeHongguo, modeBili, modeYouTube:
+	return slices.Contains(sideModes, m)
+}
+
+// movable reports whether the main pane's m moves beside as it is: a
+// long-video mode while it plays, as one playing nothing would only say so
+// there (#217), and MyFanqie always, its book open wherever it is (#341).
+func (a *app) movable(m appMode) bool {
+	if m == modeFanqie {
 		return true
 	}
-	return false
+	_, playing := a.playback(m)
+	return sideable(m) && playing
 }
 
 // sound is the gain and the mute m's player plays at: the volume and the
@@ -154,6 +162,20 @@ func (a *app) roomSize(c *ui.Context) (float32, float32) {
 		return w, h * share
 	}
 	return w * share, h
+}
+
+// sideRoom is the room the side pane lays out in: what the main pane leaves
+// of the window, or all of it while the side is 全屏.
+func (a *app) sideRoom(c *ui.Context) (float32, float32) {
+	w, h := c.Size()
+	if a.split.zoomed {
+		return w, h
+	}
+	mw, mh := a.roomSize(c)
+	if a.split.vertical {
+		return w, h - mh
+	}
+	return w - mw, h
 }
 
 // redrawerMode has m's player choose again whether its drawer starts open,
@@ -250,7 +272,7 @@ func (a *app) splitPin() {
 	if !a.split.on || !sideable(pin) {
 		return
 	}
-	if _, playing := a.playback(pin); !playing {
+	if !a.movable(pin) {
 		a.toast = modeTitle(pin) + " 现在没有在播：先在这里打开视频，再点「固定到分屏」"
 		return
 	}
@@ -468,18 +490,13 @@ func (a *app) splitView(c *ui.Context, main func()) {
 	if playing && sp.tick != nil {
 		sp.tick() // the side's next episode and its retries, though the side pane is not built
 	}
-	if a.split.zoomed {
-		winW, _ := c.Size()
-		a.sidePane(c, sp, playing, winW)
-		return
-	}
 	if a.split.percent <= 0 {
 		a.split.percent = 50
 	}
-	winW, _ := c.Size()
-	sideW := winW * (1 - a.split.percent/100)
-	if a.split.vertical {
-		sideW = winW
+	sideW, _ := a.sideRoom(c)
+	if a.split.zoomed {
+		a.sidePane(c, sp, playing, sideW)
+		return
 	}
 	mainPane := func() { ui.Box(c.Key("split-main")).Fill().Children(main) }
 	sidePane := func() { a.sidePane(c, sp, playing, sideW) }
@@ -499,8 +516,14 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 	surface := &a.splitVideo
 	surface.begin(a.win)
 	defer surface.end()
-	surface.off = a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.hubUI.open || a.picViewer.open || a.loginOpen
+	// The side's picture sits above the window's web views: a main-pane dialog
+	// with one (a login, YouTube's verification) would show the video in its
+	// place (#339). Each modal check is false unless its mode is the main one.
+	surface.off = a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.hubUI.open || a.picViewer.open || a.loginOpen ||
+		a.hgModalOpen() || a.biliModalOpen() || a.ytModalOpen() || a.fqModalOpen() ||
+		a.mode == modeYouTube && a.yt != nil && a.yt.verify != nil
 	side := a.split.side
+	book := side == modeFanqie // no player: the pane reads, opaque over no picture
 	button := func(icon *ui.SVG, label string) bool {
 		return iconButton(c, icon, 16, pal.text, label).Tooltip(tl(label)).Clicked()
 	}
@@ -512,7 +535,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 	hasTopBar := a.splitHorizontal() || a.split.zoomed
 	bar := c.TitleBar()
 	topH := max(float32(topBarHeight), bar.Bottom)
-	picking := side != modeNone && (a.split.picker.open || !playing)
+	picking := side != modeNone && !book && (a.split.picker.open || !playing)
 	// A mode dragged out of the menu or the dock goes here (split_drag.go),
 	// the hint over the picture, which would hide it.
 	pane := ui.Column(c.Key("split-side")).Fill().Background(pal.bg)
@@ -521,7 +544,10 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 	if v, ok := ui.Drop[modeDrag](pane); ok {
 		a.dropMode(v.mode)
 	}
-	surface.off = surface.off || over || picking
+	surface.off = surface.off || over || picking || book
+	if !surface.off && nativePlayer(sp.vp) { // the picture shows through the hole surface.background leaves (#338)
+		pane.Background(ui.Color{})
+	}
 	pane.Children(func() {
 		if over {
 			defer a.dropHint(c, dragged.mode, onOff(!picking && playing && sp.vp != nil, vid, pal), true)
@@ -543,7 +569,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 			a.sideModeSwitcher(c)
 			ui.Text(c, tl(sp.title)).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if side != modeNone {
-				if button(iconSearch, "副栏搜索") {
+				if !book && button(iconSearch, "副栏搜索") { // MyFanqie's search box is in its pane
 					a.splitSearch()
 				}
 				if button(iconShuffle, "交换主副栏") {
@@ -560,6 +586,10 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 				a.splitClose()
 			}
 		})
+		if book {
+			ui.Column(c.Key("split-side-book")).Grow(1).MinHeight(0).Clip().Children(func() { a.fqView(c) })
+			return
+		}
 		stage := ui.ButtonBase(c.Key("split-side-stage")).Grow(1).Clip().FocusRing(false).Label(tl("副栏画面"))
 		stageBg := pal.bg
 		if !picking && playing && sp.vp != nil {

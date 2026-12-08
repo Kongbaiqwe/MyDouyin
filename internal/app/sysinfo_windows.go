@@ -3,9 +3,15 @@ package app
 import (
 	"fmt"
 	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+)
+
+var (
+	procGetProcessMemoryInfo  = windows.NewLazySystemDLL("psapi.dll").NewProc("GetProcessMemoryInfo")
+	procGetProcessHandleCount = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessHandleCount")
 )
 
 // osVersion is Windows' edition, feature update and build, as 设置 → 系统 →
@@ -63,4 +69,63 @@ func gpuNames() []string {
 		names = append(names, desc)
 	}
 	return names
+}
+
+func processResources() string {
+	var parts []string
+	h, err := windows.GetCurrentProcess()
+	if err == nil {
+		type memCountersEx struct {
+			CB                         uint32
+			PageFaultCount             uint32
+			PeakWorkingSetSize         uintptr
+			WorkingSetSize             uintptr
+			QuotaPeakPagedPoolUsage    uintptr
+			QuotaPagedPoolUsage        uintptr
+			QuotaPeakNonPagedPoolUsage uintptr
+			QuotaNonPagedPoolUsage     uintptr
+			PagefileUsage              uintptr
+			PeakPagefileUsage          uintptr
+			PrivateUsage               uintptr
+		}
+		var mc memCountersEx
+		mc.CB = uint32(unsafe.Sizeof(mc))
+		if r, _, _ := procGetProcessMemoryInfo.Call(uintptr(h), uintptr(unsafe.Pointer(&mc)), uintptr(mc.CB)); r != 0 {
+			parts = append(parts, fmt.Sprintf("私有内存 %.1f MiB", float64(mc.PrivateUsage)/(1<<20)))
+		}
+		if n := currentProcessThreads(); n > 0 {
+			parts = append(parts, fmt.Sprintf("线程 %d", n))
+		}
+		var handles uint32
+		if r, _, _ := procGetProcessHandleCount.Call(uintptr(h), uintptr(unsafe.Pointer(&handles))); r != 0 {
+			parts = append(parts, fmt.Sprintf("句柄 %d", handles))
+		}
+	}
+	parts = append(parts, goAndPlayerResources())
+	return strings.Join(parts, "，")
+}
+
+func currentProcessThreads() int {
+	pid := windows.GetCurrentProcessId()
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
+	if err != nil {
+		return 0
+	}
+	defer windows.CloseHandle(snap)
+	var te windows.ThreadEntry32
+	te.Size = uint32(unsafe.Sizeof(te))
+	if err := windows.Thread32First(snap, &te); err != nil {
+		return 0
+	}
+	n := 0
+	for {
+		if te.OwnerProcessID == pid {
+			n++
+		}
+		te.Size = uint32(unsafe.Sizeof(te))
+		if windows.Thread32Next(snap, &te) != nil {
+			break
+		}
+	}
+	return n
 }

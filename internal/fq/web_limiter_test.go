@@ -119,6 +119,8 @@ func TestDirectoryParseAnd24hTTLCache(t *testing.T) {
 	cfg := DefaultConfig(t.TempDir())
 	cfg.WebBaseURL = srv.URL
 	cfg.DisableOHG = true
+	// Web-path lock classification test: the app channel would shadow it.
+	cfg.DisableAppChannel = true
 	cfg.QPS = 100
 	cfg.Burst = 20
 	cfg.Now = func() time.Time { return now }

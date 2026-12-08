@@ -232,7 +232,7 @@ func (e *SourceImportError) Error() string {
 	}
 	switch e.Kind {
 	case SourceErrURLInput:
-		return base + ": URL import is not supported; download the JSON file and import it instead"
+		return base + ": input looks like a URL; use URL import or provide JSON content"
 	case SourceErrLegado:
 		return base + ": legado book source format is not supported"
 	case SourceErrSyntax:

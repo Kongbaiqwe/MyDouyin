@@ -103,7 +103,7 @@ func (a *app) biliCommenterName(c *ui.Context, key, name string, mid int64, vip 
 }
 
 func biliTag(c *ui.Context, text string, fg, bg ui.Color) {
-	ui.Row(c).Height(16).PaddingX(4).Radius(3).AlignItems(ui.Center).Background(bg).Children(func() {
+	ui.Row(c).Height(16).PaddingX(4).Radius(3).AlignItems(ui.Center).Background(bg).Shrink(0).Children(func() {
 		ui.Text(c, tl(text)).FontSize(10).FontWeight(700).TextColor(fg).SingleLine()
 	})
 }

@@ -1008,6 +1008,7 @@ func mapSeriesDetail(m *model.Series) Series {
 		Finished:      finished,
 		ReleaseStatus: releaseStatus,
 		ContentType:   int(m.ContentType),
+		FollowCount:   m.FollowCount,
 		RelatedNovel:  mapRelatedNovel(m.Novel, m.RelatedNovelBookID),
 	}
 

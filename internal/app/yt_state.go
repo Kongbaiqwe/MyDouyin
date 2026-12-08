@@ -237,7 +237,7 @@ func (a *app) ytModalOpen() bool {
 	if a.mode != modeYouTube || a.yt == nil {
 		return false
 	}
-	return a.yt.loginOpen || a.yt.accountOpen
+	return a.yt.loginOpen || a.yt.accountOpen || a.yt.verify != nil
 }
 
 func (a *app) ytSelectRoot(root ytRootKind) {

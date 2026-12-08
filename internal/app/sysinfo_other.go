@@ -26,3 +26,5 @@ func osVersion() string {
 // gpuNames is empty here: GStreamer picks the decoder, and its own log
 // says which.
 func gpuNames() []string { return nil }
+
+func processResources() string { return goAndPlayerResources() }

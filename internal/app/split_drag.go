@@ -60,8 +60,8 @@ func (a *app) sideDropOf(m appMode) (sideDrop, string) {
 	case m == a.mode && !sideable(m):
 		return dropKeep, modeTitle(m) + " 已在主栏"
 	case m == a.mode:
-		if _, playing := a.playback(m); playing {
-			return dropPin, "把主栏在播的 " + modeTitle(m) + " 挪到副栏"
+		if a.movable(m) {
+			return dropPin, onOff(m == modeFanqie, "把主栏的 "+modeTitle(m)+" 放到副栏", "把主栏在播的 "+modeTitle(m)+" 挪到副栏")
 		}
 		return dropRefuse, modeTitle(m) + " 现在没有在播：先在主栏打开视频"
 	case sideable(m) && a.split.on:
@@ -80,17 +80,15 @@ func (a *app) sideDropOf(m appMode) (sideDrop, string) {
 func (a *app) dropMode(m appMode) {
 	act, say := a.sideDropOf(m)
 	switch act {
-	case dropBeside:
-		if !a.split.on { // splitOpen would choose the side itself
+	case dropBeside, dropPin:
+		if !a.split.on { // splitOpen would choose the side itself, and leaves MyFanqie in the main pane
 			a.split.on, a.split.zoomed, a.split.sideMuted, a.split.sideVolumeSet = true, false, false, false
 			a.split.setSide(modeNone)
 		}
-		a.splitSetSide(m)
-	case dropPin:
-		if a.split.on {
+		if act == dropPin {
 			a.splitPin()
 		} else {
-			a.splitOpen() // pins what plays
+			a.splitSetSide(m)
 		}
 	case dropSwap:
 		a.splitSwapIn(m)

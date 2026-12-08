@@ -10,6 +10,8 @@
   <img src="docs/bilibili-icon.png" width="80" height="80" alt="MyBili desktop mode icon">
   &nbsp;&nbsp;&nbsp;&nbsp;
   <img src="docs/youtube-icon.png" width="80" height="80" alt="MyYouTube desktop mode icon">
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/fanqie-icon.png" width="80" height="80" alt="MyFanqie Novel desktop mode icon">
 </p>
 
 # MyDouyin · MyHongguo · MyTikTok · MyBili · MyYouTube
@@ -158,9 +160,23 @@ MyYouTube is the fifth mode in the brand switcher (`Cmd+5` / `Ctrl+5`), bringing
 | **One-click OAuth2 sign-in and actions** | Uses YouTube TV OAuth2 device authorization: click **One-click browser sign-in** (copies the code and opens the pre-filled activation page) or scan the QR code on your phone. Sessions save locally to `youtube-session.json`, syncing Home, Subscriptions, History, Watch Later, Liked videos, Likes, Channel Subscriptions, and Save to Watch Later. |
 | **Overseas proxy and live notes** | Shares the overseas proxy setting with MyTikTok (auto-detects OS proxy when blank, or manual `http://` / `socks5://`) without affecting the three domestic modes. YouTube Live plays natively on macOS; on Windows, live streams are not yet supported by the SABR bridge and prompt to open in a browser. |
 
-## MyFanqie mode
 
-Open MyFanqie from the mode switcher or press Cmd+8 on macOS or Ctrl+8 on Windows. It adds a native novel reader, bookshelf, search, reading history, and links to related Hongguo series.
+## MyFanqie mode: direct free novel reading, TTS, split-pane reader, and custom sources
+
+MyFanqie is a desktop mode in the brand switcher (`Cmd+8` / `Ctrl+8`). It targets the **macOS 13+ (Apple Silicon / Intel)** and **Windows 10/11 (x64)** desktop client. The floating left rail provides **Shelf, Store, Charts, and History** (`书架、书城、榜单、历史`), while reading records and search also integrate with unified cross-mode Hub history and search.
+
+MyFanqie reads free chapters directly; paid chapters, paid stories, and paid publications remain locked and paid authentication is never bypassed. Custom book sources and the optional external HTTP Sidecar are supplied by the user.
+
+| Module | Capabilities |
+| --- | --- |
+| **Direct free-chapter reading** | Reads directories and free chapter text directly without QR sign-in or an Android emulator, falling back to web endpoints when needed. Paid chapters, paid stories, and paid publications stay locked and paid authentication is never bypassed. |
+| **Browsing, discovery, and cross-links** | Covers **Shelf**, **Store** (`Recommend / Popular / Published / Genres`), **Charts** (rankings), **Search** (with read-only fallback), and local reading **History**, plus unified cross-mode Hub search ("Search across all sources") and history (`hub.json`). Links back and forth with MyHongguo dramas (**Read original** / `阅读原著`, **Find short dramas** / `搜改编短剧`, **Find comic dramas** / `搜改编漫剧`). |
+| **Native reader and split side-pane** | Adjust font size (`13–32 px`), line height (`1.30–2.40×`), page width (`520–1200 px`), first-line indent, 5 paper themes (`Follow / Paper / Sepia / Sage / Night` — `跟随 / 素纸 / 羊皮 / 护眼 / 夜间`), and **Scroll / Paged** modes. Includes next-chapter prefetch, bookmarks, in-chapter and cached-book search, WOFF/TTF fallback fonts (unpacking WOFF to TTF locally), and **split side-pane reading** (read novels alongside videos in the main pane; unzoomed side-pane window shortcuts stay guarded so they never steal keys from the main video player). |
+| **Read-aloud TTS** | Click **Listen** (`听书`) in the reader toolbar for a floating playback bar with active paragraph highlighting, scroll follow, automatic next-chapter advance (stops on locked chapters), pitch-preserving `0.5x–2.0x` speed (`mygo/audio`), and OS media controls (`mygo.NowPlaying`). Uses built-in **offline system TTS** on macOS and Windows by default, plus an optional user-configured **OpenAI-compatible `/v1/audio/speech`** endpoint (API key stored strictly in the OS keychain, with an explicit third-party voice notice and automatic fallback to offline system TTS) and an independent bounded LRU disk audio cache (default `200 MiB`). Note: official Fanqie server-side TTS voices are not included yet. |
+| **Account, backup, and WebDAV sync** | Optional web account sign-in (credentials stored strictly in the OS keychain) enables fallback reads, your own purchased / SVIP content, and cloud bookshelf sync **for the built-in `fanqie` source only**—local custom-source books stay strictly local and separate. Supports JSON bookshelf and bookmark export/import (merge restore), plus optional WebDAV backup/sync for bookshelf/bookmarks and custom sources alongside settings backups. |
+| **Sidecar and custom book sources** | Optional user-supplied external HTTP Sidecar (bearer token stored in the OS keychain). Supports declarative, JS-free JSON/regex custom book sources imported via local file, paste, or SSRF-guarded URL; Legado JS book sources are explicitly rejected and not supported. |
+| **Offline cache, TXT export, and shortcuts** | Bounded local LRU disk cache under `cache/` (default `100 MiB`, configurable or set to `0` to disable). Supports optional throttled whole-book chapter caching (skipping already-cached and locked chapters) and atomic UTF-8 TXT export (cached readable chapters only). Reader shortcuts can be customized independently under **Settings → Shortcuts**. |
+
 
 ## Measured performance and resource usage
 

@@ -7,10 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -283,6 +286,58 @@ func TestCloudReservationsKeepUpcomingItemsOffPlayback(t *testing.T) {
 	}
 	if upcoming[1].Series.ID != "7300000000000000006" || !upcoming[1].Playable {
 		t.Fatalf("nested upcoming = %+v", upcoming[1])
+	}
+}
+
+// #344: an account with 35 upcoming and 62 online reservations gets all of
+// them, 20 a page, each page sending back the offset and session the last
+// one named; a series a later page repeats is listed once.
+func TestCloudReservationsReadEveryPage(t *testing.T) {
+	s, f := signedIn(t)
+	var mu sync.Mutex
+	asked := map[string][]string{}
+	f.handle("/reading/user/subscribe/list/v0/", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		online := q.Get("is_online") == "true"
+		total, base := 35, 7300000000000000000
+		if online {
+			total, base = 62, 7400000000000000000
+		}
+		offset, _ := strconv.Atoi(q.Get("offset"))
+		mu.Lock()
+		asked[q.Get("is_online")] = append(asked[q.Get("is_online")], q.Get("offset")+"/"+q.Get("session_id"))
+		mu.Unlock()
+		var rows []any
+		for i := offset; i < min(offset+20, total); i++ {
+			rows = append(rows, map[string]any{"subscribe_data": map[string]any{"series_id": strconv.Itoa(base + i), "title": fmt.Sprintf("剧%d", i), "episode_cnt": 80}})
+		}
+		if offset == 20 { // the server repeats the last item of page one
+			rows = append(rows, map[string]any{"subscribe_data": map[string]any{"series_id": strconv.Itoa(base + 19), "title": "剧19", "episode_cnt": 80}})
+		}
+		next := min(offset+20, total)
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{
+			"subscribe_items": rows, "has_more": next < total, "next_offset": next, "session_id": "sess-" + q.Get("is_online"),
+			"offline_total_count": 35, "online_total_count": 62,
+		}})
+	})
+	for _, c := range []struct {
+		online bool
+		want   int
+		pages  []string
+	}{
+		{false, 35, []string{"0/", "20/sess-false"}},
+		{true, 62, []string{"0/", "20/sess-true", "40/sess-true", "60/sess-true"}},
+	} {
+		got, err := s.CloudReservations(context.Background(), c.online)
+		if err != nil || len(got) != c.want {
+			t.Fatalf("online=%v: %d reservations, %v; want %d", c.online, len(got), err, c.want)
+		}
+		if last := got[len(got)-1].Series.Title; last != fmt.Sprintf("剧%d", c.want-1) {
+			t.Fatalf("online=%v: last = %q", c.online, last)
+		}
+		if p := asked[strconv.FormatBool(c.online)]; !slices.Equal(p, c.pages) {
+			t.Fatalf("online=%v: pages asked %v, want %v", c.online, p, c.pages)
+		}
 	}
 }
 

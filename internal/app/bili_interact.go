@@ -653,46 +653,33 @@ func (a *app) biliVideoActions(c *ui.Context, bp *biliPlayer, compact bool) {
 	}
 }
 
-// biliShareButton is 分享 (#309): with a BV, a menu to copy the link or the
-// BV; without one, as an episode of 番剧, it copies the link at once.
+// biliShareButton is 分享: a click copies the link (#359, a menu before
+// asked which to copy, #309); a right click copies the BV.
 func (a *app) biliShareButton(c *ui.Context, bp *biliPlayer, compact bool) {
 	link := bp.shareLink()
 	if link == "" {
 		return
 	}
 	bvid := onOff(strings.HasPrefix(bp.video.BVID, "BV"), bp.video.BVID, "")
+	tip := onOff(bvid != "", "复制视频链接，右键复制 BV 号", "复制视频链接")
 	var share ui.Element
 	if compact {
 		btn := ui.ButtonBase(c.Key("bili-act-share")).Height(28).PaddingX(8).Gap(4).Radius(14).
-			AlignItems(ui.Center).FocusRing(false).Label(tl("分享")).Tooltip(tl("分享"))
-		btn.Background(onOff(btn.Hovered() || bp.shareOpen, pal.hover, pal.pillBg))
+			AlignItems(ui.Center).FocusRing(false).Label(tl("分享")).Tooltip(tl(tip))
+		btn.Background(onOff(btn.Hovered(), pal.hover, pal.pillBg))
 		btn.Children(func() {
-			ui.Icon(c, iconShare).Size(14, 14).TextColor(onOff(btn.Hovered() || bp.shareOpen, pal.accent, pal.muted))
+			ui.Icon(c, iconShare).Size(14, 14).TextColor(onOff(btn.Hovered(), pal.accent, pal.muted))
 		})
 		share = btn
 	} else {
-		share = watchQuiet(c, "bili-act-share", iconShare, "分享")
+		share = watchQuiet(c, "bili-act-share", iconShare, "分享").Tooltip(tl(tip))
 	}
 	if share.Clicked() {
-		if bvid == "" {
-			a.biliCopy(link, "已复制视频链接")
-		} else {
-			bp.shareOpen = !bp.shareOpen
-		}
+		a.biliCopy(link, "已复制视频链接")
 	}
-	if bvid == "" {
-		return
+	if bvid != "" && share.RightClicked() {
+		a.biliCopy(bvid, "已复制 BV 号")
 	}
-	barMenu(c, "bili-share-menu", share, &bp.shareOpen, 132, func() {
-		if choice(c, "复制链接", false).Clicked() {
-			bp.shareOpen = false
-			a.biliCopy(link, "已复制视频链接")
-		}
-		if choice(c, "复制 BV 号", false).Clicked() {
-			bp.shareOpen = false
-			a.biliCopy(bvid, "已复制 BV 号")
-		}
-	})
 }
 
 // shareLink is the bilibili.com link of what bp plays: the episode's for
@@ -1017,6 +1004,7 @@ func (a *app) biliReportProgress(bp *biliPlayer, pos time.Duration, force bool) 
 			Source: hub.Bili, ID: bp.video.BVID, Title: bp.video.Title,
 			Author: bp.video.Owner.Name, Cover: bp.video.Cover,
 			Duration: bp.duration(), Progress: pos,
+			Ref: bp.currentCID(), // the part, which picks up where it was left (#360)
 		}
 		if season := bp.pgcSeasonID; bp.pgc != nil || season > 0 {
 			// A Bangumi episode goes on as its season, as B站's own history has it.

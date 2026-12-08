@@ -181,3 +181,66 @@ func TestDanmakuFilterSettings(t *testing.T) {
 		t.Fatalf("read back: merge off %v, blocked %q", next.dmMergeOff, next.dmBlock)
 	}
 }
+
+// In 同色括号 a merged comment's count follows it as (12), in the comment's
+// own white and outline, with no colored pill (#349).
+func TestDanmakuMergeTextCount(t *testing.T) {
+	t.Parallel()
+	var twelve []dy.Danmaku
+	for i := range 12 {
+		twelve = append(twelve, dy.Danmaku{At: time.Second + time.Duration(i)*100*time.Millisecond, Text: "来了"})
+	}
+	render := func(text bool, list []dy.Danmaku) (gold, lit int) {
+		a := &app{dmMergeText: text}
+		f := &dmField{}
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Children(func() {
+				a.danmakuLayer(c, "dm-merge", false, func(w, h float32, _ time.Duration, over dmPointer) ([]dmFlying, time.Duration) {
+					flying, _ := flyDanmakuArea(a, f, list, sameDanmaku, 3*time.Second, w, h, over)
+					return flying, -1
+				})
+			})
+		}, 1280, 200)
+		img := tt.Image()
+		for i := 0; i < len(img.Pix); i += 4 {
+			r, g, b := img.Pix[i], img.Pix[i+1], img.Pix[i+2]
+			switch {
+			case r > 200 && g > 100 && b < 90:
+				gold++
+			case r > 200 && g > 200 && b > 200:
+				lit++
+			}
+		}
+		return gold, lit
+	}
+	_, alone := render(true, twelve[:1])
+	pillGold, _ := render(false, twelve)
+	textGold, textLit := render(true, twelve)
+	if pillGold < 50 || textGold != 0 {
+		t.Fatalf("orange pixels: pill %d, 同色括号 %d", pillGold, textGold)
+	}
+	if textLit < alone*5/4 {
+		t.Fatalf("white pixels: 来了(12) %d, 来了 alone %d: no count drawn", textLit, alone)
+	}
+	a := &app{dmMergeText: true}
+	if w, want := a.danmakuWidth("来了", 12), a.danmakuText("来了").w+dmCountGap+a.danmakuCount(12).w; w != want {
+		t.Fatalf("width %v, want %v", w, want)
+	}
+}
+
+// Bullet comments keep to the picture, out of the black bars above and
+// below it, unless 占上方黑边 is on (#349): then they fly from the stage's
+// top edge, still clear of the bar under the picture.
+func TestDanmakuBandOverTopBar(t *testing.T) {
+	t.Parallel()
+	vp := &fakeHGVideoPlayer{} // 720x1280
+	stage := ui.Rect{W: 360, H: 1000}
+	a := &app{}
+	if top, h := a.danmakuBand(vp, stage); top != 180 || h != 640 {
+		t.Fatalf("band %v+%v, want the picture's 180+640", top, h)
+	}
+	a.dmOverBars = true
+	if top, h := a.danmakuBand(vp, stage); top != 0 || h != 820 {
+		t.Fatalf("band %v+%v, want 0+820: the top bar and the picture", top, h)
+	}
+}

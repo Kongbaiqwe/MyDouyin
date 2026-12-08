@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -22,11 +23,12 @@ import (
 // SourceClient executes declarative BookSource rules with strict SSRF protection,
 // per-host QPS limiting, bounded 4 MiB responses, and mandatory HTML sanitization.
 type SourceClient struct {
-	limiter      *HostLimiter
-	userAgent    string
-	now          func() time.Time
-	publicClient *http.Client
-	localClient  *http.Client
+	limiter          *HostLimiter
+	userAgent        string
+	now              func() time.Time
+	publicClient     *http.Client
+	localClient      *http.Client
+	allowLocalImport bool // internal test hook only; production always blocks local/private URLs
 }
 
 // NewSourceClient creates a SourceClient with separate HTTP transports for public
@@ -88,6 +90,86 @@ func (sc *SourceClient) CloseIdleConnections() {
 	if sc.localClient != nil {
 		sc.localClient.CloseIdleConnections()
 	}
+}
+
+// FetchSourceJSON downloads a declarative MyFanqie book source JSON document
+// from rawURL using the SSRF-guarded public HTTP client (loopback/LAN/metadata
+// blocked at validation and DNS+dial time, HTTPS downgrades refused, redirects
+// capped, per-host rate limited, response bounded to 4 MiB).
+func (sc *SourceClient) FetchSourceJSON(ctx context.Context, rawURL string) ([]byte, error) {
+	target := strings.TrimSpace(rawURL)
+	if target == "" {
+		return nil, &SourceImportError{Kind: SourceErrURL, Index: -1, Field: "url", Reason: "required", Sentinel: ErrInvalidURL}
+	}
+	allowLocal := sc != nil && sc.allowLocalImport
+	if _, err := validateSourceURL(target, allowLocal); err != nil {
+		return nil, wrapSourceURLFetchError(err)
+	}
+	var (
+		client  *http.Client
+		limiter *HostLimiter
+		ua      = defaultUserAgent
+	)
+	if sc != nil {
+		limiter = sc.limiter
+		if sc.userAgent != "" {
+			ua = sc.userAgent
+		}
+		if allowLocal {
+			client = sc.localClient
+		} else {
+			client = sc.publicClient
+		}
+	}
+	if client == nil {
+		client = buildGuardedSourceHTTPClient(allowLocal, ua)
+		defer client.CloseIdleConnections()
+	}
+	resp, body, err := DoWithRetry(ctx, client, limiter, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("Accept", "application/json, text/plain;q=0.9, */*;q=0.1")
+		return req, nil
+	}, maxSourceBytes)
+	if err != nil {
+		return nil, wrapSourceURLFetchError(err)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fq: fetch source URL HTTP %d", resp.StatusCode)
+	}
+	return body, nil
+}
+
+func wrapSourceURLFetchError(err error) error {
+	if errors.Is(err, ErrSSRFBlocked) {
+		reason := strings.TrimSpace(strings.TrimPrefix(err.Error(), ErrSSRFBlocked.Error()+": "))
+		return &SourceImportError{Kind: SourceErrSSRF, Index: -1, Field: "url", Reason: reason, Sentinel: ErrSSRFBlocked, Cause: err}
+	}
+	if errors.Is(err, ErrInvalidURL) {
+		reason := strings.TrimSpace(strings.TrimPrefix(err.Error(), ErrInvalidURL.Error()+": "))
+		if strings.Contains(reason, "refused HTTPS to HTTP redirect") {
+			reason = "refused HTTPS to HTTP redirect"
+		}
+		return &SourceImportError{Kind: SourceErrURL, Index: -1, Field: "url", Reason: reason, Sentinel: ErrInvalidURL, Cause: err}
+	}
+	if errors.Is(err, ErrPayloadTooLarge) {
+		return &SourceImportError{
+			Kind:     SourceErrLimit,
+			Index:    -1,
+			Field:    "size",
+			Limit:    maxSourceBytes,
+			Reason:   fmt.Sprintf("exceeds %d MiB limit", maxSourceBytes>>20),
+			Sentinel: ErrPayloadTooLarge,
+			Cause:    err,
+		}
+	}
+	return err
 }
 
 func (sc *SourceClient) fetch(ctx context.Context, src BookSource, rawURL string) ([]byte, error) {

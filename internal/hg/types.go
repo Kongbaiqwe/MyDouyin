@@ -90,6 +90,9 @@ type Series struct {
 	Actors        []string
 	Tags          []string
 	ContentType   int
+	// FollowCount is how many people 追剧 the series (video_detail's
+	// followed_cnt); only series detail carries it, zero elsewhere.
+	FollowCount int64
 	// PublishAt is when an upcoming series is announced to come out, as the
 	// 上新 calendar gives it; zero elsewhere.
 	PublishAt time.Time

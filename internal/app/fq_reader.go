@@ -336,6 +336,9 @@ func (a *app) fqOpenChapterAt(sourceID, bookID, itemID string, order, targetPara
 	if rd.chapter != nil && rd.itemID != "" && !sameChapter {
 		a.fqReaderCheckpoint()
 	}
+	if !sameChapter {
+		a.fqTTSOnChapterChanging(srcID, bookID, itemID)
+	}
 
 	var refreshPara int
 	var refreshRatio float64
@@ -456,6 +459,7 @@ func (a *app) fqOpenChapterAt(sourceID, bookID, itemID string, order, targetPara
 			rd.loading = false
 			if err != nil {
 				rd.err = err.Error()
+				a.fqTTSOnChapterLoadError()
 				return
 			}
 			rd.chapter = ch
@@ -518,6 +522,7 @@ func (a *app) fqOpenChapterAt(sourceID, bookID, itemID string, order, targetPara
 				a.fqReaderEnsureTOC(false)
 			}
 			a.fqReaderPrefetchNext(f, ch)
+			a.fqTTSOnChapterLoaded(f, rd)
 		})
 	}()
 }
@@ -1334,6 +1339,12 @@ func fqSourceBadge(f *fqApp, rd *fqReaderState, ch *fq.ChapterContent) (label st
 	if fqNormSource(rd.sourceID) != fq.BuiltinSourceID {
 		return f.sourceLabel(rd.sourceID), true
 	}
+	if ch.SourceName == fq.SourceApp {
+		if ch.Locked {
+			return "试读", false
+		}
+		return "番茄正文", false
+	}
 	if ch.Locked {
 		return "网页试读", false
 	}
@@ -1347,14 +1358,15 @@ func (a *app) fqReaderModalBlocked() bool {
 // --- Main Reader View ---
 
 // fqReaderView renders the active chapter inside a full-canvas pane respecting
-// a.roomSize(c) so split side-pane video works beside the reader.
+// a.fqRoom(c): the main pane's beside a side video, or the side pane's (#341).
 func (a *app) fqReaderView(c *ui.Context) {
 	f := a.fq
 	if f == nil {
 		return
 	}
 	rd := &f.reader
-	winW, winH := a.roomSize(c)
+	winW, winH := a.fqRoom(c)
+	beside := a.fqBeside()
 	rp := fqReaderPaletteFor(a.fqPaperThemeValue(), pal)
 
 	fontSize := float32(a.fqFontSizeValue())
@@ -1363,9 +1375,10 @@ func (a *app) fqReaderView(c *ui.Context) {
 	paged := pageMode == "paged"
 	pageW := min(float32(a.fqPageWidthValue()), max(280, winW-48))
 	sidePad := max(20, (winW-pageW)/2)
-	leftInset := brandBarLeft()
+	// Beside, the side pane's own bars hold the window's corners.
+	leftInset := onOff(beside, float32(12), brandBarLeft())
 	rightInset := float32(16)
-	if !a.splitHorizontal() {
+	if !a.splitHorizontal() && !beside {
 		rightInset += windowTitleBarRight(c)
 	}
 
@@ -1464,51 +1477,75 @@ func (a *app) fqReaderView(c *ui.Context) {
 		c.AnimationFrame()
 	}
 
-	// Keyboard shortcuts when global modals are closed. Use OnWindowShortcut
-	// because fqReaderView renders inside fqView's Box subtree while focus may
-	// sit elsewhere or nowhere.
+	// Keyboard shortcuts when global modals are closed and the reader owns the
+	// window (main pane, or zoomed split side pane). Skip in unzoomed split
+	// side pane so reader shortcuts never steal keys from the main pane.
+	// Use OnWindowShortcut because fqReaderView renders inside fqView's Box
+	// subtree while focus may sit elsewhere or nowhere.
 	nb := fqReaderNeighbors(f, rd)
-	if !a.fqReaderModalBlocked() {
-		c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() {
-			a.fqReaderOpenSearch()
-		})
+	if !a.fqReaderModalBlocked() && (!a.fqBeside() || a.split.zoomed) {
 		inputActive := f.inputFocused(c) || c.FocusTakesText()
-		drawerBlocking := rd.tocOpen || rd.bookmarksOpen
-		if !inputActive && !drawerBlocking && rd.chapter != nil {
-			if paged {
-				c.OnWindowShortcut(0, ui.KeyLeft, func() { a.fqReaderStepPage(-1) })
-				c.OnWindowShortcut(0, ui.KeyPageUp, func() { a.fqReaderStepPage(-1) })
-				c.OnWindowShortcut(0, ui.KeyRight, func() { a.fqReaderStepPage(1) })
-				c.OnWindowShortcut(0, ui.KeyPageDown, func() { a.fqReaderStepPage(1) })
-				c.OnWindowShortcut(0, ui.KeySpace, func() { a.fqReaderStepPage(1) })
-			} else {
-				c.OnWindowShortcut(0, ui.KeyLeft, func() {
-					if nb.prevID != "" {
-						a.fqOpenChapter(rd.sourceID, rd.bookID, nb.prevID, nb.prevOrder)
-					}
-				})
-				c.OnWindowShortcut(0, ui.KeyRight, func() {
-					if nb.nextID != "" {
-						a.fqOpenChapter(rd.sourceID, rd.bookID, nb.nextID, nb.nextOrder)
-					}
-				})
-				c.OnWindowShortcut(0, ui.KeyPageUp, func() {
-					rd.scroll.Y = max(float32(0), rd.scroll.Y-rd.pageStep)
-				})
-				c.OnWindowShortcut(0, ui.KeyPageDown, func() {
-					rd.scroll.Y = min(rd.scroll.MaxY, rd.scroll.Y+rd.pageStep)
+		for _, k := range a.bound(actFQFind).combos {
+			if !inputActive || k.mods&(ui.Ctrl|ui.Alt|ui.Super) != 0 {
+				c.OnWindowShortcut(k.mods, k.key, func() {
+					a.fqReaderOpenSearch()
 				})
 			}
-			c.OnWindowShortcut(0, ui.KeyBracketLeft, func() {
+		}
+		bindFQ := func(id keyActionID, noRepeat bool, fn func()) {
+			for _, k := range a.bound(id).combos {
+				c.OnWindowShortcut(k.mods, k.key, func() {
+					if !noRepeat || !c.ShortcutRepeated() {
+						fn()
+					}
+				})
+			}
+		}
+		if !inputActive && !rd.bookmarksOpen {
+			bindFQ(actFQTOC, true, func() { a.fqReaderOpenTOC() })
+		}
+		drawerBlocking := rd.tocOpen || rd.bookmarksOpen
+		if !inputActive && !drawerBlocking && rd.chapter != nil {
+			prevChapter := func() {
 				if nb.prevID != "" {
 					a.fqOpenChapter(rd.sourceID, rd.bookID, nb.prevID, nb.prevOrder)
 				}
-			})
-			c.OnWindowShortcut(0, ui.KeyBracketRight, func() {
+			}
+			nextChapter := func() {
 				if nb.nextID != "" {
 					a.fqOpenChapter(rd.sourceID, rd.bookID, nb.nextID, nb.nextOrder)
 				}
-			})
+			}
+			if paged {
+				if !a.fqShortcutBound(keyCombo{0, ui.KeyLeft}) {
+					c.OnWindowShortcut(0, ui.KeyLeft, func() { a.fqReaderStepPage(-1) })
+				}
+				if !a.fqShortcutBound(keyCombo{0, ui.KeyRight}) {
+					c.OnWindowShortcut(0, ui.KeyRight, func() { a.fqReaderStepPage(1) })
+				}
+				if !a.fqShortcutBound(keyCombo{0, ui.KeySpace}) {
+					c.OnWindowShortcut(0, ui.KeySpace, func() { a.fqReaderStepPage(1) })
+				}
+				bindFQ(actFQPrevPage, false, func() { a.fqReaderStepPage(-1) })
+				bindFQ(actFQNextPage, false, func() { a.fqReaderStepPage(1) })
+			} else {
+				if !a.fqShortcutBound(keyCombo{0, ui.KeyLeft}) {
+					c.OnWindowShortcut(0, ui.KeyLeft, prevChapter)
+				}
+				if !a.fqShortcutBound(keyCombo{0, ui.KeyRight}) {
+					c.OnWindowShortcut(0, ui.KeyRight, nextChapter)
+				}
+				bindFQ(actFQPrevPage, false, func() {
+					rd.scroll.Y = max(float32(0), rd.scroll.Y-rd.pageStep)
+				})
+				bindFQ(actFQNextPage, false, func() {
+					rd.scroll.Y = min(rd.scroll.MaxY, rd.scroll.Y+rd.pageStep)
+				})
+			}
+			bindFQ(actFQPrevChapter, true, prevChapter)
+			bindFQ(actFQNextChapter, true, nextChapter)
+			bindFQ(actFQBookmark, true, func() { a.fqReaderToggleQuickBookmark() })
+			bindFQ(actFQTTSToggle, true, func() { a.fqTTSToggle() })
 		}
 	}
 
@@ -1570,6 +1607,7 @@ func (a *app) fqReaderView(c *ui.Context) {
 						a.fqReaderPageEdgeZones(c, rd, rp, nb, sidePad)
 					}
 				}
+				a.fqTTSFloatingBar(c, f, rd, rp, nb, winW)
 			})
 
 			ui.Box(c).Height(1).Background(rp.hairline)
@@ -1620,7 +1658,8 @@ func (a *app) fqReaderTopBar(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRe
 			}
 		})
 
-		// Action pills: 目录, 查找, 快速书签, 书签, 排版
+		// Action pills: 听书, 目录, 查找, 快速书签, 书签, 排版
+		a.fqTTSBarButton(c, f, rd, rp, compact)
 		if fqReaderBarBtn(c.Key("fq-rd-btn-toc"), rp, fqIconTOC, "目录", rd.tocOpen, compact).Clicked() {
 			a.fqReaderOpenTOC()
 		}
@@ -1666,6 +1705,8 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 
 	selColor := rp.accent.Alpha(0.28)
 	highlightActive := rd.searchOpen && !rd.searchBookMode && len(rd.matches) > 0 && len(rd.paraMatchRange) == len(rd.trimmedParas)
+	ttsPara, ttsHighlighted := a.fqTTSHighlightPara(f, rd)
+	ttsBarOpen := a.fqTTSActiveForReader(f, rd)
 	customFont := rd.fontFamily
 	selectable := !ch.FontUnmapped
 	indentOn := !rd.noIndent
@@ -1734,8 +1775,9 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 				continue
 			}
 			_, paraMarked := rd.bookmarkedParas[i]
-			row.Children(func() {
-				if paraMarked {
+			isTTSPara := ttsHighlighted && i == ttsPara
+			renderPara := func() {
+				if paraMarked && !isTTSPara {
 					ui.Box(c).Absolute().Left(-12).Top(fontSize * 0.28).Width(3).Height(fontSize * 1.05).
 						Radius(1.5).Background(rp.accent.Alpha(0.75))
 				}
@@ -1765,6 +1807,17 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 				if selectable {
 					el.Selectable().SelectionColor(selColor)
 				}
+			}
+			row.Children(func() {
+				if isTTSPara {
+					ui.Box(c.Key("fq-tts-active-para")).Padding(6, 10, 6, 12).Radius(6).
+						Background(rp.accent.Alpha(onOff[float32](rp.dark, 0.16, 0.10))).Children(func() {
+						ui.Box(c).Absolute().Left(0).Top(5).Bottom(5).Width(3).Radius(1.5).Background(rp.accent)
+						renderPara()
+					})
+					return
+				}
+				renderPara()
 			})
 		}
 
@@ -1775,6 +1828,9 @@ func (a *app) fqReaderBody(c *ui.Context, f *fqApp, rd *fqReaderState, rp fqRead
 
 		// Editorial end-of-chapter card
 		a.fqReaderEndCard(c, rd, rp, nb, ch)
+		if ttsBarOpen {
+			ui.Box(c).Height(fqTTSBarBottomMargin)
+		}
 	})
 
 	if measuredAny {
@@ -1845,7 +1901,7 @@ func (a *app) fqReaderLockedCard(c *ui.Context, rd *fqReaderState, rp fqReaderPa
 	if len(rd.trimmedParas) == 0 {
 		title = "受限章节"
 	}
-	body := "当前章节需在 App 免费阅读，网页端仅支持 SVIP 会员畅读全文"
+	body := "默认阅读通道暂不可用，当前已回退网页试读；可点击重新加载，或登录 SVIP 网页账号 / 配置外部解析"
 	if isPaid {
 		title = "付费章节"
 		body = "当前为付费章节，仅支持阅读已授权内容"
@@ -2928,7 +2984,8 @@ func (f *fqApp) fqReaderInputFocused(c *ui.Context) bool {
 	if f == nil {
 		return false
 	}
-	return c.Focused(f.reader.searchBox) || c.Focused(f.reader.bmNoteBox)
+	return (f.reader.searchOpen && c.Focused(f.reader.searchBox)) ||
+		(f.reader.bookmarksOpen && c.Focused(f.reader.bmNoteBox))
 }
 
 var iconInfo = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><circle cx="12" cy="8.2" r=".6" fill="currentColor"/>`)

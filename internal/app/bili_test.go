@@ -1,13 +1,17 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,20 +25,21 @@ import (
 type stubBiliService struct {
 	mu sync.Mutex
 
-	recommendFn func(ctx context.Context, freshIdx int) ([]bili.Video, error)
-	regionFn    func(ctx context.Context, tid int, page int) ([]bili.Video, bool, error)
-	popularFn   func(ctx context.Context, page int) ([]bili.Video, bool, error)
-	rankingFn   func(ctx context.Context, rid int) ([]bili.Video, error)
-	searchFn    func(ctx context.Context, keyword string, page int) ([]bili.Video, bool, error)
-	suggestFn   func(ctx context.Context, term string) ([]string, error)
-	hotSearchFn func(ctx context.Context) ([]bili.HotWord, error)
-	detailFn    func(ctx context.Context, bvid string) (bili.VideoDetail, error)
-	relatedFn   func(ctx context.Context, bvid string) ([]bili.Video, error)
-	playURLFn   func(ctx context.Context, bvid string, cid int64, qn int) (bili.Playback, error)
-	danmakuFn   func(ctx context.Context, cid int64, duration time.Duration) ([]bili.Danmaku, error)
-	commentsFn  func(ctx context.Context, aid int64, offset string, sortMode int) (bili.CommentPage, error)
-	repliesFn   func(ctx context.Context, aid, rootRPID int64, page int) (bili.CommentPage, error)
-	resolveFn   func(ctx context.Context, rawURL string) (string, error)
+	recommendFn  func(ctx context.Context, freshIdx int) ([]bili.Video, error)
+	regionFn     func(ctx context.Context, tid int, page int) ([]bili.Video, bool, error)
+	popularFn    func(ctx context.Context, page int) ([]bili.Video, bool, error)
+	rankingFn    func(ctx context.Context, rid int) ([]bili.Video, error)
+	searchFn     func(ctx context.Context, keyword string, page int) ([]bili.Video, bool, error)
+	suggestFn    func(ctx context.Context, term string) ([]string, error)
+	hotSearchFn  func(ctx context.Context) ([]bili.HotWord, error)
+	detailFn     func(ctx context.Context, bvid string) (bili.VideoDetail, error)
+	relatedFn    func(ctx context.Context, bvid string) ([]bili.Video, error)
+	playURLFn    func(ctx context.Context, bvid string, cid int64, qn int) (bili.Playback, error)
+	danmakuFn    func(ctx context.Context, cid int64, duration time.Duration) ([]bili.Danmaku, error)
+	commentsFn   func(ctx context.Context, aid int64, offset string, sortMode int) (bili.CommentPage, error)
+	repliesFn    func(ctx context.Context, aid, rootRPID int64, page int) (bili.CommentPage, error)
+	resolveFn    func(ctx context.Context, rawURL string) (string, error)
+	fetchImageFn func(url string) ([]byte, error)
 
 	// Phase 2 auth, subtitles/chapters, and interaction hooks
 	loggedIn        bool
@@ -231,7 +236,15 @@ func (s *stubBiliService) Replies(ctx context.Context, aid, rootRPID int64, page
 	return bili.CommentPage{}, nil
 }
 
-func (s *stubBiliService) FetchImage(context.Context, string) ([]byte, error) { return nil, nil }
+func (s *stubBiliService) FetchImage(_ context.Context, u string) ([]byte, error) {
+	s.mu.Lock()
+	fn := s.fetchImageFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(u)
+	}
+	return nil, nil
+}
 func (s *stubBiliService) ResolveShortLink(ctx context.Context, rawURL string) (string, error) {
 	s.mu.Lock()
 	fn := s.resolveFn
@@ -2129,4 +2142,161 @@ func TestBiliDrawerShowsUploaderFansForGuest(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, a, tt, "uploader fans shown", func() bool { return tt.HasText("粉丝 1900.0万") })
+}
+
+// #215: the 简介 under a B 站 video copies, and 展开 opens the rest.
+func TestBiliF5RefreshesList(t *testing.T) {
+	t.Parallel()
+	var pressed atomic.Bool // the grid loads no more on its own until F5
+	svc := &stubBiliService{
+		recommendFn: func(_ context.Context, freshIdx int) ([]bili.Video, error) {
+			if freshIdx > 1 && !pressed.Load() {
+				return nil, nil
+			}
+			return []bili.Video{{AID: int64(freshIdx), BVID: fmt.Sprintf("BV1f5batch%02d", freshIdx), CID: 1, Title: fmt.Sprintf("第 %d 批推荐", freshIdx)}}, nil
+		},
+	}
+	a, tt, _ := newBiliTestApp(t, svc)
+	a.switchMode(modeBili)
+	tt.Frame()
+	waitUntil(t, a, tt, "home loaded", func() bool { return a.bili != nil && a.bili.homeList(0).loaded })
+	if !tt.HasText("第 1 批推荐") {
+		t.Fatalf("first batch missing: %q", tt.Texts())
+	}
+
+	pressed.Store(true)
+	tt.Key(0, ui.KeyF5)
+	tt.Frame()
+	waitUntil(t, a, tt, "F5 loaded a new batch", func() bool { return tt.HasText("第 2 批推荐") })
+	if tt.HasText("第 1 批推荐") {
+		t.Fatalf("F5 kept the old batch: %q", tt.Texts())
+	}
+
+	a.biliSearch("https://www.bilibili.com/video/BV1nVs16tESg/")
+	tt.Frame()
+	p := a.bili.player
+	tt.Key(0, ui.KeyF5)
+	tt.Frame()
+	if !a.biliPlaying() || a.bili.player != p {
+		t.Fatalf("F5 over a video replaced it: playing=%v", a.biliPlaying())
+	}
+}
+
+// A right click on the picture does what 设置 chose (#361): at once without
+// a double-click action, after a pause with one, and a double click its
+// own action alone; with neither, nothing.
+func TestBiliRightClickActions(t *testing.T) {
+	t.Parallel()
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	tt.SetSize(1400, 860)
+	tt.Frame()
+	bp := a.bili.player
+	full, ok := tt.Find("全屏")
+	if !ok {
+		t.Fatalf("no 全屏 button: %q", tt.Texts())
+	}
+	x, y := full.X-200, full.Y-150 // on the picture, above the bar
+	rightClick := func() {
+		tt.RightClickAt(x, y)
+		tt.Frame()
+	}
+
+	bp.drawerOpen = false
+	rightClick()
+	if bp.drawerOpen || !a.biliPlaying() {
+		t.Fatal("a right click acted with no action set")
+	}
+
+	a.biliRight = [2]biliRightAction{biliRightComments, biliRightNone}
+	rightClick()
+	if !bp.drawerOpen || bp.drawerTab != biliDrawerTabComments {
+		t.Fatalf("开关评论区 left the panel open=%v tab=%d", bp.drawerOpen, bp.drawerTab)
+	}
+	tt.Advance(time.Second) // not a double click with the next
+	rightClick()
+	if bp.drawerOpen {
+		t.Fatal("开关评论区 again left the comments open")
+	}
+
+	// With a double-click action the single waits, and a double click
+	// does that action alone.
+	a.biliRight = [2]biliRightAction{biliRightBack, biliRightComments}
+	tt.Advance(time.Second)
+	rightClick()
+	rightClick()
+	if !bp.drawerOpen {
+		t.Fatal("the double click did not open the comments")
+	}
+	time.Sleep(biliRightDoubleWait + 100*time.Millisecond)
+	tt.Frame()
+	if !a.biliPlaying() {
+		t.Fatal("the double click's first click went back as well")
+	}
+	tt.Advance(time.Second)
+	rightClick()
+	if !a.biliPlaying() {
+		t.Fatal("the single acted before the double click's time was up")
+	}
+	waitUntil(t, a, tt, "返回上一页 after its wait", func() bool { return !a.biliPlaying() && a.bili.top() == nil })
+}
+
+// 首页's covers stay decoded while a video plays over it: back from the
+// video they show at once, none fetched or decoded again (#349).
+func TestBiliHomeCoversOutliveAVideo(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 672, 378))); err != nil {
+		t.Fatal(err)
+	}
+	var fetches atomic.Int32
+	var home []bili.Video
+	for i := range 30 {
+		home = append(home, bili.Video{AID: int64(i + 1), BVID: fmt.Sprintf("BV1cover%04d", i), CID: int64(100 + i), Title: fmt.Sprintf("封面视频 %d", i), Cover: fmt.Sprintf("https://i0.hdslb.com/bfs/archive/cover%d.jpg", i)})
+	}
+	svc := &stubBiliService{
+		recommendFn: func(_ context.Context, page int) ([]bili.Video, error) {
+			if page > 1 {
+				return nil, nil
+			}
+			return home, nil
+		},
+		fetchImageFn: func(string) ([]byte, error) { fetches.Add(1); return buf.Bytes(), nil },
+	}
+	a, tt, _ := newBiliTestApp(t, svc)
+	tt.SetSize(2400, 1800) // the whole grid on screen
+	a.switchMode(modeBili)
+	tt.Frame()
+	waitUntil(t, a, tt, "home covers loaded", func() bool {
+		n := 0
+		for k, p := range a.bili.img.m {
+			if !strings.Contains(k, "@672w") {
+				continue
+			}
+			if p.bmp == nil {
+				return false
+			}
+			n++
+		}
+		return n >= 12 // more than the default budget's worth
+	})
+	before := fetches.Load()
+
+	a.biliOpenVideo(home[0])
+	for range 5 {
+		tt.Frame()
+	}
+	kept := 0
+	a.biliPop()
+	tt.Frame()
+	for k, p := range a.bili.img.m {
+		if strings.Contains(k, "@672w") {
+			kept++
+		}
+		if strings.Contains(k, "@672w") && p.bmp == nil {
+			t.Fatalf("cover %s not kept over the video", k)
+		}
+	}
+	if n := fetches.Load() - before; n > 1 || kept < 12 { // the video's own cover, at its size
+		t.Fatalf("%d pictures fetched again, %d covers kept", n, kept)
+	}
 }

@@ -923,6 +923,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 		overBar := over && bounds.H > 0 && (py >= bounds.H-64 || a.overVideoRotation(px, py, bounds, rotationLiveBottom))
 		pinned := lp.paused || lp.loading || lp.errMsg != "" || lp.qualityOpen || lp.volumeOpen || lp.subtitleOpen || lp.dmSettingsOpen || overBar
 		wantControls, hideIn := lp.hud.want(fmt.Sprintf("live:%d", lp.room.RoomID), now, px, py, over, pinned)
+		a.clearStage = true
 		if hideIn > 0 {
 			c.After(hideIn)
 		}

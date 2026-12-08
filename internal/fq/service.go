@@ -5,9 +5,11 @@ package fq
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +54,7 @@ type Service struct {
 	limiter      *HostLimiter
 	web          *webClient
 	ohg          *OHGCatalog
+	app          *appClient
 	store        *Store
 	cache        *DiskCache
 	auth         *AuthManager
@@ -109,6 +112,22 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	var app *appClient
+	if !cfg.DisableAppChannel {
+		var profilePath string
+		if cfg.Dir != "" {
+			profilePath = filepath.Join(cfg.Dir, "fanqie-app-device.json")
+		}
+		app = newAppClient(appClientOptions{
+			APIOrigin:      cfg.AppAPIOrigin,
+			RegisterOrigin: cfg.AppRegisterOrigin,
+			ProfilePath:    profilePath,
+			Limiter:        limiter,
+			HTTPClient:     hc,
+			Now:            now,
+		})
+	}
+
 	var ohg *OHGCatalog
 	if !cfg.DisableOHG {
 		ohg, err = NewOHGCatalog(OHGOptions{
@@ -130,6 +149,7 @@ func NewService(cfg Config) (*Service, error) {
 		limiter:      limiter,
 		web:          newWebClient(cfg.WebBaseURL, cfg.SearchBaseURL, hc, customHC, limiter, auth, ua, now),
 		ohg:          ohg,
+		app:          app,
 		store:        store,
 		cache:        cache,
 		auth:         auth,
@@ -169,13 +189,22 @@ func (s *Service) getSidecar() *SidecarClient {
 // --- Discovery, Search, Ranks & Categories ---
 
 // Search queries novel.snssdk.com (filtering genre == "0") and falls back to
-// openhongguo's "小说" search tab if the web search fails or throttles.
+// the anonymous app book search when web search fails or returns empty, then
+// to openhongguo's "小说" search tab if both fail.
 func (s *Service) Search(ctx context.Context, query string, offset, count int) (*SearchResult, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return &SearchResult{SourceName: SourceWeb}, nil
 	}
 	res, err := s.web.Search(ctx, query, offset, count)
+	if err == nil && len(res.Items) > 0 {
+		return res, nil
+	}
+	if s.app != nil && ctx.Err() == nil {
+		if afb, aerr := s.app.Search(ctx, query, offset, count); aerr == nil && (err != nil || len(afb.Items) > 0) {
+			return afb, nil
+		}
+	}
 	if err == nil {
 		return res, nil
 	}
@@ -346,10 +375,24 @@ func (s *Service) CategoryLanding(ctx context.Context, categoryID, tab string, f
 
 // --- Book Detail, Directory, Reading & Font Fallback ---
 
-// BookDetail fetches book metadata from Fanqie SSR or a custom source.
+// BookDetail fetches book metadata from Fanqie SSR (falling back to the
+// anonymous app directory metadata when SSR fails or returns an empty title)
+// or from a custom source.
 func (s *Service) BookDetail(ctx context.Context, sourceID, bookID string) (*BookDetail, error) {
 	if isBuiltinSource(sourceID) {
-		return s.web.BookDetail(ctx, bookID)
+		detail, err := s.web.BookDetail(ctx, bookID)
+		if err == nil && detail != nil && strings.TrimSpace(detail.Title) != "" {
+			return detail, nil
+		}
+		if !errors.Is(err, ErrInvalidID) && s.app != nil && ctx.Err() == nil {
+			if ad, aerr := s.app.BookDetail(ctx, bookID); aerr == nil {
+				return ad, nil
+			}
+		}
+		if err == nil {
+			return detail, nil
+		}
+		return nil, err
 	}
 	src, ok := s.sourceStore.Get(sourceID)
 	if !ok {
@@ -366,7 +409,11 @@ func (s *Service) Directory(ctx context.Context, sourceID, bookID string, refres
 		if cached, ok, err := s.cache.GetDirectory(srcID, bookID); err != nil {
 			return nil, err
 		} else if ok {
-			return cached, nil
+			// Pre-app-channel web snapshots mark free chapters locked behind the
+			// QR wall; refetch them once instead of waiting out the TTL.
+			if !(srcID == BuiltinSourceID && s.app != nil && cached.SourceName == SourceWeb) {
+				return cached, nil
+			}
 		}
 	}
 	var (
@@ -374,7 +421,17 @@ func (s *Service) Directory(ctx context.Context, sourceID, bookID string, refres
 		err error
 	)
 	if srcID == BuiltinSourceID {
-		dir, err = s.web.Directory(ctx, bookID)
+		// The web TOC marks free chapters locked behind the app QR wall, which
+		// poisons prefetch decisions in the reader; the app directory reflects
+		// the anonymous reading truth.
+		if s.app != nil {
+			if adir, aerr := s.app.Directory(ctx, bookID); aerr == nil {
+				dir = adir
+			}
+		}
+		if dir == nil {
+			dir, err = s.web.Directory(ctx, bookID)
+		}
 	} else {
 		src, ok := s.sourceStore.Get(srcID)
 		if !ok {
@@ -390,9 +447,9 @@ func (s *Service) Directory(ctx context.Context, sourceID, bookID string, refres
 }
 
 // Chapter retrieves sanitized chapter paragraphs using the chain:
-// disk cache -> (if built-in & sidecar enabled) sidecar -> Web SSR fallback.
-// Locked previews are not written to disk cache so signing in or enabling a
-// sidecar takes effect immediately.
+// disk cache -> (if built-in & sidecar enabled) sidecar -> anonymous app
+// channel -> Web SSR fallback. Locked previews are not written to disk cache
+// so signing in or enabling a sidecar takes effect immediately.
 func (s *Service) Chapter(ctx context.Context, sourceID, bookID, itemID string, refresh bool) (*ChapterContent, error) {
 	srcID := normalizeSourceID(sourceID)
 	if srcID == BuiltinSourceID {
@@ -425,7 +482,7 @@ func (s *Service) Chapter(ctx context.Context, sourceID, bookID, itemID string, 
 			}
 		}
 		if ch == nil {
-			ch, err = s.web.Chapter(ctx, bookID, itemID)
+			ch, err = s.chapterBuiltin(ctx, bookID, itemID)
 		}
 	} else {
 		src, ok := s.sourceStore.Get(srcID)
@@ -442,6 +499,29 @@ func (s *Service) Chapter(ctx context.Context, sourceID, bookID, itemID string, 
 	if cacheBookID != "" && !ch.Locked && len(ch.Paragraphs) > 0 {
 		_ = s.cache.PutChapter(srcID, cacheBookID, itemID, ch)
 	}
+	return ch, nil
+}
+
+// chapterBuiltin reads a built-in chapter. The anonymous app channel is tried
+// first because the web pages lock free chapters behind an app-QR wall; the
+// web channel (with the user's login cookies) is the fallback for failures and
+// for paid chapters the anonymous device cannot read.
+func (s *Service) chapterBuiltin(ctx context.Context, bookID, itemID string) (*ChapterContent, error) {
+	if s.app == nil {
+		return s.web.Chapter(ctx, bookID, itemID)
+	}
+	ch, appErr := s.app.Chapter(ctx, bookID, itemID)
+	if appErr == nil && !ch.Locked {
+		return ch, nil
+	}
+	webCh, webErr := s.web.Chapter(ctx, bookID, itemID)
+	if webErr == nil {
+		return webCh, nil
+	}
+	if appErr != nil {
+		return nil, errors.Join(appErr, webErr)
+	}
+	// app 读出但锁定、web 失败：把 app 的试读/锁定结果给上层展示。
 	return ch, nil
 }
 
@@ -595,6 +675,23 @@ func (s *Service) ImportShelfJSON(data []byte) (importedItems, importedBookmarks
 	return s.store.ImportJSON(data)
 }
 
+func (s *Service) FetchCloudShelf(ctx context.Context) ([]ShelfItem, error) {
+	items, _, err := s.web.fetchCloudShelf(ctx)
+	return items, err
+}
+
+func (s *Service) SyncCloudShelf(ctx context.Context) (CloudShelfSyncResult, error) {
+	return s.syncCloudShelf(ctx)
+}
+
+func (s *Service) AddCloudShelf(ctx context.Context, bookID string) error {
+	return s.web.addCloudShelf(ctx, bookID)
+}
+
+func (s *Service) RemoveCloudShelf(ctx context.Context, bookID string) error {
+	return s.web.removeCloudShelf(ctx, bookID)
+}
+
 // --- Web Session Auth ---
 
 func (s *Service) AuthStatus() AuthStatus {
@@ -673,6 +770,18 @@ func (s *Service) ExportSourcesJSON() ([]byte, error) {
 }
 
 func (s *Service) ImportSourcesJSON(data []byte) (int, error) {
+	return s.sourceStore.ImportJSON(data)
+}
+
+func (s *Service) FetchSourceJSON(ctx context.Context, rawURL string) ([]byte, error) {
+	return s.sourceClient.FetchSourceJSON(ctx, rawURL)
+}
+
+func (s *Service) ImportSourcesFromURL(ctx context.Context, rawURL string) (int, error) {
+	data, err := s.FetchSourceJSON(ctx, rawURL)
+	if err != nil {
+		return 0, err
+	}
 	return s.sourceStore.ImportJSON(data)
 }
 

@@ -484,6 +484,7 @@ func (a *app) ensureFQ() *fqApp {
 // when leaving MyFanqie mode, keeping the page stack intact to resume cleanly.
 func (a *app) fqSuspend() {
 	if a.fq != nil {
+		a.fqTTSStop()
 		a.fqCloseDialogs()
 		a.fqReaderCheckpoint()
 		a.fq.img.clear()
@@ -495,6 +496,7 @@ func (a *app) fqSuspend() {
 func (a *app) fqClose() {
 	a.fqSuspend()
 	if a.fq != nil {
+		a.fqCancelBatchCache()
 		if a.fq.imgHTTP != nil {
 			a.fq.imgHTTP.CloseIdleConnections()
 		}

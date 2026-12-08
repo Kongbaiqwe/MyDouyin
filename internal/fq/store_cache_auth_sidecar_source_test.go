@@ -4,6 +4,7 @@
 package fq
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -111,6 +112,25 @@ func TestStoreAtomicBookmarksAndExportImportMerge(t *testing.T) {
 	// Invalid schema version rejected.
 	if _, _, err := st.ImportJSON([]byte(`{"version":99,"items":[]}`)); err == nil {
 		t.Fatal("expected unsupported version error")
+	}
+
+	// Files users pick by mistake (#341) say so instead of importing nothing.
+	for name, raw := range map[string]string{
+		"book source export": `{"version":1,"sources":[{"id":"s","name":"S","base_url":"https://s.example"}]}`,
+		"single book source": `{"id":"s","name":"S","base_url":"https://s.example"}`,
+		"novel text json":    `{"title":"书名","chapters":[{"title":"第一章","content":"正文"}]}`,
+		"json array":         `[{"bookSourceName":"S"}]`,
+		"not json":           "第一章 正文",
+	} {
+		if _, _, err := st.ImportJSON([]byte(raw)); !errors.Is(err, ErrNotShelfBackup) {
+			t.Errorf("%s: err = %v, want ErrNotShelfBackup", name, err)
+		}
+	}
+	if _, _, err := st.ImportJSON([]byte(`{"version":1,"items":null}`)); err != nil {
+		t.Fatalf("empty shelf backup rejected: %v", err)
+	}
+	if _, _, err := st.ImportJSON(make([]byte, maxShelfImportSize+1)); !errors.Is(err, ErrPayloadTooLarge) {
+		t.Fatalf("oversized import: err = %v, want ErrPayloadTooLarge", err)
 	}
 }
 
@@ -1147,5 +1167,127 @@ func TestSourceImportSingleObjectBOMLegadoURLAndStructuredErrors(t *testing.T) {
 	var rootErr *SourceImportError
 	if !errors.As(err, &rootErr) || rootErr.Kind != SourceErrField || rootErr.Field != "$" || rootErr.Reason != "root_type" {
 		t.Fatalf("root type error got %v (%+v)", err, rootErr)
+	}
+}
+
+func TestSourceImportFromURL(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		switch r.URL.Path {
+		case "/valid.json":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"version":1,"sources":[{"id":"url_demo","name":"远程书源","base_url":"https://books.example.com","enabled":true,"search_url":"/s?q={query}","search_mode":"json","search":{"list":"items","book_id":"id","title":"title"}}]}`)
+		case "/legado.json":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `[{"bookSourceName":"阅读源","bookSourceUrl":"https://legado.example","ruleSearch":{}}]`)
+		case "/url.txt":
+			fmt.Fprint(w, "https://other.example.com/nested.json")
+		case "/huge.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(bytes.Repeat([]byte(" "), maxSourceBytes+128))
+		case "/err500":
+			http.Error(w, "boom", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := DefaultConfig(t.TempDir())
+	cfg.DisableOHG = true
+	cfg.DisableAppChannel = true
+	cfg.QPS = 100
+	cfg.Burst = 100
+	svc, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	ctx := context.Background()
+
+	// Default SSRF policy rejects loopback, localhost, LAN, and metadata URLs before dialing.
+	for _, blocked := range []string{
+		srv.URL + "/valid.json",
+		"http://localhost:8080/sources.json",
+		"http://10.0.0.1/sources.json",
+		"http://192.168.1.2/sources.json",
+		"http://169.254.169.254/latest/meta-data/",
+	} {
+		_, err := svc.ImportSourcesFromURL(ctx, blocked)
+		var se *SourceImportError
+		if !errors.Is(err, ErrSSRFBlocked) || !errors.As(err, &se) || se.Kind != SourceErrSSRF || se.Field != "url" {
+			t.Fatalf("blocked URL %q got err=%v (%+v), want ErrSSRFBlocked/SourceErrSSRF", blocked, err, se)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("SSRF-blocked loopback server was contacted %d times", hits)
+	}
+
+	// Invalid URLs fail validation with SourceErrURL.
+	for _, bad := range []string{"", "file:///etc/passwd", "https://user:pass@example.com/s.json"} {
+		_, err := svc.FetchSourceJSON(ctx, bad)
+		var se *SourceImportError
+		if !errors.Is(err, ErrInvalidURL) || !errors.As(err, &se) || se.Kind != SourceErrURL || se.Field != "url" {
+			t.Fatalf("invalid URL %q got err=%v (%+v), want ErrInvalidURL/SourceErrURL", bad, err, se)
+		}
+	}
+
+	// Enable internal test hook so httptest loopback responses exercise fetch + validation.
+	svc.sourceClient.allowLocalImport = true
+
+	// Metadata IP stays blocked even when allowLocalImport is set for tests.
+	if _, err := svc.FetchSourceJSON(ctx, "http://169.254.169.254/latest/meta-data/"); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("metadata URL must stay blocked: %v", err)
+	}
+
+	// Valid MyFanqie declarative JSON imports cleanly.
+	n, err := svc.ImportSourcesFromURL(ctx, srv.URL+"/valid.json")
+	if err != nil || n != 1 {
+		t.Fatalf("valid URL import = (%d, %v), want (1, nil)", n, err)
+	}
+	if got, ok := svc.GetSource("url_demo"); !ok || got.Name != "远程书源" || !got.Enabled {
+		t.Fatalf("imported source missing or wrong: ok=%v got=%+v", ok, got)
+	}
+
+	// Legado JSON over URL is rejected explicitly with zero new sources stored.
+	if _, err := svc.ImportSourcesFromURL(ctx, srv.URL+"/legado.json"); err == nil {
+		t.Fatal("expected Legado over URL rejection")
+	} else {
+		var se *SourceImportError
+		if !errors.Is(err, ErrInvalidSource) || !errors.As(err, &se) || se.Kind != SourceErrLegado {
+			t.Fatalf("legado URL err=%v (%+v), want SourceErrLegado", err, se)
+		}
+	}
+
+	// Plain URL payload does not recurse.
+	if _, err := svc.ImportSourcesFromURL(ctx, srv.URL+"/url.txt"); err == nil {
+		t.Fatal("expected SourceErrURLInput for remote URL text")
+	} else {
+		var se *SourceImportError
+		if !errors.As(err, &se) || se.Kind != SourceErrURLInput {
+			t.Fatalf("nested URL err=%v (%+v), want SourceErrURLInput", err, se)
+		}
+	}
+
+	// Oversize (> 4 MiB) payload is rejected with ErrPayloadTooLarge / SourceErrLimit.
+	if _, err := svc.ImportSourcesFromURL(ctx, srv.URL+"/huge.json"); err == nil {
+		t.Fatal("expected size limit error")
+	} else {
+		var se *SourceImportError
+		if !errors.Is(err, ErrPayloadTooLarge) || !errors.As(err, &se) || se.Kind != SourceErrLimit || se.Field != "size" {
+			t.Fatalf("oversize URL err=%v (%+v), want ErrPayloadTooLarge/SourceErrLimit", err, se)
+		}
+	}
+
+	// 404 maps to ErrNotFound.
+	if _, err := svc.ImportSourcesFromURL(ctx, srv.URL+"/missing.json"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("404 err=%v, want ErrNotFound", err)
+	}
+
+	// Only url_demo should be stored.
+	if got := svc.ListSources(); len(got) != 1 || got[0].ID != "url_demo" {
+		t.Fatalf("unexpected stored sources: %+v", got)
 	}
 }

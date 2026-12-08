@@ -68,17 +68,19 @@ func DetectExternalPlayers(custom string) []ExternalPlayer {
 			}
 			return filepath.Join(append([]string{base}, parts...)...)
 		}
+		// Each player's last candidate is where its installer recorded putting it.
+		inst := installedExes()
 		add("potplayer", "PotPlayer", "PotPlayerMini64.exe", "PotPlayerMini.exe",
 			join(pf, "DAUM", "PotPlayer", "PotPlayerMini64.exe"), join(pf, "PotPlayer", "PotPlayerMini64.exe"),
-			join(pf86, "DAUM", "PotPlayer", "PotPlayerMini.exe"))
+			join(pf86, "DAUM", "PotPlayer", "PotPlayerMini.exe"), inst["potplayermini64.exe"], inst["potplayermini.exe"])
 		add("mpv", "mpv", "mpv.exe", join(pf, "mpv", "mpv.exe"), join(local, "Programs", "mpv", "mpv.exe"),
-			join(home, "scoop", "apps", "mpv", "current", "mpv.exe"), join(os.Getenv("ProgramData"), "chocolatey", "bin", "mpv.exe"))
+			join(home, "scoop", "apps", "mpv", "current", "mpv.exe"), join(os.Getenv("ProgramData"), "chocolatey", "bin", "mpv.exe"), inst["mpv.exe"])
 		// SVP 4's own mpv, built with the VapourSynth its frame interpolation needs.
 		add("svp-mpv", "mpv（SVP）", join(pf86, "SVP 4", "mpv64", "mpv.exe"), join(pf, "SVP 4", "mpv64", "mpv.exe"))
-		add("mpvnet", "mpv.net", "mpvnet.exe", join(pf, "mpv.net", "mpvnet.exe"), join(local, "Programs", "mpv.net", "mpvnet.exe"))
-		add("vlc", "VLC", "vlc.exe", join(pf, "VideoLAN", "VLC", "vlc.exe"), join(pf86, "VideoLAN", "VLC", "vlc.exe"))
+		add("mpvnet", "mpv.net", "mpvnet.exe", join(pf, "mpv.net", "mpvnet.exe"), join(local, "Programs", "mpv.net", "mpvnet.exe"), inst["mpvnet.exe"])
+		add("vlc", "VLC", "vlc.exe", join(pf, "VideoLAN", "VLC", "vlc.exe"), join(pf86, "VideoLAN", "VLC", "vlc.exe"), inst["vlc.exe"])
 		add("mpc-hc", "MPC-HC", "mpc-hc64.exe", join(pf, "MPC-HC", "mpc-hc64.exe"),
-			join(pf86, "K-Lite Codec Pack", "MPC-HC64", "mpc-hc64.exe"))
+			join(pf86, "K-Lite Codec Pack", "MPC-HC64", "mpc-hc64.exe"), inst["mpc-hc64.exe"])
 	default:
 		add("mpv", "mpv", "mpv")
 		add("vlc", "VLC", "vlc")

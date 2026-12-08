@@ -189,6 +189,9 @@ func (a *app) diagnostics() string {
 	}
 	fmt.Fprintf(&b, "HEVC 硬解：%s\n", onOff(media.SupportsHEVCHardware(), "支持", "不支持"))
 	fmt.Fprintf(&b, "当前模式：%s\n", a.mode)
+	if res := processResources(); res != "" {
+		fmt.Fprintf(&b, "进程资源：%s\n", res)
+	}
 	section := func(title, file string, pick func([]byte) []byte) {
 		data, err := os.ReadFile(file)
 		if err != nil || len(bytes.TrimSpace(data)) == 0 {
@@ -208,6 +211,14 @@ func (a *app) diagnostics() string {
 		section("主线程卡住", f, mainGoroutine)
 	}
 	return b.String()
+}
+
+func goAndPlayerResources() string {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	active, total := media.LiveCounts()
+	return fmt.Sprintf("Go 堆 %.1f MiB，协程 %d，播放器 活跃 %d / 累计 %d",
+		float64(ms.HeapAlloc)/(1<<20), runtime.NumGoroutine(), active, total)
 }
 
 // stallFile is where watchMainThread writes the stacks of a stall; ""

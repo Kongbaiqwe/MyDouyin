@@ -41,3 +41,23 @@ func VideoDiagf(format string, args ...any) {
 	}
 	videoDiag.log.Printf(format, args...)
 }
+
+var (
+	liveActive atomic.Int64
+	liveTotal  atomic.Int64
+)
+
+func noteLiveOpen() {
+	liveActive.Add(1)
+	liveTotal.Add(1)
+}
+
+func noteLiveClose() {
+	liveActive.Add(-1)
+}
+
+// LiveCounts returns the number of currently open Live players and the
+// cumulative total opened in this process.
+func LiveCounts() (active, total int64) {
+	return liveActive.Load(), liveTotal.Load()
+}

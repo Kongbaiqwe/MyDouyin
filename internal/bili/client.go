@@ -845,6 +845,40 @@ func (c *Client) Related(ctx context.Context, bvid string) ([]Video, error) {
 //     (fnval=1) so guests receive 720P instead of DASH's 480P guest cap, while
 //     advertising 1080P as a login-gated option in AcceptQualities.
 func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, qn int) (Playback, error) {
+	return c.playURL(ctx, bvid, cid, qn, c.cfg.SDROnly)
+}
+
+// ErrNoHDR is HDRPlayURL's answer for a video, or an account, without 真彩 HDR.
+var ErrNoHDR = errors.New("bili: no HDR stream")
+
+// SDROnly reports whether PlayURL and PGCPlayURL leave HDR out, for a
+// built-in player that shows SDR only.
+func (c *Client) SDROnly() bool { return c.cfg.SDROnly }
+
+// HDRPlayURL resolves the 125 真彩 HDR tier that an SDROnly client's PlayURL
+// leaves out, for a player that shows HDR itself (外部播放): the PGC
+// episode's when epID is set, else bvid's. ErrNoHDR when the video has no
+// HDR track or the account may not have it.
+func (c *Client) HDRPlayURL(ctx context.Context, bvid string, epID, cid int64) (Playback, error) {
+	var (
+		pb  Playback
+		err error
+	)
+	if epID > 0 {
+		pb, err = c.pgcPlayURL(ctx, epID, cid, 125, false)
+	} else {
+		pb, err = c.playURL(ctx, bvid, cid, 125, false)
+	}
+	if err != nil {
+		return Playback{}, err
+	}
+	if pb.DASH == nil || !isHDRQuality(pb.Quality) {
+		return Playback{}, ErrNoHDR
+	}
+	return pb, nil
+}
+
+func (c *Client) playURL(ctx context.Context, bvid string, cid int64, qn int, sdrOnly bool) (Playback, error) {
 	bvid = strings.TrimSpace(bvid)
 	if bvid == "" || cid <= 0 {
 		return Playback{}, errors.New("bili: missing bvid or cid")
@@ -878,10 +912,12 @@ func (c *Client) PlayURL(ctx context.Context, bvid string, cid int64, qn int) (P
 	if err != nil {
 		return Playback{}, err
 	}
-	return c.parsePlayURLPayload(data, bvid, cid, qn, ref, loggedIn)
+	return c.parsePlayURLPayload(data, bvid, cid, qn, ref, loggedIn, sdrOnly)
 }
 
-func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int64, qn int, ref string, loggedIn bool) (Playback, error) {
+// parsePlayURLPayload reads a playurl answer; sdrOnly leaves 125 HDR and 126
+// Dolby Vision out of the qualities offered and the tracks picked.
+func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int64, qn int, ref string, loggedIn, sdrOnly bool) (Playback, error) {
 
 	type rawDashSegBase struct {
 		Initialization  string `json:"initialization"`
@@ -1008,7 +1044,7 @@ func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int6
 			continue
 		}
 		seenQN[aq] = true
-		if c.cfg.SDROnly && isHDRQuality(aq) {
+		if sdrOnly && isHDRQuality(aq) {
 			continue
 		}
 		label := QualityLabel(aq)
@@ -1074,7 +1110,7 @@ func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int6
 			return out
 		}
 		vTracks := usable(payload.Dash.Video)
-		if c.cfg.SDROnly {
+		if sdrOnly {
 			vTracks = dropHDRTracks(vTracks)
 		}
 		aTracks := usable(payload.Dash.Audio)

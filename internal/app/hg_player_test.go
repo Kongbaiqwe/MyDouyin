@@ -2175,3 +2175,63 @@ func (f *fakeHGVideoPlayer) seekLog() []time.Duration {
 	defer f.mu.Unlock()
 	return slices.Clone(f.seeks)
 }
+
+// A drama opens with no 追剧 count; the stage's bar shows the one series
+// detail has beside 追剧, and nothing for a drama with none (#337).
+func TestHGPlayerBarShowsFollowCount(t *testing.T) {
+	t.Parallel()
+	svc := &playerStubHGService{}
+	svc.episodesFn = func(_ context.Context, id string) ([]hg.Episode, error) {
+		return []hg.Episode{{ID: id + "-ep-1", Index: 1}}, nil
+	}
+	svc.getSeriesFn = func(_ context.Context, id string) (hg.Series, error) {
+		if id == "drama-a" {
+			return hg.Series{ID: id, FollowCount: 13032345}, nil
+		}
+		return hg.Series{ID: id}, nil
+	}
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	a.switchMode(modeHongguo)
+	a.hgOpenPlayer(hg.Series{ID: "drama-a", Title: "太奶奶"}, nil, 0)
+	waitUntil(t, a, tt, "追剧 count beside 追剧", func() bool { return tt.HasText("1303.2万") })
+
+	a.hgOpenPlayer(hg.Series{ID: "drama-b", Title: "无人追"}, nil, 0)
+	waitUntil(t, a, tt, "drama B listed", func() bool { return a.hg.player.listLoaded })
+	tt.Frame()
+	if !tt.HasText("无人追") || tt.HasText("1303.2万") || a.hg.player.series.FollowCount != 0 {
+		t.Fatalf("drama without a count: texts %q, FollowCount %d", tt.Texts(), a.hg.player.series.FollowCount)
+	}
+}
+
+// #356: the drawer's 简介 shows what series detail says of a drama opened
+// without it: score, 追剧 count, episodes, the synopsis, tags and cast.
+func TestHGDrawerSynopsis(t *testing.T) {
+	t.Parallel()
+	svc := &playerStubHGService{}
+	svc.episodesFn = func(_ context.Context, id string) ([]hg.Episode, error) {
+		return []hg.Episode{{ID: id + "-ep-1", Index: 1}, {ID: id + "-ep-2", Index: 2}}, nil
+	}
+	synopsis := "一场雨夜车祸，让外卖员墨默与酒店总经理陆雨馨有了交集。他原本只想挣钱给父亲治病，却因接连的误会丢了工作。"
+	svc.getSeriesFn = func(_ context.Context, id string) (hg.Series, error) {
+		return hg.Series{ID: id, Abstract: synopsis, Score: "9.1分", Category: "都市", Tags: []string{"大男主", "都市", "现代"},
+			Actors: []string{"墨默", "陆雨馨"}, FollowCount: 231000, EpisodeCount: 2}, nil
+	}
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	a.switchMode(modeHongguo)
+	a.hgOpenPlayer(hg.Series{ID: "drama-s", Title: "逆袭人生"}, nil, 0)
+	waitUntil(t, a, tt, "detail in", func() bool { return a.hg.player != nil && a.hg.player.series.Abstract != "" && a.hg.player.listLoaded })
+	a.hg.player.drawerOpen = true
+	tt.Frame()
+	if tt.HasText("基本信息") {
+		t.Fatal("选集 shows the 简介 panel")
+	}
+	if err := tt.Click("简介"); err != nil {
+		t.Fatalf("%v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	for _, want := range []string{"基本信息", synopsis, "9.1分", "23.1万", "全2集", "都市", "大男主", "现代", "主演：墨默、陆雨馨"} {
+		if !tt.HasText(want) {
+			t.Fatalf("简介 lacks %q: %q", want, tt.Texts())
+		}
+	}
+}

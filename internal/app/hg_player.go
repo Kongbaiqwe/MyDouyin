@@ -61,7 +61,8 @@ func (h *hgStageHUD) want(key string, now time.Time, px, py float32, over, pinne
 
 // wantClear is want for a player that keeps 清屏 as Douyin does (#247):
 // with clear on, a new episode does not wake the controls, so auto-next
-// in 全屏 stays picture-only until the pointer moves (#330).
+// stays picture-only until the pointer moves (#330). Hongguo passes it for
+// 全屏 too (#357).
 func (h *hgStageHUD) wantClear(key string, now time.Time, px, py float32, over, pinned, clear bool) (show bool, hideIn time.Duration) {
 	if h.key != key {
 		h.key = key
@@ -137,7 +138,7 @@ type hgPlayer struct {
 	drawerOpen      bool
 	drawerInit      bool
 	drawerOutsideAt time.Time
-	drawerTab       int // 0 = 选集, 1 = 评论, 2 = 弹幕
+	drawerTab       int // 0 = 选集, 1 = 评论, 2 = 弹幕, 3 = 简介
 	commentTab      int // 0 = 本集评论, 1 = 剧评
 	introExpanded   bool
 
@@ -680,6 +681,7 @@ func (a *app) hgStartPlayer(hp *hgPlayer) {
 	if len(hp.seasons) == 0 && hp.series.ID != "" && !hp.series.IsUpcoming() {
 		a.hgFetchPlayerSeasons(hp)
 	}
+	a.hgFetchPlayerDetail(hp)
 	if len(hp.episodes) == 0 {
 		if hp.series.IsUpcoming() {
 			hp.listLoaded = true
@@ -740,6 +742,51 @@ func (a *app) hgFetchPlayerSeasons(hp *hgPlayer) {
 			}
 		})
 	}()
+}
+
+// hgFetchPlayerDetail gets what only series detail carries for a drama the
+// player opened without it (刷剧, a card, another season): the 追剧 count
+// the stage's bar shows (#337) and the score, synopsis, tags and cast of
+// 简介 (#356).
+func (a *app) hgFetchPlayerDetail(hp *hgPlayer) {
+	h := a.hg
+	if h == nil || h.svc == nil || hp == nil || hp.series.ID == "" || (hp.series.FollowCount > 0 && hp.series.Abstract != "") {
+		return
+	}
+	id, svc := hp.series.ID, h.svc
+	if e := h.detailCache[id]; e != nil && time.Since(e.savedAt) < hgDetailCacheTTL {
+		hgFillSeriesInfo(&hp.series, e.series)
+		return
+	}
+	parent := hp.requestContext()
+	go func() {
+		ctx, cancel := context.WithTimeout(parent, hgRequestTimeout)
+		s, err := svc.GetSeries(ctx, id)
+		cancel()
+		if err != nil || (s.FollowCount <= 0 && s.Abstract == "" && s.Score == "" && s.Category == "" && len(s.Tags) == 0 && len(s.Actors) == 0) {
+			return
+		}
+		a.post(func() {
+			if a.hg == h && h.player == hp && hp.series.ID == id && parent.Err() == nil {
+				hgFillSeriesInfo(&hp.series, s)
+			}
+		})
+	}()
+}
+
+// hgFillSeriesInfo puts on s what detail says of the series itself, its
+// episodes and release state staying the player's.
+func hgFillSeriesInfo(s *hg.Series, detail hg.Series) {
+	s.FollowCount = cmp.Or(detail.FollowCount, s.FollowCount)
+	s.Abstract = cmp.Or(detail.Abstract, s.Abstract)
+	s.Score = cmp.Or(detail.Score, s.Score)
+	s.Category = cmp.Or(detail.Category, s.Category)
+	if len(detail.Tags) > 0 {
+		s.Tags = detail.Tags
+	}
+	if len(detail.Actors) > 0 {
+		s.Actors = detail.Actors
+	}
 }
 
 func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
@@ -1026,6 +1073,7 @@ func (a *app) hgPlayerSwitchSeason(sn hg.Season, fromStart bool) {
 	}
 	a.hgSaveFeedSnapshot(hp.feed)
 	a.hgFetchPlayerEpisodes(hp)
+	a.hgFetchPlayerDetail(hp)
 }
 
 // hgNextSeason is the season after the one playing (seriesID) in the
@@ -1849,9 +1897,16 @@ func (a *app) hgCompleteEpisode(hp *hgPlayer, at, dur time.Duration) {
 	if ep, ok := hp.currentEpisode(); ok && hp.series.ID != "" {
 		if donePos := max(at, dur); donePos > 0 {
 			a.hgRecordWatch(hp.series, ep, donePos, dur)
+			if hp.epIdx+1 >= len(hp.episodes) {
+				a.hgSyncProgress(hp.series, ep, donePos, dur, true)
+			}
 		}
 		if h.hist != nil {
-			h.hist.ClearEpisodePositionAsync(hp.series.ID, ep.ID)
+			if hp.epIdx+1 >= len(hp.episodes) {
+				h.hist.FinishSeriesAsync(hp.series.ID, ep.ID)
+			} else {
+				h.hist.ClearEpisodePositionAsync(hp.series.ID, ep.ID)
+			}
 			h.trackRev++
 		}
 	}
@@ -2120,7 +2175,8 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) bool {
 			hp.hudSize = size
 		}
 		var hideIn time.Duration
-		if a.clear {
+		quiet := a.clear || a.fullScreen()
+		if quiet {
 			overBar := over && bounds.H > 0 && (py >= bounds.H-72 || a.overVideoRotation(px, py, bounds, rotationVODBottom))
 			// In 清屏 the next episode's load shows no bars: the cover and
 			// status overlay say it is loading (#330).
@@ -2132,6 +2188,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) bool {
 		} else {
 			wantControls, hideIn = hp.hud.hongguo(epKey, now, px, py, over)
 		}
+		a.clearStage = true
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -2218,7 +2275,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) bool {
 				a.hgStageActions(c, h, hp, bounds.H)
 			}
 		}
-		if wantControls || hp.paused && !a.clear {
+		if wantControls || hp.paused && !quiet {
 			a.hgControls(c, hp, at, dur, bounds.W)
 			a.boostBadge(c)
 		}
@@ -2448,6 +2505,7 @@ func (a *app) hgStageActions(c *ui.Context, h *hgApp, hp *hgPlayer, height float
 		if action("favorite", onOff(fav, "取消收藏", "收藏"), favoriteText, onOff(fav, iconStar, iconStarOutline), onOff(fav, vid.accent, white), h.hist != nil) {
 			a.hgToggleFavorite(hp.series)
 		}
+		hgFollowCount(c, hp.series.FollowCount, 12, ui.RGBA(255, 255, 255, 0.78))
 		if action("share", "分享", "分享", iconShare, white, true) {
 			link := "https://hongguoduanju.com/detail?series_id=" + url.QueryEscape(hp.series.ID)
 			if err := copyText(link); err != nil {
@@ -2516,6 +2574,14 @@ func (a *app) hgPruneBlockedQueue(f *hgFeedState) {
 	}
 	if changed {
 		a.hgSaveFeedSnapshot(f)
+	}
+}
+
+// hgFollowCount is how many people 追剧 the drama, beside its 追剧 button as
+// 红果 shows it by the heart; nothing when unknown (#337).
+func hgFollowCount(c *ui.Context, n int64, size float32, col ui.Color) {
+	if n > 0 {
+		ui.Text(c, tl(biliCount(n))).FontSize(size).FontWeight(600).TextColor(col).SingleLine().Shrink(0)
 	}
 }
 
@@ -3047,7 +3113,7 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) bool {
 
 		ui.Box(c).Height(1).Background(pal.hairline)
 
-		// Drawer tabs: 选集 / 评论 / 弹幕
+		// Drawer tabs: 选集 / 简介 / 评论 / 弹幕
 		cmLabel := "评论"
 		if hp.epComments != nil {
 			switch {
@@ -3071,6 +3137,7 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) bool {
 				label string
 			}{
 				{idx: hgDrawerTabEpisodes, key: "episodes", label: "选集"},
+				{idx: hgDrawerTabInfo, key: "info", label: "简介"},
 				{idx: hgDrawerTabComments, key: "comments", label: cmLabel},
 				{idx: hgDrawerTabDanmaku, key: "danmaku", label: dmLabel},
 			}
@@ -3108,6 +3175,9 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) bool {
 		ui.Box(c).Height(1).Background(pal.hairline)
 
 		switch hp.drawerTab {
+		case hgDrawerTabInfo:
+			hgInfoDrawerBody(c, hp.series)
+			return
 		case hgDrawerTabComments:
 			a.hgCommentsDrawerBody(c, h, hp)
 			return

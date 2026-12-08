@@ -41,9 +41,17 @@ type danmakuStyle struct {
 	Size    float32 // font size in DIPs (12..32)
 	Weight  int     // font weight: dmWeightBold (700) or dmWeightNormal (500)
 	Stroke  string  // dmStrokeThick, dmStrokeThin, dmStrokeShadow, dmStrokeNone
-	Opacity float32 // group opacity (0.3..1.0)
-	Area    float32 // display height fraction (0.25..1.0)
+	Opacity float32 // group opacity (dmMinOpacity..1.0)
+	Area    float32 // display height fraction (dmMinArea..1.0)
 }
+
+// The sliders' ends (#349): what 弹幕设置 offers past its old steps.
+const (
+	dmMinSize, dmMaxSize   = 12, 32
+	dmMinSpeed, dmMaxSpeed = 0.5, 2
+	dmMinOpacity           = 0.1
+	dmMinArea              = 0.1
+)
 
 var defaultDanmakuStyle = danmakuStyle{
 	Speed:   1,
@@ -60,19 +68,6 @@ type dmChoice[T comparable] struct {
 }
 
 var (
-	dmSpeedChoices = []dmChoice[float64]{
-		{0.5, "0.5x"},
-		{0.75, "0.75x"},
-		{1, "1x"},
-		{1.25, "1.25x"},
-		{1.5, "1.5x"},
-	}
-	dmSizeChoices = []dmChoice[float32]{
-		{15, "小"},
-		{18, "标准"},
-		{21, "大"},
-		{25, "超大"},
-	}
 	dmWeightChoices = []dmChoice[int]{
 		{dmWeightBold, "粗体"},
 		{dmWeightNormal, "常规"},
@@ -83,30 +78,18 @@ var (
 		{dmStrokeShadow, "45°投影"},
 		{dmStrokeNone, "无"},
 	}
-	dmOpacityChoices = []dmChoice[float32]{
-		{1, "100%"},
-		{0.85, "85%"},
-		{0.75, "75%"},
-		{0.55, "55%"},
-	}
-	dmAreaChoices = []dmChoice[float32]{
-		{0.25, "1/4屏"},
-		{0.5, "半屏"},
-		{0.75, "3/4屏"},
-		{1, "满屏"},
-	}
 )
 
 func normalizeDanmakuStyle(s danmakuStyle) danmakuStyle {
 	if math.IsNaN(s.Speed) || math.IsInf(s.Speed, 0) || s.Speed <= 0 {
 		s.Speed = defaultDanmakuStyle.Speed
 	} else {
-		s.Speed = max(0.5, min(2, s.Speed))
+		s.Speed = max(dmMinSpeed, min(dmMaxSpeed, s.Speed))
 	}
 	if s.Size <= 0 {
 		s.Size = defaultDanmakuStyle.Size
 	} else {
-		s.Size = max(12, min(32, s.Size))
+		s.Size = max(dmMinSize, min(dmMaxSize, s.Size))
 	}
 	switch {
 	case s.Weight <= 0, s.Weight >= 600:
@@ -122,12 +105,12 @@ func normalizeDanmakuStyle(s danmakuStyle) danmakuStyle {
 	if s.Opacity <= 0 {
 		s.Opacity = defaultDanmakuStyle.Opacity
 	} else {
-		s.Opacity = max(0.3, min(1, s.Opacity))
+		s.Opacity = max(dmMinOpacity, min(1, s.Opacity))
 	}
 	if s.Area <= 0 {
 		s.Area = defaultDanmakuStyle.Area
 	} else {
-		s.Area = max(0.25, min(1, s.Area))
+		s.Area = max(dmMinArea, min(1, s.Area))
 	}
 	return s
 }
@@ -263,18 +246,19 @@ type dmGroup struct {
 // dmField is where the bullet comments over a video fly: the lane each took
 // as it set off, kept as it flies.
 type dmField struct {
-	lane   map[dy.Danmaku]int // -1: blocked, folded into a repeat, or no room: not shown
-	tail   [dmLanesMax]laneTail
-	own    dy.Danmaku    // the user's last sent: shown even when the lanes are full
-	flight time.Duration // flight duration used when these lanes were computed
-	size   float32       // font size used when these lanes were computed
-	lanes  int           // active lane count used when these lanes were computed
-	merge  bool          // repeats merging when these lanes were computed
-	block  []string      // blocked words when these lanes were computed
-	group  map[dy.Danmaku]*dmGroup
-	repeat map[string]*dmGroup    // by dmFoldKey: the latest shown, which repeats fold into
-	linger time.Duration          // how long past its flight a merged comment's pill can be on screen
-	held   map[dy.Danmaku]*dmHeld // those the pointer held still, until they have flown on and gone
+	lane      map[dy.Danmaku]int // -1: blocked, folded into a repeat, or no room: not shown
+	tail      [dmLanesMax]laneTail
+	own       dy.Danmaku    // the user's last sent: shown even when the lanes are full
+	flight    time.Duration // flight duration used when these lanes were computed
+	size      float32       // font size used when these lanes were computed
+	lanes     int           // active lane count used when these lanes were computed
+	merge     bool          // repeats merging when these lanes were computed
+	mergeText bool          // and their counts in 同色括号, which are not as wide as pills
+	block     []string      // blocked words when these lanes were computed
+	group     map[dy.Danmaku]*dmGroup
+	repeat    map[string]*dmGroup    // by dmFoldKey: the latest shown, which repeats fold into
+	linger    time.Duration          // how long past its flight a merged comment's pill can be on screen
+	held      map[dy.Danmaku]*dmHeld // those the pointer held still, until they have flown on and gone
 }
 
 // dmPointer is where the pointer is over the comments' layer, when over it.
@@ -430,13 +414,27 @@ func (b *dmBadge) paint(p *ui.Painter, x, textH float32, tint ui.Color, now time
 	p.ImageRegion(b.cv.Bitmap(), ui.Rect{W: float32(b.pxW), H: float32(b.pxH)}, dst, ui.ImageOptions{Tint: tint})
 }
 
-// danmakuWidth is how wide a comment standing for n is, its count's pill with it.
+// danmakuWidth is how wide a comment standing for n is, its count with it.
 func (a *app) danmakuWidth(text string, n int) float32 {
 	w := a.danmakuText(text).w
-	if n > 1 {
+	switch {
+	case n < 2:
+	case a.dmMergeText:
+		w += dmCountGap + a.danmakuCount(n).w
+	default:
 		w += dmBadgeGap + a.danmakuBadge(n).w
 	}
 	return w
+}
+
+// dmCountGap is the room between a merged comment and its count in 同色括号.
+const dmCountGap = 2
+
+// danmakuCount is a merged comment's count in 同色括号 (#349), as pakku
+// writes it: (12) after the text, smaller, in the comment's own white and
+// outline rather than a colored pill.
+func (a *app) danmakuCount(n int) *dmShaped {
+	return a.danmakuTextSized("("+strconv.Itoa(n)+")", a.danmakuStyle().Size*0.72)
 }
 
 // danmakuRoom is how wide a comment standing for n flies in its lane: from 2
@@ -613,10 +611,10 @@ func flyDanmakuIn[D any](a *app, f *dmField, list []D, key func(D) dy.Danmaku, a
 	st := a.danmakuStyle()
 	lanes := a.dmLaneCount(h)
 	merge := !a.dmMergeOff
-	if f.flight != flightDur || f.size != st.Size || f.lanes != lanes || f.merge != merge || !slices.Equal(f.block, a.dmBlock) {
+	if f.flight != flightDur || f.size != st.Size || f.lanes != lanes || f.merge != merge || f.mergeText != a.dmMergeText || !slices.Equal(f.block, a.dmBlock) {
 		f.lane, f.group, f.repeat, f.held = nil, nil, nil, nil
 		f.tail = [dmLanesMax]laneTail{}
-		f.flight, f.size, f.lanes, f.merge, f.block = flightDur, st.Size, lanes, merge, a.dmBlock
+		f.flight, f.size, f.lanes, f.merge, f.mergeText, f.block = flightDur, st.Size, lanes, merge, a.dmMergeText, a.dmBlock
 	}
 	laneH := a.dmLaneHeight()
 	fly := func(d dy.Danmaku, l int, age time.Duration) {
@@ -1011,7 +1009,14 @@ var (
 // a composited group in danmakuLayer so semi-transparent white never grays out
 // over its own black outline.
 func (a *app) danmakuText(text string) *dmShaped {
+	return a.danmakuTextSized(text, a.danmakuStyle().Size)
+}
+
+// danmakuTextSized is danmakuText at size, as a merged comment's count is
+// in 同色括号 (#349).
+func (a *app) danmakuTextSized(text string, size float32) *dmShaped {
 	st := a.danmakuStyle()
+	st.Size = size
 	key := emojiKey{text: text, size: st.Size, weight: st.Weight}
 	if shape := a.dmShapes.items[key]; shape != nil && shape.stroke == st.Stroke {
 		return shape
@@ -1127,7 +1132,18 @@ func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h
 					p.Stroke(hl, ui.RGBA(255, 255, 255, 0.6*st.Opacity), hl.H/2, 1)
 				}
 				p.ImageRegion(sp.cv.Bitmap(), src, dst, ui.ImageOptions{Tint: tint})
-				if f.n > 1 {
+				switch {
+				case f.n < 2:
+				case a.dmMergeText:
+					cs := a.danmakuCount(f.n)
+					csp := a.danmakuSprite(p, cs)
+					p.ImageRegion(csp.cv.Bitmap(), ui.Rect{W: float32(csp.pxW), H: float32(csp.pxH)}, ui.Rect{
+						X: sh.w + dmCountGap - dmSpritePad,
+						Y: sh.h - cs.h - dmSpritePad, // on the text's foot
+						W: float32(csp.pxW) / csp.scale,
+						H: float32(csp.pxH) / csp.scale,
+					}, ui.ImageOptions{Tint: tint})
+				default:
 					a.danmakuBadge(f.n).paint(p, sh.w, sh.h, tint, a.dmSprites.frameNow, a.dmSprites.framePass)
 				}
 			})
@@ -1176,8 +1192,9 @@ func (a *app) danmakuSettingsButton(c *ui.Context, key string, open *bool, onOpe
 				a.setDanmakuStyle(st)
 			})
 			ui.Column(c.Key(key + "-size")).Gap(5).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					ui.Text(c, tl("字号")).FontSize(11.5).FontWeight(600).TextColor(vid.muted).Grow(1)
+					ui.Text(c, strconv.Itoa(int(st.Size))).FontSize(11.5).TextColor(vid.text)
 					bold := st.Weight >= dmWeightBold
 					if dmToggle(c, key+"-bold", "粗体", "字重：粗体", bold).Clicked() {
 						if bold {
@@ -1188,28 +1205,53 @@ func (a *app) danmakuSettingsButton(c *ui.Context, key string, open *bool, onOpe
 						a.setDanmakuStyle(st)
 					}
 				})
-				dmOptionButtons(c, key+"-size", "字号", dmSizeChoices, st.Size, func(v float32) {
-					st.Size = v
+				size := float64(st.Size)
+				if dmSlider(c, key+"-size", "弹幕字号", &size, dmMinSize, dmMaxSize, 1) {
+					st.Size = float32(size)
 					a.setDanmakuStyle(st)
+				}
+			})
+			var overBars func() // where danmakuBand places the comments: B站's and 人人's wide pictures
+			if a.mode == modeBili {
+				overBars = func() {
+					if dmToggle(c, key+"-over-bars", "占上方黑边", "弹幕占用画面上方黑边", a.dmOverBars).Clicked() {
+						a.dmOverBars = !a.dmOverBars
+					}
+				}
+			}
+			for _, r := range []struct {
+				key, title, label string
+				v                 *float32
+				lo, hi, step      float64
+				text              func(float32) string
+				extra             func() // beside the value
+			}{
+				{"-opacity", "不透明度", "弹幕不透明度", &st.Opacity, dmMinOpacity, 1, 0.05, dmPercent, nil},
+				{"-area", "显示区域", "弹幕显示区域", &st.Area, dmMinArea, 1, 0.05, dmPercent, overBars},
+			} {
+				ui.Column(c.Key(key + r.key)).Gap(5).Children(func() {
+					dmSliderTitle(c, r.title, r.text(*r.v), r.extra)
+					v := float64(*r.v)
+					if dmSlider(c, key+r.key, r.label, &v, r.lo, r.hi, r.step) {
+						*r.v = float32(v)
+						a.setDanmakuStyle(st)
+					}
 				})
-			})
-			dmOptionRow(c, key+"-opacity", "不透明度", dmOpacityChoices, st.Opacity, func(v float32) {
-				st.Opacity = v
-				a.setDanmakuStyle(st)
-			})
-			dmOptionRow(c, key+"-area", "显示区域", dmAreaChoices, st.Area, func(v float32) {
-				st.Area = v
-				a.setDanmakuStyle(st)
-			})
-			dmOptionRow(c, key+"-speed", "速度", dmSpeedChoices, st.Speed, func(v float64) {
-				st.Speed = v
-				a.setDanmakuStyle(st)
+			}
+			ui.Column(c.Key(key + "-speed")).Gap(5).Children(func() {
+				dmSliderTitle(c, "速度", strconv.FormatFloat(st.Speed, 'f', -1, 64)+"x", nil)
+				if dmSlider(c, key+"-speed", "弹幕速度", &st.Speed, dmMinSpeed, dmMaxSpeed, 0.05) {
+					a.setDanmakuStyle(st)
+				}
 			})
 			ui.Text(c, tl("倍速播放时自动保持弹幕阅读速度")).FontSize(11).TextColor(vid.faint)
 			ui.Row(c.Key(key + "-filter")).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, tl("过滤")).FontSize(11.5).FontWeight(600).TextColor(vid.muted).Grow(1)
 				if dmToggle(c, key+"-merge", "合并重复", "合并重复弹幕", !a.dmMergeOff).Clicked() {
 					a.dmMergeOff = !a.dmMergeOff
+				}
+				if !a.dmMergeOff && dmToggle(c, key+"-merge-text", "同色括号", "合并计数显示为同色括号", a.dmMergeText).Clicked() {
+					a.dmMergeText = !a.dmMergeText
 				}
 				block := "屏蔽词"
 				if n := len(a.dmBlock); n > 0 {
@@ -1238,6 +1280,42 @@ func dmToggle(c *ui.Context, key, text, label string, on bool) ui.Element {
 	return b.Children(func() {
 		ui.Text(c, tl(text)).FontSize(11).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, white, vid.muted)).SingleLine()
 	})
+}
+
+func dmPercent(v float32) string { return strconv.Itoa(int(math.Round(float64(v)*100))) + "%" }
+
+// dmSliderTitle is a slider's title in the danmaku popover, its value at the right.
+func dmSliderTitle(c *ui.Context, title, value string, extra func()) {
+	ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+		ui.Text(c, tl(title)).FontSize(11.5).FontWeight(600).TextColor(vid.muted).Grow(1)
+		ui.Text(c, tl(value)).FontSize(11.5).TextColor(vid.text)
+		if extra != nil {
+			extra()
+		}
+	})
+}
+
+// dmSlider is a slider of the danmaku popover (#349), drawn for its dark
+// look; it reports a change to *v.
+func dmSlider(c *ui.Context, key, label string, v *float64, lo, hi, step float64) bool {
+	const knob, track = 12, 4
+	sl := ui.SliderBase(c.Key(key+"-slider"), v, lo, hi).FillWidth().Height(knob + 8).PaddingX(knob / 2).Step(step).
+		FocusRing(false).Label(tl(label))
+	f := float32((*v - lo) / (hi - lo))
+	accent := vid.accent
+	sl.Draw(func(p *ui.Painter, r ui.Rect) {
+		left, right := r.X+knob/2, r.X+r.W-knob/2
+		y := r.Y + (r.H-track)/2
+		x := left + (right-left)*f
+		p.Fill(ui.Rect{X: left - track/2, Y: y, W: right - left + track, H: track}, ui.RGBA(255, 255, 255, 0.22), track/2)
+		p.Fill(ui.Rect{X: left - track/2, Y: y, W: x - left + track/2, H: track}, accent, track/2)
+		p.Fill(ui.Rect{X: x - knob/2, Y: r.Y + (r.H-knob)/2, W: knob, H: knob}, white, knob/2)
+	})
+	if !sl.Changed() {
+		return false
+	}
+	*v = math.Round(*v*100) / 100 // 0.75, not 0.7500000000000001
+	return true
 }
 
 func dmOptionRow[T comparable](c *ui.Context, key, title string, choices []dmChoice[T], cur T, onPick func(T)) {

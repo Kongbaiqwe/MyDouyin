@@ -3,6 +3,7 @@ package media
 import (
 	"errors"
 	"structs"
+	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -130,8 +131,12 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 		}
 		// Give video its own view, as native WebKit embedding does. AVPlayerLayer
 		// must not mutate the same backing layer that the Metal UI renderer owns.
+		cls, err := videoHostClass()
+		if err != nil {
+			return err
+		}
 		bounds := objc.Send[layerRect](surface, sel("frame"))
-		host := objc.ID(objc.GetClass("NSView")).Send(sel("alloc")).Send(sel("initWithFrame:"), bounds)
+		host := objc.ID(cls).Send(sel("alloc")).Send(sel("initWithFrame:"), bounds)
 		if host == 0 {
 			return errors.New("media: cannot create native video host")
 		}
@@ -202,6 +207,20 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 	v.frame, v.cover, v.radius, v.turns = frame, cover, radius, turns
 	return nil
 }
+
+// videoHostClass is the class of the view that holds the picture: an NSView
+// the pointer goes through. The view spans the window above the web views,
+// where only the surface's holes let the pointer reach it. A plain NSView
+// answers hitTest: there, even with its picture hidden, and WebKit then takes
+// its page as covered and drops every mouse move (the click still lands), so
+// Douyin's captcha sees clicks without one move and fails as [5014][502]
+// (#363, #300).
+var videoHostClass = sync.OnceValues(func() (objc.Class, error) {
+	return objc.RegisterClass("MyDouyinVideoHostView", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{{
+		Cmd: sel("hitTest:"),
+		Fn:  func(objc.ID, objc.SEL, layerPoint) objc.ID { return 0 },
+	}})
+})
 
 // dynamicRangeHigh is QuartzCore's CADynamicRangeHigh, or 0 before macOS 14.
 func dynamicRangeHigh() objc.ID {

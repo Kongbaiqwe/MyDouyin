@@ -37,6 +37,7 @@ const (
 
 	// Source name tags recorded on responses.
 	SourceWeb     = "fanqie-web"
+	SourceApp     = "fanqie-app"
 	SourceSidecar = "sidecar"
 	SourceOHG     = "openhongguo"
 	SourceCache   = "cache"
@@ -68,6 +69,7 @@ var (
 	ErrFontUnmapped       = errors.New("fq: PUA font hash is not mapped")
 	ErrInvalidSource      = errors.New("fq: invalid book source rule")
 	ErrPayloadTooLarge    = errors.New("fq: response body exceeds limit")
+	ErrNotShelfBackup     = errors.New("fq: not a shelf backup")
 	ErrSessionExpired     = errors.New("fq: web session expired or invalid")
 	ErrUnavailable        = errors.New("fq: upstream unavailable")
 )
@@ -115,6 +117,13 @@ type Config struct {
 	OHGDistributionOrigin string
 	HTTPClient            *http.Client
 	Now                   func() time.Time
+
+	// DisableAppChannel turns off the anonymous fanqie-app chapter channel
+	// (chapter reads fall back to the locked-prone web pages).
+	DisableAppChannel bool
+	// AppAPIOrigin and AppRegisterOrigin override the app API hosts, for tests.
+	AppAPIOrigin      string
+	AppRegisterOrigin string
 }
 
 // DefaultConfig returns a Config populated with recommended production defaults.

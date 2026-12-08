@@ -54,6 +54,8 @@ func newFQTestApp(t *testing.T, srv *httptest.Server) (*app, *ui.Tester) {
 			if srv != nil {
 				cfg.WebBaseURL = srv.URL
 				cfg.SearchBaseURL = srv.URL
+				cfg.AppAPIOrigin = srv.URL
+				cfg.AppRegisterOrigin = srv.URL
 				cfg.HTTPClient = srv.Client()
 			} else {
 				cfg.HTTPClient = &http.Client{Transport: fqOfflineRoundTripper{}}
@@ -156,20 +158,16 @@ func TestFanqieModeRegistrationAndShortcut(t *testing.T) {
 
 func TestFanqieSideDropMessages(t *testing.T) {
 	t.Parallel()
-	// Dragging modeFanqie while on Douyin/TikTok must not report the Douyin+TikTok engine message.
+	// MyFanqie dragged beside 抖音 or TikTok reads in the side pane (#341).
 	for _, cur := range []appMode{modeDouyin, modeTikTok} {
 		a := &app{mode: cur}
-		act, msg := a.sideDropOf(modeFanqie)
-		if act != dropRefuse {
-			t.Fatalf("from %v drop fanqie: act=%v, want dropRefuse", cur, act)
-		}
-		if strings.Contains(msg, "共用短视频引擎") {
-			t.Fatalf("from %v drop fanqie gave wrong Douyin/TikTok message: %q", cur, msg)
+		if act, msg := a.sideDropOf(modeFanqie); act != dropBeside {
+			t.Fatalf("from %v drop fanqie: act=%v %q, want dropBeside", cur, act, msg)
 		}
 	}
-	// Dragging Douyin while on modeFanqie also gives the non-Douyin/TikTok refusal.
+	// 抖音 dragged onto MyFanqie takes the main pane, MyFanqie going beside.
 	a := &app{mode: modeFanqie}
-	if act, msg := a.sideDropOf(modeDouyin); act != dropRefuse || strings.Contains(msg, "共用短视频引擎") {
+	if act, msg := a.sideDropOf(modeDouyin); act != dropSwap || strings.Contains(msg, "共用短视频引擎") {
 		t.Fatalf("from fanqie drop douyin: act=%v msg=%q", act, msg)
 	}
 	// Dragging Douyin/TikTok pair still returns the short-video engine message.
@@ -177,18 +175,19 @@ func TestFanqieSideDropMessages(t *testing.T) {
 	if act, msg := a.sideDropOf(modeTikTok); act != dropRefuse || !strings.Contains(msg, "共用短视频引擎") {
 		t.Fatalf("from douyin drop tiktok: act=%v msg=%q", act, msg)
 	}
-	// modeFanqie swaps into the main pane beside any sideable long-video mode.
+	// MyFanqie goes beside a long-video mode, which stays in the main pane.
 	a.mode = modeHongguo
-	if act, _ := a.sideDropOf(modeFanqie); act != dropSwap {
-		t.Fatalf("from hongguo drop fanqie: act=%v, want dropSwap", act)
+	if act, _ := a.sideDropOf(modeFanqie); act != dropBeside {
+		t.Fatalf("from hongguo drop fanqie: act=%v, want dropBeside", act)
 	}
 	// Sideable mode drops cleanly beside modeFanqie.
 	a.mode = modeFanqie
 	if act, _ := a.sideDropOf(modeBili); act != dropBeside {
 		t.Fatalf("from fanqie drop bili: act=%v, want dropBeside", act)
 	}
-	if act, _ := a.sideDropOf(modeFanqie); act != dropKeep {
-		t.Fatalf("from fanqie drop fanqie: act=%v, want dropKeep", act)
+	// MyFanqie in the main pane moves beside with its book, playing or not.
+	if act, msg := a.sideDropOf(modeFanqie); act != dropPin || msg != "把主栏的 MyFanqie 放到副栏" {
+		t.Fatalf("from fanqie drop fanqie: act=%v %q, want dropPin", act, msg)
 	}
 }
 

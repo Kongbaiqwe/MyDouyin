@@ -165,7 +165,7 @@ func TestFQReaderLockedChaptersNoToastError(t *testing.T) {
 	}
 	for _, want := range []string{
 		"这是网页端可见的试读第一段。",
-		"当前章节需在 App 免费阅读，网页端仅支持 SVIP 会员畅读全文",
+		"默认阅读通道暂不可用，当前已回退网页试读；可点击重新加载，或登录 SVIP 网页账号 / 配置外部解析",
 		"登录网页账号",
 		"配置外部解析 / 书源",
 		"重新加载",
@@ -971,5 +971,28 @@ func BenchmarkFQReaderChapterRender(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		tt.Frame()
+	}
+}
+
+func TestFQSourceBadge(t *testing.T) {
+	rd := &fqReaderState{sourceID: fq.BuiltinSourceID}
+	cases := []struct {
+		name string
+		ch   *fq.ChapterContent
+		want string
+		raw  bool
+	}{
+		{"cached", &fq.ChapterContent{Cached: true, SourceName: fq.SourceApp}, "缓存", false},
+		{"sidecar", &fq.ChapterContent{SourceName: fq.SourceSidecar}, "Sidecar", true},
+		{"app-full", &fq.ChapterContent{SourceName: fq.SourceApp}, "番茄正文", false},
+		{"app-locked", &fq.ChapterContent{SourceName: fq.SourceApp, Locked: true}, "试读", false},
+		{"web-full", &fq.ChapterContent{SourceName: fq.SourceWeb}, "网页正文", false},
+		{"web-locked", &fq.ChapterContent{SourceName: fq.SourceWeb, Locked: true}, "网页试读", false},
+	}
+	for _, tc := range cases {
+		got, raw := fqSourceBadge(nil, rd, tc.ch)
+		if got != tc.want || raw != tc.raw {
+			t.Errorf("%s: got (%q, %v), want (%q, %v)", tc.name, got, raw, tc.want, tc.raw)
+		}
 	}
 }

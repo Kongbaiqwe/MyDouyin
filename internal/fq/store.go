@@ -218,6 +218,180 @@ func (s *Store) RemoveFromShelf(sourceID, bookID string) error {
 	return nil
 }
 
+// MergeCloudShelf reconciles built-in Fanqie ("fanqie") bookshelf membership
+// against a verified cloud snapshot. Custom book sources and all bookmarks are
+// strictly untouched, local reading progress is preserved whenever present, and
+// removed shelf books with reading history or bookmarks are kept with InShelf=false.
+func (s *Store) MergeCloudShelf(cloud []ShelfItem) (added, removed, kept int, err error) {
+	cloudMap := make(map[string]ShelfItem, len(cloud))
+	for _, it := range cloud {
+		it.BookID = strings.TrimSpace(it.BookID)
+		if it.BookID == "" || normalizeSourceID(it.SourceID) != BuiltinSourceID {
+			continue
+		}
+		it.SourceID = BuiltinSourceID
+		key := shelfBookKey(BuiltinSourceID, it.BookID)
+		if prev, dup := cloudMap[key]; dup {
+			cloudMap[key] = mergeShelfMetadata(prev, it)
+		} else {
+			cloudMap[key] = it
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	prevItems := make(map[string]ShelfItem, len(s.items))
+	for k, v := range s.items {
+		prevItems[k] = v
+	}
+	bookmarkedKeys := make(map[string]bool, len(s.bookmarks))
+	for _, bm := range s.bookmarks {
+		bookmarkedKeys[shelfBookKey(bm.SourceID, bm.BookID)] = true
+	}
+
+	now := s.now().UTC()
+	dirty := false
+
+	for key, incoming := range cloudMap {
+		existing, exists := s.items[key]
+		if !exists {
+			next := incoming
+			next.SourceID = BuiltinSourceID
+			next.InShelf = true
+			if next.AddedAt.IsZero() {
+				next.AddedAt = now
+			} else {
+				next.AddedAt = next.AddedAt.UTC()
+			}
+			if next.UpdatedAt.IsZero() {
+				next.UpdatedAt = next.AddedAt
+			} else {
+				next.UpdatedAt = next.UpdatedAt.UTC()
+			}
+			if !next.LastReadAt.IsZero() {
+				next.LastReadAt = next.LastReadAt.UTC()
+			}
+			s.items[key] = next
+			added++
+			dirty = true
+			continue
+		}
+
+		if existing.InShelf {
+			kept++
+		} else {
+			added++
+		}
+		next := existing
+		next.SourceID = BuiltinSourceID
+		next.InShelf = true
+		if incoming.Title != "" {
+			next.Title = incoming.Title
+		}
+		if incoming.Author != "" {
+			next.Author = incoming.Author
+		}
+		if incoming.CoverURL != "" {
+			next.CoverURL = incoming.CoverURL
+		}
+		if incoming.Category != "" {
+			next.Category = incoming.Category
+		}
+		if incoming.ChapterTotal > 0 {
+			next.ChapterTotal = incoming.ChapterTotal
+		}
+		hasLocalProgress := existing.LastItemID != "" ||
+			existing.LastTitle != "" ||
+			existing.LastOrder > 0 ||
+			existing.ParagraphIndex > 0 ||
+			existing.ScrollOffset != 0 ||
+			!existing.LastReadAt.IsZero()
+		if !hasLocalProgress {
+			if incoming.LastItemID != "" {
+				next.LastItemID = incoming.LastItemID
+			}
+			if incoming.LastTitle != "" {
+				next.LastTitle = incoming.LastTitle
+			}
+			if incoming.LastOrder > 0 {
+				next.LastOrder = incoming.LastOrder
+			}
+			if incoming.ParagraphIndex > 0 {
+				next.ParagraphIndex = incoming.ParagraphIndex
+			}
+			if incoming.ScrollOffset != 0 {
+				next.ScrollOffset = incoming.ScrollOffset
+			}
+			if !incoming.LastReadAt.IsZero() {
+				next.LastReadAt = incoming.LastReadAt.UTC()
+			}
+		}
+		if !incoming.AddedAt.IsZero() && (next.AddedAt.IsZero() || incoming.AddedAt.Before(next.AddedAt)) {
+			next.AddedAt = incoming.AddedAt.UTC()
+		}
+		if next.AddedAt.IsZero() {
+			next.AddedAt = now
+		}
+		if !incoming.UpdatedAt.IsZero() && incoming.UpdatedAt.After(next.UpdatedAt) {
+			next.UpdatedAt = incoming.UpdatedAt.UTC()
+		}
+		if !existing.InShelf && next.UpdatedAt.Equal(existing.UpdatedAt) {
+			next.UpdatedAt = now
+		}
+		if !shelfItemEqual(existing, next) {
+			s.items[key] = next
+			dirty = true
+		}
+	}
+
+	for key, existing := range s.items {
+		if normalizeSourceID(existing.SourceID) != BuiltinSourceID || !existing.InShelf {
+			continue
+		}
+		if _, inCloud := cloudMap[key]; inCloud {
+			continue
+		}
+		removed++
+		dirty = true
+		if !existing.LastReadAt.IsZero() || existing.LastItemID != "" || bookmarkedKeys[key] {
+			updated := existing
+			updated.InShelf = false
+			updated.UpdatedAt = now
+			s.items[key] = updated
+		} else {
+			delete(s.items, key)
+		}
+	}
+
+	if dirty {
+		if err := s.saveLocked(); err != nil {
+			s.items = prevItems
+			return 0, 0, 0, err
+		}
+	}
+	return added, removed, kept, nil
+}
+
+func shelfItemEqual(a, b ShelfItem) bool {
+	return a.BookID == b.BookID &&
+		a.SourceID == b.SourceID &&
+		a.Title == b.Title &&
+		a.Author == b.Author &&
+		a.CoverURL == b.CoverURL &&
+		a.Category == b.Category &&
+		a.ChapterTotal == b.ChapterTotal &&
+		a.LastItemID == b.LastItemID &&
+		a.LastTitle == b.LastTitle &&
+		a.LastOrder == b.LastOrder &&
+		a.ParagraphIndex == b.ParagraphIndex &&
+		a.ScrollOffset == b.ScrollOffset &&
+		a.InShelf == b.InShelf &&
+		a.AddedAt.Equal(b.AddedAt) &&
+		a.UpdatedAt.Equal(b.UpdatedAt) &&
+		a.LastReadAt.Equal(b.LastReadAt)
+}
+
 // SetProgress updates a book's reading position and recent-read timestamp.
 func (s *Store) SetProgress(item ShelfItem) (ShelfItem, error) {
 	item.BookID = strings.TrimSpace(item.BookID)
@@ -443,14 +617,23 @@ func (s *Store) ExportJSON() ([]byte, error) {
 // ImportJSON validates and merges a JSON backup, keeping entries with newer timestamps.
 func (s *Store) ImportJSON(data []byte) (importedItems, importedBookmarks int, err error) {
 	if len(data) > maxShelfImportSize {
-		return 0, 0, ErrPayloadTooLarge
+		return 0, 0, fmt.Errorf("%w: shelf backup exceeds %d MiB", ErrPayloadTooLarge, maxShelfImportSize>>20)
 	}
 	var exp ShelfExport
 	if err := json.Unmarshal(data, &exp); err != nil {
-		return 0, 0, fmt.Errorf("fq: invalid shelf export json: %w", err)
+		return 0, 0, fmt.Errorf("%w: %v", ErrNotShelfBackup, err)
+	}
+	// A book source export also carries "version": 1, so the items key is what
+	// tells a shelf backup apart; ExportJSON always writes it.
+	var keys struct {
+		Items json.RawMessage `json:"items"`
+	}
+	_ = json.Unmarshal(data, &keys)
+	if keys.Items == nil {
+		return 0, 0, fmt.Errorf("%w: no items field", ErrNotShelfBackup)
 	}
 	if exp.Version != shelfSchemaVersion {
-		return 0, 0, fmt.Errorf("fq: unsupported shelf export version %d", exp.Version)
+		return 0, 0, fmt.Errorf("%w: unsupported version %d", ErrNotShelfBackup, exp.Version)
 	}
 	if len(exp.Items) > maxShelfEntries || len(exp.Bookmarks) > maxShelfEntries {
 		return 0, 0, ErrPayloadTooLarge

@@ -231,6 +231,49 @@ func TestCloseToTray(t *testing.T) {
 	}
 }
 
+// #362: 缩到托盘时继续播放 keeps the video playing as the window goes to
+// the tray, where 切走窗口时 no longer pauses it; 最小化窗口时缩到托盘 leaves
+// a window 小窗 minimized alone. Both are kept across a restart.
+func TestTrayKeepsPlaying(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 3)}})
+	a.loadSettings(file)
+	tt := newTester(a)
+	tt.Frame()
+
+	a.closeToTray, a.trayKeepsPlaying, a.blurAction = true, true, blurPause
+	if !a.keepInTray() || a.paused {
+		t.Fatalf("closed to the tray, keeping on: kept %v, paused %v", a.closeToTray, a.paused)
+	}
+	a.inTray = true // as hideToTray leaves it
+	a.leftApp()
+	if a.paused {
+		t.Fatal("in the tray, 切走窗口时 paused the video")
+	}
+	a.inTray = false
+
+	a.minimizeToTray = true
+	a.pipOn = true
+	a.minimizedToTray() // 小窗 minimized the window
+	if a.inTray || a.paused {
+		t.Fatalf("小窗's minimize: in the tray %v, paused %v", a.inTray, a.paused)
+	}
+	a.pipOn = false
+
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(file)
+	if !next.minimizeToTray || !next.trayKeepsPlaying {
+		t.Fatalf("read back: minimize to tray %v, keep playing %v", next.minimizeToTray, next.trayKeepsPlaying)
+	}
+
+	a.trayKeepsPlaying = false
+	if !a.keepInTray() || !a.paused {
+		t.Fatal("closed to the tray, keeping off: the video plays on")
+	}
+}
+
 // ⌘= and ⌘- step 界面大小 up and down, ⌘0 puts it back, and the view lays
 // out in the zoomed size; the choice is kept across a restart (#37).
 func TestUIScale(t *testing.T) {
@@ -296,6 +339,44 @@ func TestSearchFromLiveTab(t *testing.T) {
 	a.search("王者荣耀")
 	if p := a.cur(); p.title != "直播搜索：王者荣耀" || !p.isLiveOnly() || p.verifyPath != dy.SearchLiveVerifyPath("王者荣耀") {
 		t.Fatalf("opened %q liveOnly=%v", p.title, p.isLiveOnly())
+	}
+}
+
+// A search opens on 综合, as Douyin's own does; its select atop picks 视频,
+// which searches anew and is kept for the next search and run (#358). The
+// client is offline: every request fails at once.
+func TestSearchTab(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dt := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = dt })
+	http.DefaultTransport = &http.Transport{Proxy: func(*http.Request) (*url.URL, error) { return nil, errors.New("offline") }}
+	c, _ := dy.New()
+	a := withRoots(&app{c: c, pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 64), settingsFile: t.TempDir() + "/settings.json"})
+	a.search("庆余年")
+	if p := a.cur(); p.verifyPath != dy.SearchGeneralVerifyPath("庆余年") {
+		t.Fatalf("opened on %q", p.verifyPath)
+	}
+	tt := newTester(a)
+	tt.Frame()
+	shot(t, tt, "search-tab.png")
+	for _, label := range []string{"搜索分类", "视频"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%s: %v; %q", label, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	if p := a.cur(); !a.searchVideos || p.verifyPath != dy.SearchVerifyPath("庆余年") {
+		t.Fatalf("视频 picked: searchVideos=%v, %q", a.searchVideos, p.verifyPath)
+	}
+	a.search("猫")
+	if p := a.cur(); p.verifyPath != dy.SearchVerifyPath("猫") {
+		t.Fatalf("next search on %q", p.verifyPath)
+	}
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	if !next.searchVideos {
+		t.Fatal("视频 not kept")
 	}
 }
 
@@ -2985,15 +3066,31 @@ func TestDanmakuPlaybackSpeedCompensationAndStyleControls(t *testing.T) {
 	if !a.dmSettingsOpen {
 		t.Fatal("弹幕设置 popover did not open")
 	}
-	for _, label := range []string{"速度：0.75x", "字号：大", "字重：粗体", "描边：45°投影", "不透明度：75%", "显示区域：满屏"} {
+	for _, label := range []string{"字重：粗体", "描边：45°投影"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("click %s: %v (texts=%q)", label, err, tt.Texts())
 		}
 		tt.Frame()
 	}
+	// The sliders take any value between their ends (#349): clicked at a
+	// fraction of the track, past where the old steps stopped.
+	for _, s := range []struct {
+		label string
+		frac  float32
+	}{{"弹幕速度", 1.0 / 6}, {"弹幕字号", 0.45}, {"弹幕不透明度", 1.0 / 9}, {"弹幕显示区域", 1}} {
+		r, ok := tt.Find(s.label)
+		if !ok {
+			t.Fatalf("no slider %s (texts=%q)", s.label, tt.Texts())
+		}
+		tt.ClickAt(r.X+6+(r.W-12)*s.frac, r.Y+r.H/2)
+		tt.Frame()
+	}
 	got := a.danmakuStyle()
-	if got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightNormal || got.Stroke != dmStrokeShadow || got.Opacity != 0.75 || got.Area != 1 {
+	if got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightNormal || got.Stroke != dmStrokeShadow || got.Opacity != 0.2 || got.Area != 1 {
 		t.Fatalf("style after clicks: %+v", got)
+	}
+	if !tt.HasText("0.75x") || !tt.HasText("20%") || !tt.HasText("100%") || !tt.HasText("21") {
+		t.Fatalf("the values beside the sliders: %q", tt.Texts())
 	}
 
 	// Verify stroke paints dark outline pixels on a bright background and

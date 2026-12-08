@@ -279,8 +279,18 @@ func (b *biliApp) initImages(a *app) {
 		im.cacheDir = filepath.Join(a.cacheDir, "bili-covers")
 	}
 	im.releasePixels = a.win != nil
+	im.keep, im.budget = biliPictureKeep, biliPictureBudget
 	b.img = im
 }
+
+// MyBili keeps more pictures than the other modes' default (keepPictures,
+// pictureBudget): its 首页 shows some 30 covers of 672x378, about 1 MB each,
+// which beyond the default would all go while a video's page shows, to be
+// decoded again, one after another, on the way back (#349).
+const (
+	biliPictureKeep   = 200
+	biliPictureBudget = 80 << 20
+)
 
 func (b *biliApp) top() *biliPage {
 	if b == nil || len(b.stack) == 0 {
@@ -369,34 +379,55 @@ func (a *app) biliSelectRoot(root biliRootKind) {
 		b.stack = nil
 	}
 	if b.root == root {
-		// Re-clicking active root triggers a fresh batch.
-		if b.hotFailed {
-			b.hotFailed = false
-			a.biliLoadHotSearch()
-		}
-		switch root {
-		case biliRootHome:
-			a.biliRefreshHome(b.partitionID)
-		case biliRootDynamic:
-			a.biliLoadDynamic(true)
-		case biliRootPopular:
-			a.biliLoadPopular(true)
-		case biliRootRank:
-			a.biliLoadRank(b.rankRID)
-		case biliRootPGC:
-			a.biliLoadPGCActive(true)
-		case biliRootLive:
-			a.biliLoadLiveLobby(true)
-		case biliRootMine:
-			if b.mine != nil {
-				b.mine.resetAll()
-				a.biliEnsureMineLoaded()
-			}
-		}
+		a.biliRefreshRoot(b) // re-clicking the active root fetches a fresh batch
 		return
 	}
 	b.root = root
 	a.biliEnsureActiveLoaded()
+}
+
+// biliRefreshRoot fetches the root tab showing anew, as re-clicking it does.
+func (a *app) biliRefreshRoot(b *biliApp) {
+	if b.hotFailed {
+		b.hotFailed = false
+		a.biliLoadHotSearch()
+	}
+	switch b.root {
+	case biliRootHome:
+		a.biliRefreshHome(b.partitionID)
+	case biliRootDynamic:
+		a.biliLoadDynamic(true)
+	case biliRootPopular:
+		a.biliLoadPopular(true)
+	case biliRootRank:
+		a.biliLoadRank(b.rankRID)
+	case biliRootPGC:
+		a.biliLoadPGCActive(true)
+	case biliRootLive:
+		a.biliLoadLiveLobby(true)
+	case biliRootMine:
+		if b.mine != nil {
+			b.mine.resetAll()
+			a.biliEnsureMineLoaded()
+		}
+	}
+}
+
+// biliRefreshKey is F5 (#351): the root tab or the search results showing
+// load anew. A video or a live room is not reloaded under the viewer.
+func (a *app) biliRefreshKey() {
+	b := a.bili
+	if b == nil || b.svc == nil {
+		return
+	}
+	switch top := b.top(); {
+	case top == nil:
+		a.biliRefreshRoot(b)
+	case top.kind == biliPageSearch:
+		a.biliLoadActiveSearchTab(top, true)
+	case top.kind == biliPageSpace && top.space != nil:
+		a.biliLoadSpaceVideos(top.space, true)
+	}
 }
 
 // biliOpenMineTab navigates directly to a specific personal library tab

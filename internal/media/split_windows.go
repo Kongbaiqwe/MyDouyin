@@ -54,6 +54,8 @@ type splitAudio struct {
 	// that its sound then stood splitMute while the picture played (#259).
 	playAt  time.Time
 	stalled bool
+	// resumed watches the sound come back after a long pause (#347).
+	resumed resumeWatch
 }
 
 const (
@@ -109,12 +111,17 @@ func (s *splitAudio) syncLocked(l *Live, v time.Duration) {
 			return // the sound finished before the video looped
 		}
 		// Resumed where it paused, it goes on; after a seek, from there.
-		if d > splitResync || d < -splitResync {
+		sought := d > splitResync || d < -splitResync
+		if sought {
 			s.seek(v, now)
 		}
 		s.setSpeed(l.speed)
 		s.p.Play()
+		s.resumed.resume(now, v, s.p.Position(), sought)
 		return
+	}
+	if line := s.resumed.report(now, v, s.p.Position()); line != "" {
+		log.Print(line)
 	}
 	if a := s.p.Position(); a != s.lastA {
 		s.lastA, s.lastAAt = a, now
@@ -138,6 +145,7 @@ func (s *splitAudio) syncLocked(l *Live, v time.Duration) {
 
 func (s *splitAudio) seek(v time.Duration, now time.Time) {
 	VideoDiagf("split sound to %v from %v", v, s.p.Position())
+	s.resumed.sought()
 	s.p.Seek(v)
 	s.seekAt = now
 	s.lastA, s.lastAAt = s.p.Position(), time.Time{}

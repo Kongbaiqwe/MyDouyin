@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/dy"
+	"douyin/internal/hub"
 	"douyin/internal/media"
 )
 
@@ -162,7 +164,7 @@ type biliPlayer struct {
 	pgcStatus   bili.PGCUserStatus
 	pgcStatusIn bool
 	pgcStarted  bool
-	pgcHint     biliPGCHint
+	resumeHint  biliResumeHint
 	// 追番 / 追剧 sent and not yet answered (#301); pgcStatus.Follow is
 	// what the button shows.
 	pgcFollowBusy bool
@@ -196,7 +198,6 @@ type biliPlayer struct {
 	dmSettingsOpen bool
 	subtitleOpen   bool
 	coinOpen       bool
-	shareOpen      bool // 分享's menu (#309)
 
 	drawerOpen bool
 	drawerW    float32 // the side panel's width as last drawn, which sizes its covers
@@ -620,13 +621,24 @@ func (a *app) biliOpenVideo(v bili.Video) {
 	a.biliOpenVideoAt(v, 0)
 }
 
+// biliOpenVideoAt opens v at resume; at 0, where this machine last left it
+// (#360), with 已为您定位到上次播放 over the picture.
 func (a *app) biliOpenVideoAt(v bili.Video, resume time.Duration) {
 	if strings.TrimSpace(v.BVID) == "" {
 		return
 	}
 	b := a.ensureBili()
-	a.biliReleasePlayer()
+	a.biliReleasePlayer() // records where the video playing stopped, which may be v
 	a.biliReleaseLive()
+	var hint biliResumeHint
+	if resume <= 0 {
+		if it, ok := a.hub.Get(hub.Bili, v.BVID); ok {
+			if cid, at, ok := biliVideoResume(it); ok {
+				v.CID = cmp.Or(cid, v.CID)
+				resume, hint = at, biliResumeHint{cid: v.CID, at: at, pending: true}
+			}
+		}
+	}
 
 	bp := &biliPlayer{
 		video:        v,
@@ -634,6 +646,7 @@ func (a *app) biliOpenVideoAt(v bili.Video, resume time.Duration) {
 		drawerTab:    biliDrawerTabComments,
 		activeSubIdx: -1,
 		resume:       max(0, resume),
+		resumeHint:   hint,
 		comments:     newBiliCommentFeed(v.AID),
 	}
 	p := &biliPage{
@@ -659,6 +672,21 @@ func (a *app) biliOpenVideoAt(v bili.Video, resume time.Duration) {
 	if v.AID > 0 {
 		a.biliLoadComments(bp.comments, false)
 	}
+}
+
+// biliResumeMin is how far into a video it has to have been played for
+// opening it again to pick up there: a glance at its start does not count.
+const biliResumeMin = 10 * time.Second
+
+// biliVideoResume is where a video picks up from its record on this
+// machine's timeline: its part (cid, 0 when the record predates parts) and
+// the place. ok is false when it starts over: played less than
+// biliResumeMin, or to within pgcWatchedMargin of its end.
+func biliVideoResume(it hub.Item) (cid int64, at time.Duration, ok bool) {
+	if it.Live || it.Progress < biliResumeMin || it.Duration > 0 && it.Progress >= it.Duration-pgcWatchedMargin {
+		return 0, 0, false
+	}
+	return it.Ref, it.Progress, true
 }
 
 func (a *app) biliLoadDetail(bp *biliPlayer) {
@@ -1592,7 +1620,7 @@ func (a *app) biliPlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 		row.Children(func() {
 			a.biliStage(c, b, bp, false)
 			if bp.drawerOpen {
-				a.theaterSide(c, "bili-theater-drawer", sideW(winW), func() { a.biliDrawer(c, b, bp, sideW(winW), false) })
+				a.theaterSide(c, "bili-theater-drawer", a.biliDrawerSideW(winW), func() { a.biliDrawer(c, b, bp, a.biliDrawerSideW(winW), false) })
 			}
 		})
 		return
@@ -1607,7 +1635,7 @@ func (a *app) biliPlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 			})
 			// Right sidebar: 详情 / 选集 / 评论 / 推荐 / 弹幕 on one tab line (#295).
 			if bp.drawerOpen {
-				a.biliDrawer(c, b, bp, sideW(winW), true)
+				a.biliDrawer(c, b, bp, a.biliDrawerSideW(winW), true)
 			}
 		})
 		return
@@ -1635,7 +1663,7 @@ func (a *app) biliPlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 
 		// Right Sidebar Column: UP Card / Bangumi Card -> 选集 / 评论 / 相关推荐 / 弹幕
 		if bp.drawerOpen {
-			a.biliDrawer(c, b, bp, sideW(winW), false)
+			a.biliDrawer(c, b, bp, a.biliDrawerSideW(winW), false)
 		}
 	})
 }
@@ -1867,7 +1895,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 	box.Children(func() {
 		picture := ui.Box(c.Key("bili-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 		if !a.pipOn {
-			picture.HandleInput(a.videoInput(a.biliTogglePlay))
+			picture.HandleInput(a.biliPictureInput(bp))
 		}
 
 		bounds := box.Bounds()
@@ -1876,9 +1904,10 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		overBar := over && bounds.H > 0 && (py >= bounds.H-72 || a.overVideoRotation(px, py, bounds, rotationVODBottom))
 		overOverlay := over && !a.clear && bp.hud.overlayHovered
 		pinned := bp.paused || bp.dragging || (bp.loading && !a.clear) || bp.errMsg != "" ||
-			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.shareOpen || bp.favOpen || overBar || overOverlay ||
+			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.favOpen || overBar || overOverlay ||
 			bp.sponsor.menuOpen || bp.sponsor.hovered
 		wantControls, hideIn := bp.hud.wantClear(bp.stageKey(), now, px, py, over, pinned, a.clear) // 清屏: the next part shows no bars (#330)
+		a.clearStage = true
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -1919,7 +1948,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		a.biliTick(bp, at, dur)
 
 		if !a.clear && !a.pipOn { // 小窗 flies them meanwhile
-			top, height := biliPictureBand(bp.pl.vp, bounds)
+			top, height := a.danmakuBand(bp.pl.vp, bounds)
 			ui.Box(c.Key("bili-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, "bili-danmaku-layer", !bp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
 					if overBar || bp.hud.overlayHovered {
@@ -1936,7 +1965,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		a.biliStageStatusOverlay(c, bp)
 		a.stageIndicator(c)
 		a.biliSponsorOverlay(c, bp, at, wantControls)
-		a.biliPGCHintOverlay(c, bp, wantControls)
+		a.biliResumeHintOverlay(c, bp, wantControls)
 		subBottom := onOff(wantControls, float32(78), 28)
 		hasNative := bp.activeSubIdx >= 0 && len(bp.subCues) > 0
 		if !a.syncAndDrawAISubtitle(c, "bili", bp.aiSubSource(), at, bp.paused, hasNative, subBottom, bounds.H) {
@@ -1980,6 +2009,17 @@ func (a *app) biliMiniProgress(c *ui.Context, bp *biliPlayer, dur time.Duration,
 			p.Fill(r, ui.RGBA(255, 255, 255, 0.25), 0)
 			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * f, H: r.H}, accent, 0)
 		})
+}
+
+// danmakuBand is the rows of a stage bullet comments fly in: the picture's
+// (biliPictureBand), or with 占上方黑边 (#349) from the stage's top edge to
+// the picture's foot, so that the bar above the picture takes them first.
+func (a *app) danmakuBand(vp videoPlayer, stage ui.Rect) (top, height float32) {
+	top, height = biliPictureBand(vp, stage)
+	if a.dmOverBars {
+		return 0, top + height
+	}
+	return top, height
 }
 
 // biliPictureBand is the rows of a stage the video's picture takes, fitted
@@ -2110,7 +2150,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 	}
 	hasPrev, hasNext, hasMulti := bp.episodeNav()
 	winW, _ := a.roomSize(c)
-	fit := a.fitFor(c, bp.pl.vp, w, biliBarBase, a.drawerPanel(&bp.drawerOpen, sideW(winW)))
+	fit := a.fitFor(c, bp.pl.vp, w, biliBarBase, a.drawerPanel(&bp.drawerOpen, a.biliDrawerSideW(winW)))
 	// 收起栏 / 展开栏 only in 网页全屏 and 全屏, as YouTube's (#296): elsewhere the
 	// panel's × closes it and the bar under the video opens it again.
 	show := fitBar(w-fit.width(), biliBarBase, []float32{
@@ -2161,7 +2201,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 			}
 			if show[biliBarDanmakuSet] {
 				a.danmakuSettingsButton(c, "bili-dm-set", &bp.dmSettingsOpen, func() {
-					bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.subtitleOpen, bp.coinOpen, bp.shareOpen = false, false, false, false, false, false
+					bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false
 				})
 			}
 
@@ -2401,7 +2441,7 @@ func (a *app) biliQualityMenu(c *ui.Context, bp *biliPlayer) {
 	if btn.Clicked() {
 		bp.qualityOpen = !bp.qualityOpen
 		if bp.qualityOpen {
-			bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.shareOpen = false, false, false, false, false, false
+			bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false
 		}
 	}
 	barMenu(c, "bili-quality-menu", btn, &bp.qualityOpen, 154, func() {
@@ -2424,7 +2464,7 @@ func (a *app) biliSpeedMenu(c *ui.Context, bp *biliPlayer) {
 	if btn.Clicked() {
 		bp.speedOpen = !bp.speedOpen
 		if bp.speedOpen {
-			bp.qualityOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.shareOpen = false, false, false, false, false, false
+			bp.qualityOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false
 		}
 	}
 	barMenu(c, "bili-speed-menu", btn, &bp.speedOpen, 84, func() {
@@ -2447,7 +2487,7 @@ func (a *app) biliVolumeButton(c *ui.Context, bp *biliPlayer) {
 	if btn.Clicked() {
 		bp.volumeOpen = !bp.volumeOpen
 		if bp.volumeOpen {
-			bp.qualityOpen, bp.speedOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.shareOpen = false, false, false, false, false, false
+			bp.qualityOpen, bp.speedOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false
 		}
 	}
 	barMenu(c, "bili-volume-menu", btn, &bp.volumeOpen, 48, func() {
@@ -2644,6 +2684,9 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 	}
 	drawer := a.panelWidth(ui.Column(c.Key("bili-drawer")).MinHeight(0).Radius(12).Clip(), sideW)
 	drawer.Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+		if !a.commentsBelow {
+			sideResizer(c, "bili-drawer-resizer", "侧栏宽度分隔条", &a.biliDrawerW, sideW)
+		}
 		if !immersive {
 			a.biliClassicDrawerHead(c, b, bp)
 			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
@@ -3113,4 +3156,129 @@ func (a *app) biliRelatedDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 			a.biliOpenVideo(v)
 		}
 	}).Grow(1).Padding(4, 8, 12, 8)
+}
+
+// biliRightAction is what a right click on MyBili's picture does (#361).
+type biliRightAction string
+
+const (
+	biliRightNone     biliRightAction = ""
+	biliRightComments biliRightAction = "comments"
+	biliRightBack     biliRightAction = "back"
+	biliRightHome     biliRightAction = "home"
+)
+
+// biliRightActions are the actions 设置 offers, in its order.
+var biliRightActions = []struct {
+	value biliRightAction
+	label string
+}{
+	{biliRightNone, "无"},
+	{biliRightComments, "开关评论区"},
+	{biliRightBack, "返回上一页"},
+	{biliRightHome, "回到首页"},
+}
+
+func parseBiliRightAction(s string) biliRightAction {
+	for _, r := range biliRightActions {
+		if string(r.value) == s {
+			return r.value
+		}
+	}
+	return biliRightNone
+}
+
+// biliRightDoubleWait is how long a right click waits for a second one when
+// a double click does something else: the systems' double-click time.
+const biliRightDoubleWait = 500 * time.Millisecond
+
+// biliPictureInput is the picture's: a click plays or pauses and a double
+// click goes full screen, as on every player; a right click and a right
+// double click do what 设置 chose (#361). Without a double-click action a
+// right click acts at once; with none at all the picture leaves it alone.
+func (a *app) biliPictureInput(bp *biliPlayer) func(ui.InputEvent) bool {
+	left := a.videoInput(a.biliTogglePlay)
+	return func(ev ui.InputEvent) bool {
+		if ev.Button != 1 || ev.Kind != ui.InputPointerDown && ev.Kind != ui.InputPointerUp {
+			return left(ev)
+		}
+		single, double := a.biliRight[0], a.biliRight[1]
+		if single == biliRightNone && double == biliRightNone {
+			return false
+		}
+		if ev.Kind == ui.InputPointerUp && !ev.Canceled {
+			a.biliRightGen++
+			switch {
+			case ev.Clicks == 2 && double != biliRightNone:
+				a.biliRightDo(bp, double)
+			case ev.Clicks > 1 && double != biliRightNone: // a third click
+			case double == biliRightNone:
+				a.biliRightDo(bp, single)
+			default:
+				gen := a.biliRightGen
+				time.AfterFunc(biliRightDoubleWait, func() {
+					a.post(func() {
+						if a.biliRightGen == gen {
+							a.biliRightDo(bp, single)
+						}
+					})
+				})
+			}
+		}
+		return true
+	}
+}
+
+// biliRightDo does act over bp, if bp still plays.
+func (a *app) biliRightDo(bp *biliPlayer, act biliRightAction) {
+	if !a.biliPlaying() || a.bili.player != bp {
+		return
+	}
+	switch act {
+	case biliRightComments:
+		bp.toggleComments()
+	case biliRightBack, biliRightHome:
+		if a.theater || a.fullScreen() {
+			a.setFullScreen(false)
+		}
+		if act == biliRightBack {
+			a.biliPop()
+			return
+		}
+		b := a.bili
+		a.biliStopPlayer()
+		a.biliStopLive()
+		b.stack, b.root = nil, biliRootHome
+		a.biliEnsureActiveLoaded()
+	}
+}
+
+// biliDrawerSideW is how wide a video's side panel is in a window winW
+// wide: as its edge was dragged (#349), short of taking the video's
+// theaterVideoW, else sideW's, which follows the window.
+func (a *app) biliDrawerSideW(winW float32) float32 {
+	if a.biliDrawerW <= 0 {
+		return sideW(winW)
+	}
+	return max(commentsMinW, min(a.biliDrawerW, commentsMaxW, winW-48-theaterVideoW))
+}
+
+// biliToggleDrawer opens or closes the side panel of the video or live room
+// playing, as 展开栏 / 收起栏 does (#349).
+func (a *app) biliToggleDrawer() {
+	switch {
+	case a.biliPlaying() && a.bili.player != nil:
+		a.bili.player.drawerOpen = !a.bili.player.drawerOpen
+	case a.biliLivePlaying() && a.bili.live != nil:
+		a.bili.live.drawerOpen = !a.bili.live.drawerOpen
+	}
+}
+
+// toggleComments opens the side panel on 评论, or closes it showing them.
+func (bp *biliPlayer) toggleComments() {
+	if bp.drawerOpen && bp.drawerTab == biliDrawerTabComments {
+		bp.drawerOpen = false
+		return
+	}
+	bp.drawerOpen, bp.drawerTab = true, biliDrawerTabComments
 }

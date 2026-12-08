@@ -80,15 +80,23 @@ type settings struct {
 	CommentsWidth        float32            `json:"commentsWidth,omitempty"`  // 抖音's comments' width beside the video, as its divider left it; 0 for the default (#226)
 	DockLabels           bool               `json:"dockLabels,omitempty"`     // 侧栏显示文字: each dock entry's name under its icon (#151)
 	DockAway             bool               `json:"dockAway,omitempty"`
-	UIScale              float32            `json:"uiScale,omitempty"`   // 界面大小, one of uiScales; 0 for 100%
-	YTQuality            int                `json:"ytQuality,omitempty"` // MyYouTube's 固定画质, a height of ytQualities; 0 for 自动 (#128)
-	YTTheater            bool               `json:"ytTheater,omitempty"` // MyYouTube opens videos in 剧场 (#130)
-	AISub                *aisub.Config      `json:"aiSub,omitempty"`     // AI 实时字幕用户自填接口配置
-	AISubAuto            bool               `json:"aiSubAuto,omitempty"` // 无自带字幕时自动启用 AI 字幕
-	Lang                 string             `json:"lang,omitempty"`      // 界面语言: "" for Chinese, "en" for English (#228)
+	UIScale              float32            `json:"uiScale,omitempty"`          // 界面大小, one of uiScales; 0 for 100%
+	YTQuality            int                `json:"ytQuality,omitempty"`        // MyYouTube's 固定画质, a height of ytQualities; 0 for 自动 (#128)
+	YTTheater            bool               `json:"ytTheater,omitempty"`        // MyYouTube opens videos in 剧场 (#130)
+	AISub                *aisub.Config      `json:"aiSub,omitempty"`            // AI 实时字幕用户自填接口配置
+	AISubAuto            bool               `json:"aiSubAuto,omitempty"`        // 无自带字幕时自动启用 AI 字幕
+	Lang                 string             `json:"lang,omitempty"`             // 界面语言: "" for Chinese, "en" for English (#228)
+	SearchVideos         bool               `json:"searchVideos,omitempty"`     // 抖音 searches 视频 only, not 综合 (#358)
+	DanmakuMergeText     bool               `json:"danmakuMergeText,omitempty"` // the count as 来了(12) in the comment's white (#349)
+	DanmakuOverBars      bool               `json:"danmakuOverBars,omitempty"`  // comments take the black bar above the picture (#349)
+	MinimizeToTray       bool               `json:"minimizeToTray,omitempty"`   // 最小化窗口时缩到托盘 (#362)
+	TrayKeepsPlaying     bool               `json:"trayPlaying,omitempty"`      // 缩到托盘时继续播放 rather than pause (#362)
+	BiliDrawerWidth      float32            `json:"biliDrawerWidth,omitempty"`  // MyBili video's side panel's, as its edge left it; 0 for the default (#349)
 
 	BiliGridDensity string `json:"biliGridDensity,omitempty"` // MyBili feed card density: "", "medium", or "compact"
 	BiliWatchLayout string `json:"biliWatchLayout,omitempty"` // MyBili watch page layout: "" (classic wide) or "immersive"
+	BiliRightClick  string `json:"biliRightClick,omitempty"`  // a right click on the picture: a biliRightAction, "" for none (#361)
+	BiliRightDouble string `json:"biliRightDouble,omitempty"` // a right double click on it
 
 	// 空降助手 (#278): off with no server until the user fills one in, and
 	// each category's policy where not its default.
@@ -108,7 +116,9 @@ type settings struct {
 	FQSidecarAllowRemote bool   `json:"fqSidecarAllowRemote,omitempty"`
 	FQSidecarChapterPath string `json:"fqSidecarChapterPath,omitempty"`
 
-	HGViewHintSeen bool `json:"hgViewingHintSeen,omitempty"`
+	HGViewHintSeen bool               `json:"hgViewingHintSeen,omitempty"`
+	FQTTS          *fqTTSSettingsJSON `json:"fqTTS,omitempty"`
+
 	// KeyBindings are the shortcuts bound to other keys than their defaults,
 	// by keyAction id, as "speedUp": "Shift+Period"; "" for none.
 	KeyBindings map[string]string `json:"keyBindings,omitempty"`
@@ -160,6 +170,7 @@ func (s settings) equal(other settings) bool {
 	return s.AutoNext == other.AutoNext &&
 		s.ReverseNext == other.ReverseNext &&
 		s.FollowLatest == other.FollowLatest &&
+		s.SearchVideos == other.SearchVideos &&
 		s.SkipLive == other.SkipLive &&
 		s.SkipAds == other.SkipAds &&
 		s.LoudnessNorm == other.LoudnessNorm &&
@@ -171,6 +182,8 @@ func (s settings) equal(other settings) bool {
 		s.DanmakuOpacity == other.DanmakuOpacity &&
 		s.DanmakuArea == other.DanmakuArea &&
 		eqBoolPtr(s.DanmakuMerge, other.DanmakuMerge, true) &&
+		s.DanmakuMergeText == other.DanmakuMergeText &&
+		s.DanmakuOverBars == other.DanmakuOverBars &&
 		slices.Equal(s.DanmakuBlock, other.DanmakuBlock) &&
 		s.Quality == other.Quality &&
 		s.LiveQuality == other.LiveQuality &&
@@ -199,12 +212,17 @@ func (s settings) equal(other settings) bool {
 		s.ExtPlayerID == other.ExtPlayerID &&
 		s.ExtPlayerPath == other.ExtPlayerPath &&
 		s.ExtPlayerArgs == other.ExtPlayerArgs &&
+		s.MinimizeToTray == other.MinimizeToTray &&
+		s.TrayKeepsPlaying == other.TrayKeepsPlaying &&
 		s.BlurAction == other.BlurAction &&
+		s.BiliRightClick == other.BiliRightClick &&
+		s.BiliRightDouble == other.BiliRightDouble &&
 		s.KeepOverlays == other.KeepOverlays &&
 		s.ClearScreen == other.ClearScreen &&
 		s.CommentsBelow == other.CommentsBelow &&
 		s.CommentsHeight == other.CommentsHeight &&
 		s.CommentsWidth == other.CommentsWidth &&
+		s.BiliDrawerWidth == other.BiliDrawerWidth &&
 		s.DockLabels == other.DockLabels &&
 		s.HGDataDir == other.HGDataDir &&
 		s.ProxyURL == other.ProxyURL &&
@@ -236,6 +254,7 @@ func (s settings) equal(other settings) bool {
 		strings.TrimSpace(s.FQSidecarURL) == strings.TrimSpace(other.FQSidecarURL) &&
 		s.FQSidecarAllowRemote == other.FQSidecarAllowRemote &&
 		strings.TrimSpace(s.FQSidecarChapterPath) == strings.TrimSpace(other.FQSidecarChapterPath) &&
+		eqFQTTSSettings(s.FQTTS, other.FQTTS) &&
 		maps.Equal(s.KeyBindings, other.KeyBindings)
 }
 
@@ -273,6 +292,7 @@ func (a *app) loadSettings(file string) {
 	}
 	a.autoNext, a.dmOff, a.quality, a.liveQuality = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality
 	a.upd.auto = s.AutoUpdate
+	a.reverseNext, a.followLatest, a.searchVideos = s.ReverseNext, s.FollowLatest, s.SearchVideos
 	a.setSkipLive(s.SkipLive)
 	a.setSkipAds(s.SkipAds)
 	a.setDanmakuStyle(danmakuStyle{
@@ -284,6 +304,8 @@ func (a *app) loadSettings(file string) {
 		Area:    s.DanmakuArea,
 	})
 	a.dmMergeOff = s.DanmakuMerge != nil && !*s.DanmakuMerge
+	a.dmMergeText = s.DanmakuMergeText
+	a.dmOverBars = s.DanmakuOverBars
 	a.setDanmakuBlock(s.DanmakuBlock)
 	a.theme = s.Theme
 	a.mode = parseStoredAppMode(raw.Mode)
@@ -330,12 +352,15 @@ func (a *app) loadSettings(file string) {
 	a.subSize = s.SubtitleSize
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
 	a.closeToTray = s.CloseToTray
+	a.minimizeToTray, a.trayKeepsPlaying = s.MinimizeToTray, s.TrayKeepsPlaying
 	if slices.ContainsFunc(blurActions, func(b struct{ value, label string }) bool { return b.value == s.BlurAction }) {
 		a.blurAction = s.BlurAction
 	}
+	a.biliRight = [2]biliRightAction{parseBiliRightAction(s.BiliRightClick), parseBiliRightAction(s.BiliRightDouble)}
 	a.keepOverlay = s.KeepOverlays
 	a.setClear(s.ClearScreen)
 	a.commentsBelow, a.commentsH, a.commentsW = s.CommentsBelow, max(0, s.CommentsHeight), max(0, s.CommentsWidth)
+	a.biliDrawerW = max(0, s.BiliDrawerWidth)
 	a.dockLabels, a.dockAwayWhilePlaying = s.DockLabels, s.DockAway
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
@@ -369,6 +394,7 @@ func (a *app) loadSettings(file string) {
 	a.fqSidecarURL = strings.TrimSpace(s.FQSidecarURL)
 	a.fqSidecarAllowRemote = s.FQSidecarAllowRemote
 	a.fqSidecarChapterPath = strings.TrimSpace(s.FQSidecarChapterPath)
+	a.applyFQTTSSettings(s.FQTTS)
 	a.applyTikTokRegion(s.TikTokRegion)
 	if s.ProxyURL != "" {
 		if err := a.applyProxySetting(s.ProxyURL); err != nil {
@@ -431,68 +457,76 @@ func (a *app) currentWithFlags(flags *settingsFlags) settings {
 	}
 	modeOrder, hiddenModes := a.modes.names()
 	return settings{
-		AutoNext:       a.autoNext,
-		ReverseNext:    a.reverseNext,
-		FollowLatest:   a.followLatest,
-		SkipLive:       a.skipLive,
-		SkipAds:        a.skipAds,
-		LoudnessNorm:   a.loudnessNorm,
-		Danmaku:        !a.dmOff,
-		DanmakuSpeed:   dm.Speed,
-		DanmakuSize:    dm.Size,
-		DanmakuWeight:  dm.Weight,
-		DanmakuStroke:  dm.Stroke,
-		DanmakuOpacity: dm.Opacity,
-		DanmakuArea:    dm.Area,
-		DanmakuMerge:   dmMerge,
-		DanmakuBlock:   a.dmBlock,
-		Quality:        a.quality,
-		LiveQuality:    a.liveQuality,
-		Volume:         a.volume,
-		ModeSpeeds:     a.modeSpeeds(),
-		SpeedStep:      a.playSpeedStep(),
-		KeyBindings:    a.keyOverrides,
-		Muted:          a.muted,
-		AutoUpdate:     a.upd.auto,
-		Theme:          a.theme,
-		Mode:           a.mode.String(),
-		HGDirect:       &flags.hgDirect,
-		HGViewHintSeen: a.hgViewingHintSeen,
-		StartPage:      a.launchPage,
-		ModeOrder:      modeOrder,
-		HiddenModes:    hiddenModes,
-		EdgeDockOff:    a.dockOff,
-		HGSignerURL:    strings.TrimSpace(a.hgSignerURL),
-		HGSignerToken:  strings.TrimSpace(a.hgSignerToken),
-		HGFeedScope:    a.hgFeedScope,
-		HGDataDir:      a.hgConfiguredDataDir(),
-		HGNextSeason:   nextSeason,
-		HGSourceReader: a.hgSourceReader,
-		HGDenseGrid:    a.hgDenseGrid,
-		ExtPlayerPath:  a.ext.path,
-		ExtPlayerID:    a.ext.id,
-		ExtPlayerArgs:  a.ext.args,
-		BlurAction:     a.blurAction,
-		KeepOverlays:   a.keepOverlay,
-		ClearScreen:    a.clear,
-		CommentsBelow:  a.commentsBelow,
-		CommentsHeight: a.commentsH,
-		CommentsWidth:  a.commentsW,
-		DockLabels:     a.dockLabels,
-		DockAway:       a.dockAwayWhilePlaying,
-		YTQuality:      a.ytQuality,
-		YTTheater:      a.ytTheater,
-		AISub:          aiSubCfg,
-		AISubAuto:      a.aiSub.autoEnable,
-		Lang:           uiLang(),
-		ProxyURL:       a.proxyURL,
-		TikTokRegion:   region,
-		Subtitles:      subs,
-		SubTranslate:   subTr,
-		SubtitleSize:   a.subSize,
-		SeeThrough:     a.seeThrough,
-		CloseToTray:    a.closeToTray,
-		UIScale:        onOff(a.uiScale == 1, 0, a.uiScale),
+		AutoNext:         a.autoNext,
+		ReverseNext:      a.reverseNext,
+		FollowLatest:     a.followLatest,
+		SkipLive:         a.skipLive,
+		SkipAds:          a.skipAds,
+		LoudnessNorm:     a.loudnessNorm,
+		Danmaku:          !a.dmOff,
+		DanmakuSpeed:     dm.Speed,
+		DanmakuSize:      dm.Size,
+		DanmakuWeight:    dm.Weight,
+		DanmakuStroke:    dm.Stroke,
+		DanmakuOpacity:   dm.Opacity,
+		DanmakuArea:      dm.Area,
+		DanmakuMerge:     dmMerge,
+		DanmakuBlock:     a.dmBlock,
+		Quality:          a.quality,
+		LiveQuality:      a.liveQuality,
+		Volume:           a.volume,
+		ModeSpeeds:       a.modeSpeeds(),
+		SpeedStep:        a.playSpeedStep(),
+		KeyBindings:      a.keyOverrides,
+		Muted:            a.muted,
+		AutoUpdate:       a.upd.auto,
+		Theme:            a.theme,
+		Mode:             a.mode.String(),
+		HGDirect:         &flags.hgDirect,
+		HGViewHintSeen:   a.hgViewingHintSeen,
+		StartPage:        a.launchPage,
+		ModeOrder:        modeOrder,
+		HiddenModes:      hiddenModes,
+		EdgeDockOff:      a.dockOff,
+		HGSignerURL:      strings.TrimSpace(a.hgSignerURL),
+		HGSignerToken:    strings.TrimSpace(a.hgSignerToken),
+		HGFeedScope:      a.hgFeedScope,
+		HGDataDir:        a.hgConfiguredDataDir(),
+		HGNextSeason:     nextSeason,
+		HGSourceReader:   a.hgSourceReader,
+		HGDenseGrid:      a.hgDenseGrid,
+		ExtPlayerPath:    a.ext.path,
+		ExtPlayerID:      a.ext.id,
+		ExtPlayerArgs:    a.ext.args,
+		BlurAction:       a.blurAction,
+		KeepOverlays:     a.keepOverlay,
+		ClearScreen:      a.clear,
+		CommentsBelow:    a.commentsBelow,
+		CommentsHeight:   a.commentsH,
+		CommentsWidth:    a.commentsW,
+		DockLabels:       a.dockLabels,
+		DockAway:         a.dockAwayWhilePlaying,
+		YTQuality:        a.ytQuality,
+		YTTheater:        a.ytTheater,
+		AISub:            aiSubCfg,
+		AISubAuto:        a.aiSub.autoEnable,
+		Lang:             uiLang(),
+		ProxyURL:         a.proxyURL,
+		TikTokRegion:     region,
+		Subtitles:        subs,
+		SubTranslate:     subTr,
+		SubtitleSize:     a.subSize,
+		SeeThrough:       a.seeThrough,
+		CloseToTray:      a.closeToTray,
+		UIScale:          onOff(a.uiScale == 1, 0, a.uiScale),
+		SearchVideos:     a.searchVideos,
+		DanmakuMergeText: a.dmMergeText,
+		DanmakuOverBars:  a.dmOverBars,
+		MinimizeToTray:   a.minimizeToTray,
+		TrayKeepsPlaying: a.trayKeepsPlaying,
+		BiliRightClick:   string(a.biliRight[0]),
+		BiliRightDouble:  string(a.biliRight[1]),
+		BiliDrawerWidth:  a.biliDrawerW,
 
 		BiliGridDensity: normalizeBiliGridDensity(a.biliGridDensity),
 		BiliWatchLayout: normalizeBiliWatchLayout(a.biliWatchLayout),
@@ -511,6 +545,7 @@ func (a *app) currentWithFlags(flags *settingsFlags) settings {
 		FQSidecarURL:         strings.TrimSpace(a.fqSidecarURL),
 		FQSidecarAllowRemote: a.fqSidecarAllowRemote,
 		FQSidecarChapterPath: strings.TrimSpace(a.fqSidecarChapterPath),
+		FQTTS:                a.exportFQTTSSettings(),
 	}
 }
 
@@ -900,6 +935,13 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.dmMergeOff = !merge
 				}
 			})
+			if merge {
+				row("合并计数样式", "彩色角标「来了×12」，或同色括号「来了(12)」", func() {
+					seg("dmMergeText", "合并计数样式", onOff(a.dmMergeText, "同色括号", "彩色角标"), []string{"彩色角标", "同色括号"}, func(v string) {
+						a.dmMergeText = v == "同色括号"
+					})
+				})
+			}
 			row("弹幕屏蔽词", "含以下词的弹幕不显示，仅保存在本机", func() {
 				ui.Row(c.Key("dmBlock-wrap")).Width(210).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
 					Background(pal.searchTint).Border(1, onOff(c.Focused(a.dmBlockBox), pal.focusBorder, pal.searchBorder)).Children(func() {
@@ -992,8 +1034,14 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.blurAction, a.blurResume, a.blurPip = blurActions[slices.Index(labels, v)].value, nil, false
 				})
 			})
-			row("关闭窗口时缩到托盘", "暂停视频并保留托盘图标，右键托盘退出", func() {
+			row("关闭窗口时缩到托盘", "保留托盘图标，点图标回到窗口，右键托盘退出", func() {
 				ui.Switch(c.Key("closeToTray"), &a.closeToTray).Label(tl("关闭窗口时缩到托盘"))
+			})
+			row("最小化窗口时缩到托盘", "最小化时也收进托盘；在托盘里不再按「切走窗口时」处理", func() {
+				ui.Switch(c.Key("minimizeToTray"), &a.minimizeToTray).Label(tl("最小化窗口时缩到托盘"))
+			})
+			row("缩到托盘时继续播放", "关闭或最小化到托盘后不暂停，适合听音乐", func() {
+				ui.Switch(c.Key("trayKeepsPlaying"), &a.trayKeepsPlaying).Label(tl("缩到托盘时继续播放"))
 			})
 			row("透明度", "窗口置顶和小窗时生效，也可按 "+seeThroughKeyName+" 或右键置顶按钮", func() {
 				tenths := math.Round(a.seeThrough * 10) // whole steps: a step of 0.1 snaps 0.7 down to 0.6
@@ -1018,6 +1066,23 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.hgNextSeasonOff = !nextSeason
 				}
 			})
+			for i, what := range [2]struct{ key, title, note string }{
+				{"biliRightClick", "B 站画面右键单击", "在 B 站视频画面上按一下鼠标右键"},
+				{"biliRightDouble", "B 站画面右键双击", "设了双击时，单击会稍等片刻确认不是双击"},
+			} {
+				row(what.title, what.note, func() {
+					labels, cur := make([]string, len(biliRightActions)), ""
+					for j, r := range biliRightActions {
+						labels[j] = r.label
+						if r.value == a.biliRight[i] {
+							cur = r.label
+						}
+					}
+					seg(what.key, what.title, cur, labels, func(v string) {
+						a.biliRight[i] = biliRightActions[slices.Index(labels, v)].value
+					})
+				})
+			}
 			sponsorPill := onOff(a.sponsor.ready(), "已开启", "未开启")
 			disclosure("sponsor", "B 站空降助手", "按社区标注跳过广告、片头片尾，兼容 SponsorBlock 协议", sponsorPill, a.sponsor.ready(), &a.settingsSponsorOpen, func() {
 				a.sponsorRows(c, row, seg)
@@ -1076,7 +1141,7 @@ func (a *app) settingsBody(c *ui.Context) {
 			a.hgCacheSettingsRow(c, row)
 		})
 		a.hgPreferenceSettings(c, group, row)
-		a.fqSettingsSection(c, group, row, seg)
+		a.fqSettingsSection(c, group, row, seg, disclosure)
 
 	case settingsKeys:
 		ui.Row(c.Key("keys-search-wrap")).Height(34).PaddingX(12).Gap(8).Radius(9).Margin(0, 0, 12, 0).AlignItems(ui.Center).

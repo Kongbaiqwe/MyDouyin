@@ -324,16 +324,14 @@ func (a *app) sideModeSwitcher(c *ui.Context) {
 // it is the main pane's while it plays nothing.
 func (a *app) sideModeItem(c *ui.Context, m appMode) {
 	beside, inMain := m == a.split.side, m == a.mode
-	mainPlaying := false
-	if inMain {
-		_, mainPlaying = a.playback(m)
-	}
+	mainPlaying := inMain && a.movable(m)
+	book := m == modeFanqie
 	sub := modeAbout[m].sub
 	switch {
 	case beside:
-		sub = "在副栏播放"
+		sub = onOff(book, "在副栏阅读", "在副栏播放")
 	case inMain && mainPlaying:
-		sub = "主栏在播 · 点这里放到副栏"
+		sub = onOff(book, "主栏在读 · 点这里放到副栏", "主栏在播 · 点这里放到副栏")
 	case inMain:
 		sub = "主栏在用"
 	}

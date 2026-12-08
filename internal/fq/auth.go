@@ -31,6 +31,10 @@ var allowedFanqieCookies = map[string]bool{
 	"passport_csrf_token":     true,
 	"passport_auth_status":    true,
 	"passport_auth_status_ss": true,
+	// Fallback CSRF cookie read by Fanqie's Passport web SDK.
+	"passport_csrf_token_default": true,
+	// secsdk CSRF session cookie issued by HEAD /ttwid/check/.
+	"csrf_session_id": true,
 }
 
 var authSessionCookies = map[string]bool{
@@ -411,6 +415,7 @@ func (a *AuthManager) VerifyWebSession(ctx context.Context) (AuthStatus, error) 
 	var env struct {
 		Code flexInt `json:"code"`
 		Data struct {
+			ID         flexString `json:"id"`
 			UserID     flexString `json:"user_id"`
 			UserIDCam  flexString `json:"userId"`
 			UID        flexString `json:"uid"`
@@ -431,7 +436,7 @@ func (a *AuthManager) VerifyWebSession(ctx context.Context) (AuthStatus, error) 
 	if err := json.Unmarshal(body, &env); err != nil {
 		return a.Status(), fmt.Errorf("fq: parse user info: %w", err)
 	}
-	uid := firstNonEmpty(env.Data.UserID.String(), env.Data.UserIDCam.String(), env.Data.UID.String())
+	uid := firstNonEmpty(env.Data.ID.String(), env.Data.UserID.String(), env.Data.UserIDCam.String(), env.Data.UID.String())
 	nick := firstNonEmpty(env.Data.Nickname, env.Data.NickName, env.Data.Name, env.Data.ScreenName)
 	avatar := firstNonEmpty(env.Data.AvatarURL, env.Data.AvatarCam, env.Data.Avatar)
 	notLoggedIn := env.Code.Int() != 0 || (env.Data.IsLogin != nil && !env.Data.IsLogin.Bool()) || (uid == "" && nick == "")

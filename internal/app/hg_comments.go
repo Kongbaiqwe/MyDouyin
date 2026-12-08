@@ -15,6 +15,7 @@ const (
 	hgDrawerTabEpisodes = 0
 	hgDrawerTabComments = 1
 	hgDrawerTabDanmaku  = 2
+	hgDrawerTabInfo     = 3 // 简介 (#356), drawn second
 
 	hgCommentTabEpisode = 0
 	hgCommentTabSeries  = 1

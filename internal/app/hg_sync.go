@@ -245,7 +245,8 @@ func (a *app) hgRefreshCloud() {
 	if !au.resvLoading {
 		au.resvLoading = true
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
+			// Both lists read every page, 20 a request (#344).
+			ctx, cancel := context.WithTimeout(context.Background(), 2*hgRequestTimeout)
 			upcoming, err := api.CloudReservations(ctx, false)
 			var online []hg.CloudReservation
 			if err == nil {
@@ -329,6 +330,12 @@ func hgMergedProgress(h *hgApp, seriesID string) (hg.WatchEntry, bool) {
 		return local, hasLocal
 	}
 	e := local
+	if cloud.EpisodeID != local.EpisodeID || cloud.EpisodeIndex != local.EpisodeIndex {
+		e.Finished, e.Duration = false, 0
+	}
+	if cloud.Duration > 0 {
+		e.Duration = cloud.Duration
+	}
 	e.SeriesID = seriesID
 	e.Title = hgFirstNonEmpty(local.Title, cloud.Series.Title)
 	e.CoverURL = hgFirstNonEmpty(local.CoverURL, cloud.Series.CoverURL)
@@ -364,6 +371,48 @@ func (e *hgTrackEntry) fill(s hg.Series) {
 
 func (e hgTrackEntry) series() hg.Series {
 	return hg.Series{ID: e.SeriesID, Title: e.Title, CoverURL: e.CoverURL, EpisodeCount: e.EpisodeCount, Category: e.Category, Tags: e.Tags}
+}
+
+// hgFinishTail is how near the end of a known duration a single episode's
+// position must be for a record without Finished to count as watched.
+const hgFinishTail = 5 * time.Second
+
+// hgSeriesDone tells whether e's whole series is watched (#343). A series of
+// several episodes is done once its record is at the last episode, however
+// far into it, so replaying that episode from its start keeps it done and
+// going back to an earlier one undoes it (#346). A single episode is done
+// once it played to its end, as this device saw it (Finished) or as the
+// position says. Nothing started and nothing with an unknown episode count
+// is done.
+func hgSeriesDone(e hg.WatchEntry) bool {
+	if e.EpisodeCount <= 0 || e.EpisodeIndex < e.EpisodeCount {
+		return false
+	}
+	return e.EpisodeCount > 1 || e.Finished || e.Duration > 0 && e.Position >= e.Duration-hgFinishTail
+}
+
+// hgSplit is items under each pill of a 全部 / A / B row, in their order:
+// all of them, those without b, those with b.
+func hgSplit[T any](items []T, b func(T) bool) [3][]T {
+	var out [3][]T
+	out[0] = items
+	for _, it := range items {
+		i := 1
+		if b(it) {
+			i = 2
+		}
+		out[i] = append(out[i], it)
+	}
+	return out
+}
+
+var (
+	hgWatchPills = [3]string{"全部", "未看完", "已看完"}
+	hgResPills   = [3]string{"全部", "待上线", "已上线"}
+)
+
+func hgSplitWatched(entries []hgTrackEntry) [3][]hgTrackEntry {
+	return hgSplit(entries, func(e hgTrackEntry) bool { return hgSeriesDone(e.WatchEntry) })
 }
 
 func hgSortTrack(out []hgTrackEntry) {
@@ -404,7 +453,8 @@ func hgMergedFavorites(h *hgApp) []hgTrackEntry {
 }
 
 // hgMergedHistory is 最近观看: this device's history and, signed in, the
-// account's, one card a series at its newer record.
+// account's, one card a series at its newer record. An account record no
+// newer than the series' removal here stays out (#348).
 func hgMergedHistory(h *hgApp) []hgTrackEntry {
 	var out []hgTrackEntry
 	at := map[string]int{}
@@ -416,10 +466,16 @@ func hgMergedHistory(h *hgApp) []hgTrackEntry {
 	}
 	if h.auth.signedIn {
 		for _, p := range h.auth.hist {
+			if h.hist != nil {
+				if gone, hidden := h.hist.HiddenAt(p.Series.ID); hidden && !p.UpdatedAt.After(gone) {
+					continue
+				}
+			}
 			i, ok := at[p.Series.ID]
 			if ok {
 				e, _ := hgMergedProgress(h, p.Series.ID)
 				out[i].EpisodeID, out[i].EpisodeIndex, out[i].Position, out[i].UpdatedAt = e.EpisodeID, e.EpisodeIndex, e.Position, e.UpdatedAt
+				out[i].Duration, out[i].Finished = e.Duration, e.Finished
 			} else {
 				i = len(out)
 				at[p.Series.ID] = i
@@ -428,6 +484,7 @@ func hgMergedHistory(h *hgApp) []hgTrackEntry {
 					EpisodeID:    p.EpisodeID,
 					EpisodeIndex: p.EpisodeIndex,
 					Position:     p.Position,
+					Duration:     p.Duration,
 					UpdatedAt:    p.UpdatedAt,
 					EpisodeCount: p.EpisodeCount,
 				}})

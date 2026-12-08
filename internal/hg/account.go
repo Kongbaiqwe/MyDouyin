@@ -588,24 +588,55 @@ func (s *AccountService) SetCloudFavorite(ctx context.Context, seriesID string, 
 	return nil, ErrFavoriteUnconfirmed
 }
 
-// CloudReservations reads the account's online or upcoming reservations.
+// reservationPages bounds how many pages of 20 CloudReservations reads of
+// one list: 1000 reservations.
+const reservationPages = 50
+
+// CloudReservations reads all of the account's online or upcoming
+// reservations. The list answers 20 a page with has_more, next_offset and a
+// session_id the next page sends back (#344), as the 上新 calendar on the
+// same endpoint does.
 func (s *AccountService) CloudReservations(ctx context.Context, online bool) ([]CloudReservation, error) {
-	obj, err := s.call(ctx, http.MethodGet, "/reading/user/subscribe/list/v0/", [][2]string{
-		{"offset", "0"},
-		{"limit", "20"},
-		{"is_online", strconv.FormatBool(online)},
-		{"tab_type", "13"},
-		{"subscribe_order_type", "0"},
-		{"swipe_type", "0"},
-		{"need_calendar_schema", "false"},
-		{"subscribe_offset", "0"},
-	}, nil)
-	if err != nil {
-		return nil, err
+	var items []CloudReservation
+	seen := map[string]bool{}
+	offset, session := 0, ""
+	for range reservationPages {
+		params := [][2]string{
+			{"offset", strconv.Itoa(offset)},
+			{"limit", "20"},
+			{"is_online", strconv.FormatBool(online)},
+			{"tab_type", "13"},
+			{"subscribe_order_type", "0"},
+			{"swipe_type", "0"},
+			{"need_calendar_schema", "false"},
+			{"subscribe_offset", "0"},
+		}
+		if session != "" {
+			params = append(params, [2]string{"session_id", session})
+		}
+		obj, err := s.call(ctx, http.MethodGet, "/reading/user/subscribe/list/v0/", params, nil)
+		if err != nil {
+			return nil, err
+		}
+		page, err := parseCloudReservations(obj, online)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range page {
+			if !seen[r.Series.ID] {
+				seen[r.Series.ID] = true
+				items = append(items, r)
+			}
+		}
+		data := mapField(obj, "data")
+		next := int(jsonInt(data, "next_offset"))
+		if more, _ := data["has_more"].(bool); !more || len(jsonArr(data, "subscribe_items")) == 0 || next <= offset {
+			break
+		}
+		offset, session = next, firstNonEmpty(stringField(data, "session_id"), session)
 	}
-	items, err := parseCloudReservations(obj, online)
-	if err != nil || !online {
-		return items, err
+	if !online {
+		return items, nil
 	}
 	var missing []string
 	for _, r := range items {

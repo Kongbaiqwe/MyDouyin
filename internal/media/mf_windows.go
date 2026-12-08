@@ -240,6 +240,7 @@ func newLive(vp *ui.VideoPlayer, release func(), vod bool, opts StreamOptions) *
 	if l.normEnabled {
 		vp.SetVolume(l.volumeLocked()) // l is not shared yet
 	}
+	noteLiveOpen()
 	VideoDiagf("player open vod=%v", vod)
 	return l
 }
@@ -487,8 +488,13 @@ func (l *Live) Pause() {
 		return
 	}
 	l.paused = true
-	if l.split != nil && l.split.p != nil {
-		l.split.p.Pause()
+	if l.split != nil {
+		// Here, not in Sync: a window out of sight may build no frame
+		// till the video plays again.
+		l.split.resumed.pause(time.Now())
+		if l.split.p != nil {
+			l.split.p.Pause()
+		}
 	}
 	l.syncMeterLocked()
 	vp := l.unlockPinned()
@@ -734,6 +740,7 @@ func (l *Live) Close() error {
 		return nil
 	}
 	l.closed = true
+	noteLiveClose()
 	l.syncMeterLocked()
 	// Detach under mu so concurrent setup/control calls immediately become no-ops.
 	vp, split, rel := l.vp, l.split, l.release

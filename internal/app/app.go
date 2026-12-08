@@ -219,6 +219,8 @@ type page struct {
 	// verified, that it passed once: held back again, it is not asked again.
 	verifyPath string
 	verified   bool
+
+	query string // a Douyin search's keyword, which its 综合/视频 select searches anew (#358)
 }
 
 // stageHUD tracks auto-hide state for the video stage overlays (controls,
@@ -271,6 +273,22 @@ func (a *app) setClear(on bool) {
 	a.clear = on
 	if on {
 		a.stageHUD.activeAt = time.Time{}
+	}
+}
+
+// syncWindowButtons hides the window's minimize, maximize and close buttons
+// until the pointer comes over them while a player shows picture-only, in
+// 清屏 (#350): as the cursor hides over the still picture, or leaves the
+// corner, so do they. Only Windows draws them itself; elsewhere mygo leaves
+// the system's.
+func (a *app) syncWindowButtons() {
+	hide := a.clear && a.clearStage
+	if a.buttonsHide == hide {
+		return
+	}
+	a.buttonsHide = hide
+	if a.win != nil {
+		a.win.SetWindowButtonsAutoHide(hide)
 	}
 }
 
@@ -341,6 +359,8 @@ type app struct {
 	launchPage   string                   // the root 抖音 opens on at launch, a value of launchPages (#257)
 	theme        string                   // "", "light", or "dark"; "" follows system appearance
 	winBg        string                   // the window's background color, as last set (view)
+	clearStage   bool                     // a player showed in this frame, which 清屏 leaves picture-only (view, #350)
+	buttonsHide  bool                     // the window's buttons hide until hovered, as last set (syncWindowButtons)
 	img          *images                  // covers and avatars
 	imgFailShown bool                     // a TikTok picture's failure was told once (imageFailed)
 	emoji        map[string]string        // Douyin's emoji by name, as [微笑], once a text asked for them (emojiSpans)
@@ -386,24 +406,29 @@ type app struct {
 	speedStep      float64            // 调速步进, one of speedSteps; 0 for the default
 	keys           keyBindings        // every action's keys (shortcuts.go); zero for the defaults
 	keyOverrides   map[string]string
-	keyRec         *keyRecording // 快捷键 waiting for a key, nil otherwise
-	speedBits      atomic.Uint64 // speed for the decoders
-	speedDue       time.Time     // when the speed the keys set reaches the players; zero once it has
-	fwd            forward       // → held down (shortcuts.go)
-	autoNext       bool          // 连播: the next video once one ends, rather than again
-	reverseNext    bool          // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
-	followLatest   bool          // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
-	blurAction     string        // 切走窗口时, one of blurActions (#220)
-	blurResume     func()        // plays on what leaving the app paused, as it comes back
-	blurPip        bool          // 小窗 opened as the app was left, closed as it comes back
-	skipLive       bool          // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
-	skipAds        bool          // 跳过广告带货: skip Douyin's ads in 推荐 (#183)
-	loudnessNorm   bool          // 音量均衡: level every stream's loudness
-	dmOff          bool          // bullet comments hidden
-	dmStyle        danmakuStyle  // bullet-comment speed, font size, stroke, opacity
-	dmMergeOff     bool          // repeats each shown, rather than folded into one as 来了×12
-	dmBlock        []string      // words whose bullet comments are not shown, kept on this computer
-	dmBlockText    string        // the blocked word being written in the settings
+	keyRec         *keyRecording      // 快捷键 waiting for a key, nil otherwise
+	speedBits      atomic.Uint64      // speed for the decoders
+	speedDue       time.Time          // when the speed the keys set reaches the players; zero once it has
+	fwd            forward            // → held down (shortcuts.go)
+	autoNext       bool               // 连播: the next video once one ends, rather than again
+	reverseNext    bool               // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
+	followLatest   bool               // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
+	searchVideos   bool               // 抖音 searches 视频 only, not 综合 (#358)
+	blurAction     string             // 切走窗口时, one of blurActions (#220)
+	biliRight      [2]biliRightAction // a right click and a right double click on MyBili's picture (#361)
+	biliRightGen   int                // a right click waiting to see whether a second follows
+	blurResume     func()             // plays on what leaving the app paused, as it comes back
+	blurPip        bool               // 小窗 opened as the app was left, closed as it comes back
+	skipLive       bool               // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
+	skipAds        bool               // 跳过广告带货: skip Douyin's ads in 推荐 (#183)
+	loudnessNorm   bool               // 音量均衡: level every stream's loudness
+	dmOff          bool               // bullet comments hidden
+	dmStyle        danmakuStyle       // bullet-comment speed, font size, stroke, opacity
+	dmMergeOff     bool               // repeats each shown, rather than folded into one as 来了×12
+	dmMergeText    bool               // a folded one's count as 来了(12) in its own white, not a pill (#349)
+	dmOverBars     bool               // comments fly from the stage's top, over the black bar above a wide picture (#349)
+	dmBlock        []string           // words whose bullet comments are not shown, kept on this computer
+	dmBlockText    string             // the blocked word being written in the settings
 	dmBlockBox     ui.Handle
 	dmBadges       map[dmBadgeKey]*dmBadge // merged comments' count pills, by count and size
 	dmSprites      dmSpriteCache           // cached GPU canvases for flying bullet comments
@@ -440,6 +465,11 @@ type app struct {
 	pipRatio    float64 // the width/height of the picture 小窗 was last shaped to (fitPip), 0 for none yet
 	alwaysOnTop bool    // 窗口置顶: session-only, resets to false on restart
 	seeThrough  float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
+	// minimizeToTray hides the window in the tray as it is minimized, and
+	// trayKeepsPlaying keeps what plays playing there (#362).
+	minimizeToTray, trayKeepsPlaying bool
+	inTray                           bool          // the window is hidden in the tray (hideToTray)
+	awayStop                         chan struct{} // ends following the video while no frame does (followAway)
 	// closeToTray keeps the app in the tray when the window closes (#33);
 	// quitting is set once a quit is under way, which closes it all the same.
 	closeToTray bool
@@ -472,6 +502,7 @@ type app struct {
 	commentsBelow bool    // 互动面板位置 下方: every mode's comments and live chat open under the video (#207, #325)
 	commentsH     float32 // their height there; 0 until first laid out
 	commentsW     float32 // 抖音's comments' width beside the video, as the divider left it; 0 for sideW's (#226)
+	biliDrawerW   float32 // MyBili video's side panel's, as its edge left it; 0 for sideW's (#349)
 
 	// 播放时隐藏侧栏: while a video plays the dock waits past the window's
 	// left edge, and the page takes its room (dockAway, #331).
@@ -553,6 +584,7 @@ type app struct {
 	settingsExtAdvOpen  bool         // collapsible 外部播放器高级选项 panel
 	settingsDAVOpen     bool         // collapsible WebDAV 云同步 panel
 	settingsSponsorOpen bool         // collapsible B 站空降助手 panel (#278)
+	settingsFQTTSOpen   bool         // collapsible 番茄小说听书 panel (#355)
 	sponsor             sponsorSettings
 	settingsFile        string      // where the settings are kept, "" not to keep them
 	lv                  localVideos // 抖音's 本地, the videos of folders here (dy_local.go)
@@ -629,6 +661,7 @@ type app struct {
 	launchExternalPlayer          func(p externalplayer.ExternalPlayer, url, title string, headers map[string]string) error            // defaults to externalplayer.LaunchExternalPlayer
 	exposeStream                  func(ctx context.Context, source string, opts media.StreamOptions, vod bool) (string, func(), error) // defaults to media.ExposeProxy
 	ext                           extPlayback                                                                                          // 外部播放器 for 红果 (ext_player.go)
+	fqTTS                         fqTTSSettings
 
 	web       web  // the app's Douyin page, which logs in and writes (web.go)
 	signedIn  bool // WebKit holds a login
@@ -2503,8 +2536,8 @@ func (a *app) escape() {
 				bp.favOpen = false
 				return
 			}
-			if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.shareOpen {
-				bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.shareOpen = false, false, false, false, false, false, false
+			if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen {
+				bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false
 				return
 			}
 		}
@@ -2993,6 +3026,31 @@ func (a *app) setFollowLatest(on bool) {
 	if a.follow != nil && a.follow.restart != nil {
 		a.refresh(a.follow)
 	}
+}
+
+// searchPage is what Douyin finds for q: 综合, as Douyin's own search page
+// opens, or 视频 only while the select atop it says so (#358).
+func (a *app) searchPage(q string) *page {
+	p := &page{title: "搜索：" + q, grid: true, query: q}
+	p.restart = func() dy.Pager[dy.Video] {
+		if a.searchVideos {
+			p.verifyPath = dy.SearchVerifyPath(q)
+			return a.c.Search(q)
+		}
+		p.verifyPath = dy.SearchGeneralVerifyPath(q)
+		return a.c.SearchGeneral(q)
+	}
+	p.next = p.restart()
+	return p
+}
+
+// setSearchVideos searches 视频 only or 综合 from then on, p's search anew.
+func (a *app) setSearchVideos(p *page, on bool) {
+	if a.searchVideos == on {
+		return
+	}
+	a.searchVideos = on
+	a.refresh(p)
 }
 
 // launchPages lists the Douyin roots available at startup.
@@ -3731,15 +3789,19 @@ const minimizedTick = 250 * time.Millisecond
 // (#153): the sound Windows plays apart from the picture keeps with it and
 // starts again as it loops, rather than falling silent until the window
 // shows and seeking there, and 连播 moves on as the video ends, not as
-// the window shows again.
+// the window shows again. A window in the tray is followed too (hideToTray).
 func (a *app) followWhileMinimized(w *mygo.Window) {
-	var stop chan struct{}
-	w.OnMinimize(func() {
-		if stop != nil {
-			return
-		}
-		stop = make(chan struct{})
-		go func(stop chan struct{}) {
+	w.OnMinimize(func() { a.followAway(true) })
+	w.OnRestore(func() { a.followAway(a.inTray) })
+}
+
+// followAway starts following the video with no frame to do it, or stops.
+func (a *app) followAway(on bool) {
+	switch {
+	case on && a.awayStop == nil:
+		stop := make(chan struct{})
+		a.awayStop = stop
+		go func() {
 			t := time.NewTicker(minimizedTick)
 			defer t.Stop()
 			for {
@@ -3750,14 +3812,11 @@ func (a *app) followWhileMinimized(w *mygo.Window) {
 					a.post(a.followVideo)
 				}
 			}
-		}(stop)
-	})
-	w.OnRestore(func() {
-		if stop != nil {
-			close(stop)
-			stop = nil
-		}
-	})
+		}()
+	case !on && a.awayStop != nil:
+		close(a.awayStop)
+		a.awayStop = nil
+	}
 }
 
 // followVideo does for the video showing what its stage does each frame:
@@ -3861,7 +3920,7 @@ func (a *app) toggle() {
 	a.preloadNextVideo(a.cur())
 }
 
-// search opens the videos found for q, and the accounts above them; from
+// search opens what is found for q, and the accounts above it; from
 // Douyin's 直播 tab or a search of it, the rooms on air found for q.
 func (a *app) search(q string) {
 	if q = strings.TrimSpace(q); q != "" {
@@ -3883,7 +3942,7 @@ func (a *app) search(q string) {
 			}()
 			return
 		}
-		p := &page{title: "搜索：" + q, next: a.c.Search(q), grid: true, verifyPath: dy.SearchVerifyPath(q)}
+		p := a.searchPage(q)
 		a.open(p)
 		go func() {
 			if us, err := a.c.SearchUsers(q); err == nil {
@@ -4300,6 +4359,7 @@ func Run() error {
 		})
 		a.win.OnFocus(a.cameBack)
 		a.followWhileMinimized(a.win)
+		a.win.OnMinimize(func() { a.post(a.minimizedToTray) }) // out of the minimize's own messages
 		a.win.OnClosed(func() {
 			stopUpdates()
 			stopReleases()

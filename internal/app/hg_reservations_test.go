@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -122,7 +123,7 @@ func TestHGReleaseCheck(t *testing.T) {
 		t.Fatalf("%v; texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
-	for _, s := range []string{"1 部待上线 · 1 部已上线", "已上线 · 共12集", "立即观看", "待上线", "预计12月8日上线", "取消预约", "检查上线"} {
+	for _, s := range []string{"全部 (2)", "待上线 (1)", "已上线 (1)", "已上线 · 共12集", "立即观看", "待上线", "预计12月8日上线", "取消预约", "检查上线"} {
 		if !tt.HasText(s) {
 			t.Fatalf("我的预约 lacks %q: %q", s, tt.Texts())
 		}
@@ -263,5 +264,59 @@ func TestHGReserveSyncsCloudAndCloudOnlineNotifiesOnce(t *testing.T) {
 	waitUntil(t, a, tt, "second cloud refresh", func() bool { return !a.hg.auth.resvLoading })
 	if a.toast != "" {
 		t.Fatalf("duplicate toast on second cloud refresh: %q", a.toast)
+	}
+}
+
+// #344: an account with 35 upcoming and 62 online reservations lists all 97
+// under 我的预约, each kind under its own pill, down to the last one.
+func TestHGReservationsListEveryOneByKind(t *testing.T) {
+	t.Parallel()
+	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}}
+	for i := range 35 {
+		acct.upcoming = append(acct.upcoming, hg.CloudReservation{Playable: true,
+			Series: hg.Series{ID: fmt.Sprintf("71%02d", i), Title: fmt.Sprintf("待上线剧%d", i), ReleaseStatus: hg.ReleaseUpcoming}})
+	}
+	for i := range 62 {
+		acct.online = append(acct.online, hg.CloudReservation{Playable: true, Online: true,
+			Series: hg.Series{ID: fmt.Sprintf("72%02d", i), Title: fmt.Sprintf("已上线剧%d", i), EpisodeCount: 80}})
+	}
+	a, tt := newHGTestApp(t, &stubHGService{})
+	a.newHGAccount = func(hg.Service) hgAccountAPI { return acct }
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	waitUntil(t, a, tt, "cloud reservations", func() bool { return a.hg.auth.resvLoaded })
+	a.hgSelectRoot(hgRootTrack)
+	tt.Frame()
+	click := func(s string) {
+		t.Helper()
+		if err := tt.Click(s); err != nil {
+			t.Fatalf("%v; texts=%q", err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	click("我的预约 (97)")
+	for _, s := range []string{"全部 (97)", "待上线 (35)", "已上线 (62)", "待上线剧0"} {
+		if !tt.HasText(s) {
+			t.Fatalf("我的预约 lacks %q: %q", s, tt.Texts())
+		}
+	}
+	click("已上线 (62)")
+	if !tt.HasText("已上线剧0") || tt.HasText("待上线剧0") {
+		t.Fatalf("已上线 shows %q", tt.Texts())
+	}
+	r, _ := tt.Find("已上线剧0")
+	for range 60 {
+		if tt.HasText("已上线剧61") {
+			break
+		}
+		tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 400)
+		tt.Frame()
+	}
+	if !tt.HasText("已上线剧61") {
+		t.Fatalf("the 62nd online reservation is out of reach: %q", tt.Texts())
+	}
+	click("待上线 (35)")
+	if !tt.HasText("待上线剧0") || tt.HasText("已上线剧61") {
+		t.Fatalf("待上线 shows %q", tt.Texts())
 	}
 }

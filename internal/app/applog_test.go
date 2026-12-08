@@ -42,7 +42,7 @@ func TestCrashReachesDiagnostics(t *testing.T) {
 		t.Fatalf("child did not crash: %s", out)
 	}
 	d := (&app{}).diagnostics()
-	for _, want := range []string{"版本：", "系统：", "--- 最近日志", "douyin: start", "--- 上次闪退", "panic: boom from a goroutine", "TestCrashReachesDiagnostics.func"} {
+	for _, want := range []string{"版本：", "系统：", "进程资源：", "播放器 活跃 ", "--- 最近日志", "douyin: start", "--- 上次闪退", "panic: boom from a goroutine", "TestCrashReachesDiagnostics.func"} {
 		if !strings.Contains(d, want) {
 			t.Fatalf("diagnostics lack %q:\n%s", want, d)
 		}

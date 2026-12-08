@@ -1108,6 +1108,17 @@ func TestMapFilterRowsLeadsWithNoChoice(t *testing.T) {
 	}
 }
 
+// Series detail carries the 追剧 count the player shows beside 追剧 (#337).
+func TestMapSeriesDetailFollowCount(t *testing.T) {
+	got := mapSeriesDetail(&model.Series{
+		SeriesSummary: model.SeriesSummary{ID: "7512797350914444313", Title: "十八岁太奶奶驾到", EpisodeCount: 90},
+		FollowCount:   13032345,
+	})
+	if got.FollowCount != 13032345 {
+		t.Fatalf("FollowCount = %d, want 13032345", got.FollowCount)
+	}
+}
+
 func TestMapSeriesDetailRelatedNovel(t *testing.T) {
 	t.Run("populated novel prefers Novel.BookID and trims fields", func(t *testing.T) {
 		got := mapSeriesDetail(&model.Series{
@@ -1243,4 +1254,39 @@ func TestMapSeriesDetailRelatedNovel(t *testing.T) {
 			t.Fatalf("GetSeries().RelatedNovel = %+v, want %+v", got.RelatedNovel, want)
 		}
 	})
+}
+
+// #343: the last episode played to its end marks the series finished, which
+// outlives a restart and holds while that episode is watched again; another
+// episode recorded clears it.
+func TestHistoryFinishedSeries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	store, err := NewHistoryStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Series{ID: "s1", Title: "剧", EpisodeCount: 2}
+	last := Episode{ID: "e2", Index: 2, Duration: time.Minute}
+	if err := store.RecordProgress(s, last, 50*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	store.FinishSeriesAsync("s1", "e2")
+	if err := store.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewHistoryStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := reloaded.Get("s1"); !e.Finished || e.EpisodeIndex != 2 || e.Position != 0 {
+		t.Fatalf("after the last episode ended and a restart: %+v", e)
+	}
+	_ = reloaded.RecordProgress(s, last, 5*time.Second)
+	if e, _ := reloaded.Get("s1"); !e.Finished {
+		t.Fatalf("watching the last episode again cleared Finished: %+v", e)
+	}
+	_ = reloaded.RecordProgress(s, Episode{ID: "e1", Index: 1}, 5*time.Second)
+	if e, _ := reloaded.Get("s1"); e.Finished {
+		t.Fatalf("back on episode 1 still Finished: %+v", e)
+	}
 }

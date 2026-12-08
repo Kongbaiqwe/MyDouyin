@@ -3,6 +3,8 @@ package app
 import (
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"douyin/internal/dy"
 )
 
@@ -192,5 +194,61 @@ func TestCommentsBelowClosedFromTheRail(t *testing.T) {
 		if _, ok := tt.Access("互动面板分隔条"); a.sheet != nil || ok {
 			t.Fatalf("theater %v: 评论 again left sheet=%v, split %v; want them closed", theater, a.sheet != nil, ok)
 		}
+	}
+}
+
+// B 站's side panel: X opens and closes it (#349), and its left edge drags
+// it wider, kept apart from 抖音's comments' width; a double click puts
+// back the default.
+func TestBiliDrawerKeyAndWidth(t *testing.T) {
+	t.Parallel()
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	a.settingsFile = t.TempDir() + "/settings.json"
+	tt.SetSize(1500, 900)
+	a.setFullScreen(true) // 网页全屏: the panel beside the video, at the window's right
+	tt.Frame()
+	bp := a.bili.player
+	open := bp.drawerOpen
+	tt.Key(0, ui.KeyX)
+	tt.Frame()
+	if bp.drawerOpen == open {
+		t.Fatal("X left the side panel as it was")
+	}
+	if !bp.drawerOpen {
+		tt.Key(0, ui.KeyX)
+		tt.Frame()
+	}
+	edgeX := func() float32 {
+		t.Helper()
+		edge, ok := tt.Access("侧栏宽度分隔条")
+		if !ok {
+			t.Fatalf("no edge to drag: %q", tt.Texts())
+		}
+		return edge.Bounds.X
+	}
+	x0 := edgeX() // inside the panel's 1 px border
+	if got := 1500 - 16 - x0 + 1; got != sideW(1500) {
+		t.Fatalf("the panel opens %v wide, want sideW's %v", got, sideW(1500))
+	}
+	tt.Press(x0+4, 400)
+	tt.Move(x0-60, 400)
+	tt.Move(x0-150, 400)
+	tt.Release(x0-150, 400)
+	tt.Frame()
+	if got := 1500 - 16 - edgeX() + 1; (got < sideW(1500)+140 || got > sideW(1500)+155) || a.biliDrawerW != got || a.commentsW != 0 {
+		t.Fatalf("dragged 150 px left: the panel %v wide, kept %v (抖音's %v)", got, a.biliDrawerW, a.commentsW)
+	}
+	flushTestSettings(t, a)
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	if next.biliDrawerW != a.biliDrawerW {
+		t.Fatalf("read back width %v, want %v", next.biliDrawerW, a.biliDrawerW)
+	}
+	x := edgeX() + 4
+	tt.ClickAt(x, 400)
+	tt.ClickAt(x, 400)
+	tt.Frame()
+	if a.biliDrawerW != 0 || edgeX() != x0 {
+		t.Fatalf("double click: kept %v, the edge at %v, want %v", a.biliDrawerW, edgeX(), x0)
 	}
 }

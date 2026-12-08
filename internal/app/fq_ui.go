@@ -49,44 +49,100 @@ func rawStr(s string) string {
 	return s
 }
 
-func fqPageInset(winW float32) float32 {
-	avail := winW - contentLeft
-	if avail > fqMaxContentW+40 {
-		return (avail - fqMaxContentW) / 2
+// fqPageInset is a page's side margin in listW, the width its pages lay out
+// in (fqListW).
+func fqPageInset(listW float32) float32 {
+	if listW > fqMaxContentW+40 {
+		return (listW - fqMaxContentW) / 2
 	}
 	return 16
 }
 
-func fqPosterCols(winW, inset float32) int {
-	inner := max(340, winW-contentLeft-inset*2-barGutter)
+func fqPosterCols(listW, inset float32) int {
+	inner := max(340, listW-inset*2-barGutter)
 	return max(2, min(7, int((inner+fqCardGap)/(fqCardMinW+fqCardGap))))
 }
 
-func fqWideCols(winW, inset float32) int {
-	if winW-contentLeft-inset*2-barGutter >= 2*fqWideMinW+fqCardGap {
+func fqWideCols(listW, inset float32) int {
+	if listW-inset*2-barGutter >= 2*fqWideMinW+fqCardGap {
 		return 2
 	}
 	return 1
 }
 
+// fqBeside reports whether MyFanqie shows in the side pane (#341).
+func (a *app) fqBeside() bool {
+	return a.split.on && a.split.side == modeFanqie
+}
+
+// fqRoom is the room MyFanqie lays out in: the side pane's while it is
+// beside, else the main pane's.
+func (a *app) fqRoom(c *ui.Context) (float32, float32) {
+	if a.fqBeside() {
+		return a.sideRoom(c)
+	}
+	return a.roomSize(c)
+}
+
+// fqListW is the width MyFanqie's pages lay out in: its room's, less the
+// dock's beside them in the main pane. The side pane has no dock.
+func (a *app) fqListW(c *ui.Context) float32 {
+	w, _ := a.fqRoom(c)
+	if a.fqBeside() {
+		return w
+	}
+	return w - contentLeft
+}
+
+// fqQuery is MyFanqie's search text: the side pane's own while it is beside,
+// as a.query stays the main pane's mode's.
+func (a *app) fqQuery() *string {
+	if a.fqBeside() {
+		return &a.split.picker.query
+	}
+	return &a.query
+}
+
+// fqRoots are MyFanqie's four home pages, in the dock's order.
+var fqRoots = []struct {
+	key   string
+	icon  *ui.SVG
+	label string
+	root  fqRootKind
+}{
+	{key: "shelf", icon: fqIconBook, label: "书架", root: fqRootShelf},
+	{key: "mall", icon: iconCompass, label: "书城", root: fqRootMall},
+	{key: "rank", icon: iconTrend, label: "榜单", root: fqRootRank},
+	{key: "recent", icon: iconHistory, label: "历史", root: fqRootRecent},
+}
+
 // fqView renders MyFanqie (番茄小说) with a floating glass left dock, unified top
 // bar, bookshelf, bookmall, ranks, reading history, search, book detail with
-// collapsible virtualized volume TOC, and full-canvas reader dispatch.
+// collapsible virtualized volume TOC, and full-canvas reader dispatch. In the
+// side pane (#341) a row of chips and its own search box take the place of
+// the dock and the window's top bar.
 func (a *app) fqView(c *ui.Context) {
 	f := a.ensureFQ()
 	a.fqEnsureActiveLoaded()
 
-	_, winH := a.roomSize(c)
+	beside := a.fqBeside()
+	_, winH := a.fqRoom(c)
 	ui.Box(c.Key("fq-root")).Fill().Background(pal.bg).Children(func() {
 		if top := f.top(); top != nil && top.kind == fqPageReader {
 			a.fqReaderView(c)
 			return
 		}
-		a.fqDock(c, f, winH)
-		a.topRight(c)
+		if !beside {
+			a.fqDock(c, f, winH)
+			a.topRight(c)
+		}
 		ui.Column(c.Key("fq-shell")).Fill().Children(func() {
-			a.fqTopBar(c, f)
-			ui.Column(c.Key("fq-main-body")).Grow(1).MinHeight(0).PaddingStart(contentLeft).Children(func() {
+			if beside {
+				a.fqSideNav(c, f)
+			} else {
+				a.fqTopBar(c, f)
+			}
+			ui.Column(c.Key("fq-main-body")).Grow(1).MinHeight(0).PaddingStart(onOff(beside, 0, contentLeft)).Children(func() {
 				if f.err != "" && f.svc == nil {
 					ui.Column(c.Key("fq-init-err")).Fill().Center().Padding(24).Children(func() {
 						a.fqErrorBanner(c, "init", f.err, func() {
@@ -121,21 +177,9 @@ func (a *app) fqView(c *ui.Context) {
 }
 
 func (a *app) fqDock(c *ui.Context, f *fqApp, winH float32) {
-	type item struct {
-		key   string
-		icon  *ui.SVG
-		label string
-		root  fqRootKind
-	}
-	items := []item{
-		{key: "shelf", icon: fqIconBook, label: "书架", root: fqRootShelf},
-		{key: "mall", icon: iconCompass, label: "书城", root: fqRootMall},
-		{key: "rank", icon: iconTrend, label: "榜单", root: fqRootRank},
-		{key: "recent", icon: iconHistory, label: "历史", root: fqRootRecent},
-	}
-	dock, look := a.dockFrame(c, "fq-dock", winH, len(items), 0)
+	dock, look := a.dockFrame(c, "fq-dock", winH, len(fqRoots), 0)
 	dock.Children(func() {
-		for _, it := range items {
+		for _, it := range fqRoots {
 			on := len(f.stack) == 0 && f.root == it.root
 			if dockRow(c, "fq-dock:"+it.key, it.icon, it.label, on, pal.accent, look, "") {
 				a.fqSelectRoot(it.root)
@@ -173,41 +217,69 @@ func (a *app) fqTopBar(c *ui.Context, f *fqApp) {
 		})
 
 		left, fieldW := a.searchField(c)
-		focused := c.Focused(f.searchBox)
-		field := ui.Row(c.Key("fq-search-field")).Absolute().Top(10).Left(left).Width(fieldW).Height(36).
-			Radius(10).Padding(0, 4, 0, 14).Gap(6).AlignItems(ui.Center).
-			Background(onOff(focused, pal.searchFocus, pal.searchTint)).
-			Border(1, onOff(focused, pal.focusBorder, pal.searchBorder)).
-			Shadow(0, 6, 18, -8, pal.searchShadow)
-		f.searchFieldEl = field
-		field.Children(func() {
-			in := ui.TextInputBase(c.Key("fq-search"), &a.query).Bind(&f.searchBox).Grow(1).MinWidth(0).
-				Placeholder(tl("搜索书名、作者、关键词…")).FontSize(13.5).Label(tl("搜索番茄小说"))
-			if in.Submitted() && !in.Composing() {
-				a.fqSearch(a.query)
+		a.fqSearchField(c, f, ui.Row(c.Key("fq-search-field")).Absolute().Top(10).Left(left).Width(fieldW), fieldW >= searchIconW)
+	})
+}
+
+// fqSideNav heads MyFanqie in the side pane (#341), in place of the window's
+// top bar and the dock: 返回 while a page is open, the search box, and the
+// four home pages as chips.
+func (a *app) fqSideNav(c *ui.Context, f *fqApp) {
+	ui.Row(c.Key("fq-side-search")).Padding(8, 10, 4, 10).Gap(4).AlignItems(ui.Center).Children(func() {
+		if f.top() != nil && iconButton(c.Key("fq-back"), iconBack, 18, pal.muted, "返回").Clicked() {
+			a.fqPop()
+		}
+		a.fqSearchField(c, f, ui.Row(c.Key("fq-search-field")).Grow(1).MinWidth(0), false)
+	})
+	if f.top() != nil {
+		return
+	}
+	ui.Row(c.Key("fq-side-tabs")).Padding(4, 10, 6, 10).Gap(6).AlignItems(ui.Center).Children(func() {
+		for _, it := range fqRoots {
+			if fqFilterChip(c, "fq-side-tab:"+it.key, it.label, f.root == it.root, false).Clicked() {
+				a.fqSelectRoot(it.root)
 			}
-			if a.query != "" {
-				if iconButton(c.Key("fq-search-clear"), iconClose, 12, pal.muted, "清空搜索").Clicked() {
-					a.query = ""
-				}
+		}
+	})
+}
+
+// fqSearchField styles field as MyFanqie's search box and fills it, with 搜索
+// beside its icon where label.
+func (a *app) fqSearchField(c *ui.Context, f *fqApp, field ui.Element, label bool) {
+	q := a.fqQuery()
+	focused := c.Focused(f.searchBox)
+	field.Height(36).Radius(10).Padding(0, 4, 0, 14).Gap(6).AlignItems(ui.Center).
+		Background(onOff(focused, pal.searchFocus, pal.searchTint)).
+		Border(1, onOff(focused, pal.focusBorder, pal.searchBorder)).
+		Shadow(0, 6, 18, -8, pal.searchShadow)
+	f.searchFieldEl = field
+	field.Children(func() {
+		in := ui.TextInputBase(c.Key("fq-search"), q).Bind(&f.searchBox).Grow(1).MinWidth(0).
+			Placeholder(tl("搜索书名、作者、关键词…")).FontSize(13.5).Label(tl("搜索番茄小说"))
+		if in.Submitted() && !in.Composing() {
+			a.fqSearch(*q)
+		}
+		if *q != "" {
+			if iconButton(c.Key("fq-search-clear"), iconClose, 12, pal.muted, "清空搜索").Clicked() {
+				*q = ""
 			}
-			ui.Box(c).Width(1).Height(16).Background(pal.hairline)
-			goBtn := ui.ButtonBase(c.Key("fq-go")).Height(30).PaddingX(12).Gap(5).Radius(7).
-				AlignItems(ui.Center).FocusRing(false).Label(tl("搜索按钮"))
-			if goBtn.Hovered() {
-				goBtn.Background(pal.hover)
-			}
-			goBtn.Children(func() {
-				ui.Icon(c, iconSearch).Size(14, 14).TextColor(onOff(goBtn.Hovered(), pal.accent, pal.text))
-				if fieldW >= searchIconW {
-					ui.Text(c, tl("搜索")).FontSize(13).FontWeight(600).
-						TextColor(onOff(goBtn.Hovered(), pal.accent, pal.text)).SingleLine()
-				}
-			})
-			if goBtn.Clicked() {
-				a.fqSearch(a.query)
+		}
+		ui.Box(c).Width(1).Height(16).Background(pal.hairline)
+		goBtn := ui.ButtonBase(c.Key("fq-go")).Height(30).PaddingX(12).Gap(5).Radius(7).
+			AlignItems(ui.Center).FocusRing(false).Label(tl("搜索按钮"))
+		if goBtn.Hovered() {
+			goBtn.Background(pal.hover)
+		}
+		goBtn.Children(func() {
+			ui.Icon(c, iconSearch).Size(14, 14).TextColor(onOff(goBtn.Hovered(), pal.accent, pal.text))
+			if label {
+				ui.Text(c, tl("搜索")).FontSize(13).FontWeight(600).
+					TextColor(onOff(goBtn.Hovered(), pal.accent, pal.text)).SingleLine()
 			}
 		})
+		if goBtn.Clicked() {
+			a.fqSearch(*q)
+		}
 	})
 }
 
@@ -216,7 +288,8 @@ func (a *app) fqSearchList(c *ui.Context) {
 	if f == nil || a.hub == nil {
 		return
 	}
-	q := strings.TrimSpace(a.query)
+	query := a.fqQuery()
+	q := strings.TrimSpace(*query)
 	hasRecent := len(a.hub.Searches(1)) > 0
 	if q == "" && !hasRecent {
 		return
@@ -232,7 +305,7 @@ func (a *app) fqSearchList(c *ui.Context) {
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
 		if q == "" {
 			a.hubRecentRows(c, func(w string) {
-				a.query = w
+				*query = w
 				a.fqSearch(w)
 			})
 		}
@@ -243,7 +316,7 @@ func (a *app) fqSearchList(c *ui.Context) {
 // --- 书架 (Shelf) ---
 
 func (a *app) fqShelfView(c *ui.Context, f *fqApp) {
-	winW, _ := a.roomSize(c)
+	winW := a.fqListW(c)
 	inset := fqPageInset(winW)
 
 	ui.Row(c.Key("fq-shelf-hdr")).Padding(10, inset+barGutter, 10, inset).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -254,16 +327,19 @@ func (a *app) fqShelfView(c *ui.Context, f *fqApp) {
 			})
 		}
 		ui.Spacer(c)
-		if fqActionPill(c, "fq-shelf-import", fqIconImport, "导入", false).Clicked() {
+		a.fqShelfSyncHeaderControls(c, f)
+		if fqActionPill(c, "fq-shelf-import", fqIconImport, "导入", false).Tooltip(tl("导入书架备份")).Clicked() {
 			a.fqImportShelfAction()
 		}
-		if fqActionPill(c, "fq-shelf-export", fqIconExport, "导出", false).Clicked() {
+		if fqActionPill(c, "fq-shelf-export", fqIconExport, "导出", false).Tooltip(tl("导出书架备份")).Clicked() {
 			a.fqExportShelfAction()
 		}
 		if len(f.shelf) > 0 && fqActionPill(c, "fq-shelf-mall", iconCompass, "去书城", false).Clicked() {
 			a.fqSelectRoot(fqRootMall)
 		}
 	})
+
+	a.fqShelfSyncBanner(c, f, inset)
 
 	if len(f.shelf) == 0 {
 		ui.Column(c.Key("fq-shelf-empty")).Grow(1).Center().Gap(12).Padding(32).Children(func() {
@@ -390,7 +466,7 @@ func (a *app) fqShelfCard(c *ui.Context, f *fqApp, it fq.ShelfItem) ui.Element {
 // --- 书城 (Bookmall) ---
 
 func (a *app) fqMallView(c *ui.Context, f *fqApp) {
-	winW, _ := a.roomSize(c)
+	winW := a.fqListW(c)
 	inset := fqPageInset(winW)
 
 	tabs := []struct {
@@ -489,7 +565,7 @@ func (a *app) fqMallCategoryView(c *ui.Context, f *fqApp, inset float32) {
 // --- 榜单 (Ranks) ---
 
 func (a *app) fqRankView(c *ui.Context, f *fqApp) {
-	winW, _ := a.roomSize(c)
+	winW := a.fqListW(c)
 	inset := fqPageInset(winW)
 	rk := f.rank
 
@@ -560,7 +636,7 @@ func (a *app) fqRankedBookList(
 	errMsg string,
 	onMore, onRetry func(),
 ) {
-	winW, _ := a.roomSize(c)
+	winW := a.fqListW(c)
 	inset := fqPageInset(winW)
 	cols := fqWideCols(winW, inset)
 	nRows := 0
@@ -598,7 +674,7 @@ func (a *app) fqRankedBookList(
 // --- 历史 (Recent local reading history) ---
 
 func (a *app) fqRecentView(c *ui.Context, f *fqApp) {
-	winW, _ := a.roomSize(c)
+	winW := a.fqListW(c)
 	inset := fqPageInset(winW)
 
 	ui.Row(c.Key("fq-recent-hdr")).Padding(10, inset+barGutter, 10, inset).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -723,7 +799,7 @@ func (a *app) fqSearchView(c *ui.Context, f *fqApp, st *fqSearchState) {
 	if st == nil {
 		return
 	}
-	winW, _ := a.roomSize(c)
+	winW := a.fqListW(c)
 	inset := fqPageInset(winW)
 	customs := f.enabledCustomSources()
 
@@ -798,7 +874,7 @@ func (a *app) fqDetailView(c *ui.Context, f *fqApp, d *fqDetailState) {
 	if d == nil {
 		return
 	}
-	winW, _ := a.roomSize(c)
+	winW := a.fqListW(c)
 	inset := fqPageInset(winW)
 	sum := d.currentSummary()
 	shelfItem, hasShelf := f.shelfLookup(d.sourceID, d.bookID)
@@ -833,7 +909,7 @@ func (a *app) fqDetailView(c *ui.Context, f *fqApp, d *fqDetailState) {
 	ui.List(c.Key("fq-detail:"+fqBookKey(d.sourceID, d.bookID)), &d.tocList, total, func(row int) {
 		switch {
 		case row == 0:
-			a.fqDetailHero(c, f, d, sum, shelfItem, inShelf, inset)
+			a.fqDetailHero(c, f, d, sum, shelfItem, inShelf, inset, winW < 560)
 		case row == 1:
 			a.fqDetailTOCBar(c, d, inset)
 		case row == tocEnd:
@@ -856,7 +932,9 @@ func (a *app) fqDetailView(c *ui.Context, f *fqApp, d *fqDetailState) {
 	}).Grow(1)
 }
 
-func (a *app) fqDetailHero(c *ui.Context, f *fqApp, d *fqDetailState, sum fq.BookSummary, shelfItem fq.ShelfItem, inShelf bool, inset float32) {
+// fqDetailHero is a book's cover and what it is; narrow, as in a side pane,
+// with a smaller cover that leaves its text room.
+func (a *app) fqDetailHero(c *ui.Context, f *fqApp, d *fqDetailState, sum fq.BookSummary, shelfItem fq.ShelfItem, inShelf bool, inset float32, narrow bool) {
 	status := ""
 	if d.detail != nil {
 		status = fqStatusLabel(d.detail.CreationStatus, d.detail.Status)
@@ -870,9 +948,9 @@ func (a *app) fqDetailHero(c *ui.Context, f *fqApp, d *fqDetailState, sum fq.Boo
 		if d.err != "" && d.detail == nil {
 			a.fqErrorBanner(c, "detail", d.err, func() { a.fqLoadDetail(d, false) })
 		}
-		ui.Row(c).Padding(20).Gap(22).Radius(16).AlignItems(ui.Start).
+		ui.Row(c).Padding(onOff[float32](narrow, 14, 20)).Gap(onOff[float32](narrow, 14, 22)).Radius(16).AlignItems(ui.Start).
 			Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
-			cov := ui.Box(c).Width(150).Height(200).Radius(12).Clip().Background(pal.well).
+			cov := ui.Box(c).Width(onOff[float32](narrow, 90, 150)).Height(onOff[float32](narrow, 120, 200)).Radius(12).Clip().Background(pal.well).
 				Border(1, pal.cardBorder).Shrink(0)
 			cov.Children(func() {
 				a.fqCoverImage(c, f, sum.CoverURL, sum.Title, coverEdge)
@@ -978,6 +1056,8 @@ func (a *app) fqDetailHero(c *ui.Context, f *fqApp, d *fqDetailState, sum fq.Boo
 					if fqActionPill(c, "fq-detail-shelf", shelfIcon, shelfLabel, inShelf).Clicked() {
 						a.fqToggleShelf(sum, chTotal)
 					}
+
+					a.fqDetailBatchActions(c, f, d, sum)
 
 					// Wave 3 Hongguo short-drama adaptation seam
 					det := fq.BookDetail{BookSummary: sum}
@@ -1115,7 +1195,7 @@ func (a *app) fqTOCRowView(c *ui.Context, d *fqDetailState, r fqTOCRow, shelfIte
 // --- Shared grids, cards, chips, banners ---
 
 func (a *app) fqBookGrid(c *ui.Context, f *fqApp, key string, l *fqBookList, emptyText string, onMore, onRetry func()) {
-	winW, _ := a.roomSize(c)
+	winW := a.fqListW(c)
 	inset := fqPageInset(winW)
 	cols := fqPosterCols(winW, inset)
 	nCardRows := 0
@@ -1376,6 +1456,7 @@ func (a *app) fqSettingsSection(
 	group func(string, func()),
 	row func(string, string, func()),
 	seg func(string, string, string, []string, func(string)),
+	disclosure func(key, title, note, pill string, pillOK bool, open *bool, body func()),
 ) {
 	group("番茄小说", func() {
 		row("默认字号", "小说正文阅读字号（13～32 px）", func() {
@@ -1481,6 +1562,7 @@ func (a *app) fqSettingsSection(
 				a.fqRecordHistoryOff = !on
 			}
 		})
+		a.fqTTSSettingsDisclosure(c, row, disclosure)
 	})
 	a.fqSettingsExtra(c, group, row)
 }
